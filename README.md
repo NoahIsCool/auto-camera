@@ -833,9 +833,10 @@ The `ort` crate downloads ONNX Runtime at build time, or links a local one
 library). Exporting the model, the expected files and CoreML on
 Apple Silicon are described in [`crates/ac-vision/README.md`](crates/ac-vision/README.md).
 Without the feature, a config with `kind = "owl"` fails at start with a
-message saying so. Detections are whole people: a prompt picks the people
-holding the object it names, so "a person playing guitar" frames guitarists,
-not guitars (see "Prompts" in the crate README).
+message saying so. A prompt about people picks the people holding the object
+it names, so "a person playing guitar" frames guitarists, not guitars; a
+prompt about a thing ("a guitar", "the lectern") frames the thing, with or
+without anyone at it (see "Prompts" in the crate README).
 
 ## The SAM 3.1 sidecar
 

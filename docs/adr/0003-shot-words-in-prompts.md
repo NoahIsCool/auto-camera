@@ -179,6 +179,13 @@ guitarist's whole box with the fill rule, as before this change, rather
 than their head. Framing the guitar itself needs its box attached to the
 subject (design §4.2), which is later work.
 
+Update (2026-12-20): the engine now tells the detector each query's basis,
+and people-first OWLv2 answers an object query with the object's own boxes
+(`ac_vision::matching`), as design §4.2 has it. "guitar close-up" frames
+the guitar, and a guitar on its stand or a lectern on an empty stage is
+found with nobody at it; on the real stage, object prompts found nothing
+until someone stood at the object. Item 6 below is settled by this.
+
 ### Feedback
 
 The operator window shows a live parse line under the prompt ("Detector

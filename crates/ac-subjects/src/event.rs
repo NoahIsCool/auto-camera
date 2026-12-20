@@ -26,6 +26,9 @@ pub enum RetireReason {
     Expired,
     /// Lost and evicted to admit a new subject at capacity.
     Evicted,
+    /// Tracking, but displaced at capacity by a newcomer that beat it
+    /// (`crate::associate`, admission).
+    Displaced,
     /// The operator removed the subject's query.
     QueryRemoved,
 }

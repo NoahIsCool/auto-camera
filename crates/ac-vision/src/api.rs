@@ -23,7 +23,7 @@
 //! * Results describe the frame that was passed in; the caller keeps the
 //!   frame's source, sequence number and PTS alongside them.
 
-use ac_core::{Extent, QueryId, Rect, SubjectId};
+use ac_core::{Basis, Extent, QueryId, Rect, SubjectId};
 use ac_media::VideoFrame;
 use serde::{Deserialize, Serialize};
 
@@ -40,15 +40,30 @@ pub struct PromptQuery {
     /// operator's prompt: "speaker upper body" arrives as "a person
     /// speaking" (`ac_core::Query::detector_phrase`).
     pub prompt: String,
+    /// What the operator asked to frame, as the prompt parser read it
+    /// (`ac_core::Query::basis`), when the caller knows. A people-first
+    /// detector returns the boxes of a [`Basis::Object`] query's own phrase
+    /// (a guitar on its stand, a lectern on an empty stage) instead of the
+    /// people holding it. `None` (tools, tests) lets the detector judge
+    /// from the phrase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
 }
 
 impl PromptQuery {
-    /// Creates a query from an id string and a prompt.
+    /// Creates a query from an id string and a prompt, basis unknown.
     pub fn new(id: &str, prompt: &str) -> Self {
         Self {
             id: QueryId(id.into()),
             prompt: prompt.into(),
+            basis: None,
         }
+    }
+
+    /// The same query with a known basis.
+    pub fn with_basis(mut self, basis: Basis) -> Self {
+        self.basis = Some(basis);
+        self
     }
 }
 

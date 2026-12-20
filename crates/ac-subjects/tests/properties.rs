@@ -190,7 +190,10 @@ fn check(
             }
             StoreEvent::Retired { reason, .. } => {
                 prop_assert!(!model.protected.contains(&id), "protected {id:?} retired");
-                if matches!(reason, RetireReason::Expired | RetireReason::Evicted) {
+                if matches!(
+                    reason,
+                    RetireReason::Expired | RetireReason::Evicted | RetireReason::Displaced
+                ) {
                     let rec = before.record(id).expect("retired subject was live");
                     prop_assert!(
                         !rec.subject.pinned && !rec.hidden,

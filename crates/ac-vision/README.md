@@ -165,7 +165,11 @@ pass also asks for "a person" and for the object each prompt names, and a
 prompt picks the people whose box holds its object; the detections are whole
 people. "a person playing guitar" asks for "a guitar", "a man in a red shirt"
 for "a red shirt". A prompt with no person word ("a guitarist") attaches its
-own boxes like an object. A prompt that only describes a person ("a woman", "a
+own boxes like an object, unless the caller says it is about a thing
+(`PromptQuery::basis` is `Basis::Object`, which the engine sets from the
+prompt parser): "a guitar", "the lectern" or "drum kit" then returns the
+object's own boxes, so a guitar on its stand or a lectern on an empty stage
+is found with nobody at it. A prompt that only describes a person ("a woman", "a
 person speaking", "a tall person"), or whose object is another person ("a man
 next to a woman"), also attaches its own boxes, so it never picks the other
 person. "a person" or "people" picks everyone. See the `matching` module for

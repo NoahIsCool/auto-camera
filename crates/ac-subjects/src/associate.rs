@@ -36,8 +36,25 @@
 //!    goes to the query with the fewest subjects so far (ties by query id),
 //!    which takes its best-scoring candidate: round-robin across prompts in
 //!    score order, so one prompt cannot take every slot. At capacity, the
-//!    longest-lost subject that is not retained is evicted to make room;
-//!    without one, the candidate is dropped.
+//!    longest-lost subject that is not retained is evicted to make room.
+//!    Without one, the candidate *displaces* a tracking subject that is not
+//!    retained (nor admitted in this batch), if there is one it beats:
+//!    one of a query holding two or more subjects more than the
+//!    candidate's (its fair share), or one of a query holding at least as
+//!    many that the candidate outscores by `displace_margin`. Among those,
+//!    the victim comes from the query holding the most subjects, then has
+//!    the lowest latest detection score, then the highest id. Otherwise the
+//!    candidate is dropped.
+//!
+//!    Displacement exists because evicting only lost subjects let a full
+//!    store refuse every newcomer for good: on a real stage, before anyone
+//!    walks on, "a person" finds audience members, photos on the
+//!    projection screen and shadows, and the detector keeps finding them,
+//!    so they never become lost. The performer who then walks on scores
+//!    higher than any of them (a whole, lit body against a head or a
+//!    photo) and now takes the weakest one's place. The margin keeps two
+//!    near-equal boxes from taking turns, and the fair-share rule lets a
+//!    prompt with no subject in when another holds every slot.
 //!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to
@@ -90,6 +107,9 @@ struct Batch {
     /// predicted box, because a late result leaves the tracker's newer box
     /// in place.
     applied: BTreeMap<SubjectId, Rect>,
+    /// Subjects admitted in this batch: never displaced by a later
+    /// candidate of the same batch.
+    created: BTreeSet<SubjectId>,
     /// Events in the order they happened.
     events: Vec<StoreEvent>,
 }
@@ -338,7 +358,7 @@ impl SubjectStore {
             }
             let exhausted = self.next_id > u64::from(u32::MAX);
             let full = self.subjects.len() >= self.config.max_subjects;
-            if exhausted || (full && !self.evict(batch)) {
+            if exhausted || (full && !self.evict(batch) && !self.displace(det, batch)) {
                 continue;
             }
             if self.create(det, pts, batch) {
@@ -365,6 +385,43 @@ impl SubjectStore {
         }
     }
 
+    /// Retires a tracking subject that `det` beats, to make room for it;
+    /// false when there is none. See the module docs, phase 6.
+    fn displace(&mut self, det: &Clean<'_>, batch: &mut Batch) -> bool {
+        let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
+        for r in self.subjects.values() {
+            *counts.entry(&r.subject.query).or_default() += 1;
+        }
+        let mine = counts.get(det.query).copied().unwrap_or(0);
+        let margin = f64::from(self.config.displace_margin);
+        let score = f64::from(det.score);
+        let victim = self
+            .subjects
+            .values()
+            .filter(|r| {
+                r.is_tracking()
+                    && !r.is_retained()
+                    && !r.orphaned
+                    && !batch.created.contains(&r.id())
+            })
+            .filter_map(|r| {
+                let theirs = counts[&r.subject.query];
+                let fair_share = theirs > mine + 1;
+                let outscored = theirs >= mine && score >= r.subject.confidence + margin;
+                (fair_share || outscored).then_some((theirs, r.subject.confidence, r.id()))
+            })
+            // Most subjects, then the lowest score, then the newest.
+            .min_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)))
+            .map(|(_, _, id)| id);
+        match victim {
+            Some(id) => {
+                self.retire(id, RetireReason::Displaced, &mut batch.events);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Admits a new subject for `det`; false once ids are exhausted.
     fn create(&mut self, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
         let Ok(raw) = u32::try_from(self.next_id) else {
@@ -382,6 +439,7 @@ impl SubjectStore {
             pts,
         );
         self.subjects.insert(id, rec);
+        batch.created.insert(id);
         batch.observed.insert(id);
         batch.applied.insert(id, det.bbox);
         batch

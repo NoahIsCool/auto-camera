@@ -548,3 +548,153 @@ fn identical_inputs_replay_identically() {
     };
     assert_eq!(run(), run());
 }
+
+/// A store with room for `max` subjects and the floor the studio uses with
+/// people-first OWLv2 (0.15), whose person scores run about 0.15 to 0.3.
+fn low_floor(max: usize) -> SubjectStore {
+    store_with(StoreConfig {
+        max_subjects: max,
+        min_score: 0.15,
+        ..StoreConfig::default()
+    })
+}
+
+/// Ids retired with `reason` in `events`.
+fn retired_for(events: &[StoreEvent], why: RetireReason) -> Vec<SubjectId> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StoreEvent::Retired { id, reason } if *reason == why => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The empty stage: weak false people (audience heads, photos on the
+/// screen) the detector keeps finding, so none is ever lost.
+fn empty_stage() -> Vec<Detection> {
+    vec![
+        scored("person", person(0.1, 0.9), 0.22),
+        scored("person", person(0.3, 0.9), 0.18),
+        scored("person", person(0.5, 0.2), 0.20),
+    ]
+}
+
+#[test]
+fn a_performer_walking_onto_a_full_empty_stage_is_admitted() {
+    let mut s = low_floor(3);
+    let mut now = 0.0;
+    for _ in 0..10 {
+        s.ingest_detections(t(now), &empty_stage());
+        s.tick(t(now));
+        now += 1.0;
+    }
+    assert_eq!(s.len(), 3);
+    assert!(s.records().all(|r| r.is_tracking()), "nothing is ever lost");
+    // Someone walks on: a whole lit body outscores every false person.
+    let mut pass = empty_stage();
+    pass.push(scored("person", person(0.8, 0.5), 0.31));
+    let ev = s.ingest_detections(t(now), &pass);
+    // Admitted best first: 0.22 is 1, 0.20 is 2, 0.18 is 3.
+    let weakest = SubjectId(3);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced), vec![weakest]);
+    assert!(ev.contains(&StoreEvent::NeedsTrackerStop { id: weakest }));
+    let newcomer = created(&ev);
+    assert_eq!(newcomer, vec![SubjectId(4)]);
+    assert!((cx(&s, SubjectId(4)) - 0.8).abs() < 1e-9);
+    // The displaced box keeps coming back, but beats no one: no churn.
+    for _ in 0..10 {
+        now += 1.0;
+        let ev = s.ingest_detections(t(now), &pass);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        s.tick(t(now));
+    }
+    assert_eq!(ids(&s), vec![SubjectId(1), SubjectId(2), SubjectId(4)]);
+}
+
+#[test]
+fn a_newcomer_must_beat_a_subject_by_the_margin() {
+    let mut s = low_floor(2);
+    s.ingest_detections(
+        t(0.0),
+        &[
+            scored("person", person(0.1, 0.5), 0.30),
+            scored("person", person(0.4, 0.5), 0.30),
+        ],
+    );
+    let barely = scored("person", person(0.8, 0.5), 0.34);
+    let ev = s.ingest_detections(t(0.5), &[barely]);
+    assert!(ev.is_empty(), "within the margin: {ev:?}");
+    let clearly = scored("person", person(0.8, 0.5), 0.36);
+    let ev = s.ingest_detections(t(1.0), &[clearly]);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced).len(), 1);
+    assert_eq!(created(&ev).len(), 1);
+    // With a margin of 1 nothing is ever displaced on score.
+    let mut s = store_with(StoreConfig {
+        max_subjects: 1,
+        min_score: 0.0,
+        displace_margin: 1.0,
+        ..StoreConfig::default()
+    });
+    s.ingest_detections(t(0.0), &[scored("person", person(0.1, 0.5), 0.0)]);
+    let ev = s.ingest_detections(t(0.5), &[scored("person", person(0.8, 0.5), 0.99)]);
+    assert!(ev.is_empty(), "{ev:?}");
+}
+
+#[test]
+fn retained_subjects_are_never_displaced() {
+    let mut s = low_floor(3);
+    s.ingest_detections(t(0.0), &empty_stage());
+    let (a, b, c) = (SubjectId(1), SubjectId(2), SubjectId(3));
+    s.set_protected(&HashSet::from([a]));
+    s.set_pinned(b, true).unwrap();
+    s.set_hidden(c, true).unwrap();
+    let ev = s.ingest_detections(t(0.5), &[scored("person", person(0.8, 0.5), 0.9)]);
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(ids(&s), vec![a, b, c]);
+}
+
+#[test]
+fn a_prompt_with_no_subject_takes_its_fair_share_from_one_holding_every_slot() {
+    let mut s = low_floor(3);
+    s.ingest_detections(
+        t(0.0),
+        &[
+            scored("person", person(0.1, 0.5), 0.6),
+            scored("person", person(0.4, 0.5), 0.5),
+            scored("person", person(0.7, 0.5), 0.7),
+        ],
+    );
+    // A lectern on the empty stage scores lower than every person, but
+    // "person" holds every slot.
+    let ev = s.ingest_detections(t(0.5), &[scored("lectern", person(0.9, 0.2), 0.4)]);
+    assert_eq!(
+        retired_for(&ev, RetireReason::Displaced),
+        vec![SubjectId(3)],
+        "the weakest (0.5) of the query holding the most"
+    );
+    let lectern = created(&ev);
+    assert_eq!(lectern.len(), 1);
+    assert_eq!(s.get(lectern[0]).unwrap().query, q("lectern"));
+    // Two persons against one lectern is fair: a second, weaker lectern
+    // displaces nothing.
+    let ev = s.ingest_detections(t(1.0), &[scored("lectern", person(0.9, 0.6), 0.4)]);
+    assert!(created(&ev).is_empty(), "{ev:?}");
+}
+
+#[test]
+fn a_subject_admitted_in_this_batch_is_not_displaced_by_the_next_candidate() {
+    let mut s = low_floor(1);
+    // Round-robin admits "guitar" first (query order); the stronger
+    // "person" candidate must not then throw it out within the same batch.
+    let ev = s.ingest_detections(
+        t(0.0),
+        &[
+            scored("guitar", person(0.2, 0.5), 0.4),
+            scored("person", person(0.7, 0.5), 0.9),
+        ],
+    );
+    assert_eq!(created(&ev).len(), 1);
+    assert!(retired(&ev).is_empty());
+    assert_eq!(s.get(created(&ev)[0]).unwrap().query, q("guitar"));
+}

@@ -559,3 +559,131 @@ fn no_queries_and_no_detections_give_nothing() {
     let p = plan(&["a person playing guitar"]);
     assert!(p.assign(&[]).is_empty());
 }
+
+/// A plan for `(prompt, basis)` pairs (ids `q0`, `q1`, …) at the default
+/// thresholds, with each query's basis known, as the engine sends them.
+fn plan_with_basis(prompts: &[(&str, Basis)]) -> MatchPlan {
+    let queries: Vec<PromptQuery> = prompts
+        .iter()
+        .enumerate()
+        .map(|(i, (p, b))| PromptQuery::new(&format!("q{i}"), p).with_basis(*b))
+        .collect();
+    MatchPlan::new(&queries, |_| None, MatchParams::default())
+}
+
+#[test]
+fn an_object_query_finds_its_object_with_no_one_at_it() {
+    // An empty stage: a guitar on its stand, a lectern, nobody near either.
+    let p = plan_with_basis(&[("a guitar", Basis::Object), ("the lectern", Basis::Object)]);
+    let (guitar, lectern) = (model_id(&p, "a guitar"), model_id(&p, "the lectern"));
+    let on_stand = r(0.60, 0.70, 0.64, 0.85);
+    let dets = vec![
+        det(&guitar, on_stand, 0.70),
+        det(&lectern, r(0.45, 0.55, 0.55, 0.90), 0.55),
+    ];
+    let out = p.assign(&dets);
+    assert_eq!(out.len(), 2);
+    let g = out.iter().find(|d| d.query.0 == "q0").unwrap();
+    assert_eq!(g.bbox, on_stand, "the guitar's own box, not a person's");
+    assert_eq!(g.extent, Extent::Object);
+    assert_eq!(g.score, 0.70);
+    assert!(out.iter().all(|d| d.extent == Extent::Object));
+}
+
+#[test]
+fn an_object_query_keeps_its_object_box_when_someone_holds_it() {
+    let p = plan_with_basis(&[("a guitar", Basis::Object)]);
+    let (person, guitar) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a guitar"));
+    let held = r(0.41, 0.65, 0.49, 0.75);
+    let dets = vec![
+        det(&person, r(0.40, 0.50, 0.50, 0.95), 0.22),
+        det(&guitar, held, 0.70),
+    ];
+    let out = p.assign(&dets);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].bbox, held);
+    assert_eq!(out[0].extent, Extent::Object);
+}
+
+#[test]
+fn object_queries_use_the_object_threshold_best_first_and_capped() {
+    let p = plan_with_basis(&[("a microphone stand", Basis::Object)]);
+    let stand = model_id(&p, "a microphone stand");
+    let mut dets: Vec<Detection> = (0..20)
+        .map(|i| {
+            let x = 0.04 * f64::from(i);
+            det(&stand, r(x, 0.5, x + 0.03, 0.9), 0.31 + 0.01 * i as f32)
+        })
+        .collect();
+    dets.push(det(&stand, r(0.9, 0.1, 0.95, 0.2), 0.29)); // below 0.3
+    let out = p.assign(&dets);
+    assert_eq!(out.len(), MatchParams::default().max_per_query);
+    assert!(out.windows(2).all(|w| w[0].score >= w[1].score));
+    assert!(out.iter().all(|d| d.score >= 0.3));
+}
+
+#[test]
+fn an_object_query_and_a_held_query_share_one_model_query() {
+    // "a guitar" (frame the guitar) and "a person playing guitar" (frame
+    // its player) ask the model for "a guitar" once.
+    let p = plan_with_basis(&[
+        ("a guitar", Basis::Object),
+        ("a person playing guitar", Basis::Person),
+    ]);
+    assert_eq!(
+        p.queries().len(),
+        2,
+        "the person query and one guitar query"
+    );
+    let (person, guitar) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a guitar"));
+    let body = r(0.40, 0.50, 0.50, 0.95);
+    let held = r(0.41, 0.65, 0.49, 0.75);
+    let on_stand = r(0.70, 0.70, 0.74, 0.85);
+    let dets = vec![
+        det(&person, body, 0.22),
+        det(&guitar, held, 0.70),
+        det(&guitar, on_stand, 0.65),
+    ];
+    let out = p.assign(&dets);
+    let objects: Vec<Rect> = out
+        .iter()
+        .filter(|d| d.query.0 == "q0")
+        .map(|d| d.bbox)
+        .collect();
+    assert_eq!(objects, vec![held, on_stand]);
+    let players: Vec<&Detection> = out.iter().filter(|d| d.query.0 == "q1").collect();
+    assert_eq!(players.len(), 1);
+    assert_eq!(players[0].bbox, body);
+    assert_eq!(players[0].extent, Extent::Person);
+}
+
+#[test]
+fn person_basis_and_unknown_basis_keep_people_first() {
+    for p in [
+        plan(&["a person playing guitar"]),
+        plan_with_basis(&[("a person playing guitar", Basis::Person)]),
+    ] {
+        let (person, guitar) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a guitar"));
+        let dets = vec![
+            det(&person, r(0.40, 0.60, 0.48, 0.95), 0.22),
+            det(&guitar, r(0.60, 0.70, 0.64, 0.85), 0.70), // on a stand
+        ];
+        assert!(p.assign(&dets).is_empty(), "nobody holds the guitar");
+    }
+}
+
+#[test]
+fn an_object_query_for_the_person_phrase_is_everyone() {
+    let p = plan_with_basis(&[("a person", Basis::Object)]);
+    assert_eq!(p.queries().len(), 1);
+    let person = model_id(&p, PERSON_PROMPT);
+    let out = p.assign(&[det(&person, r(0.4, 0.5, 0.5, 0.9), 0.2)]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].extent, Extent::Person);
+}
+
+#[test]
+fn an_object_query_with_no_boxes_gives_nothing() {
+    let p = plan_with_basis(&[("a lectern", Basis::Object)]);
+    assert!(p.assign(&[]).is_empty());
+}
