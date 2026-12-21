@@ -4,13 +4,12 @@
 //! Each panel draws from the snapshot and returns the [`EngineCommand`]s
 //! the operator asked for; none of them talks to the engine. The only state
 //! they own is what the operator is typing ([`QueryForm`], in
-//! [`query_form`], and [`OutputForm`]), and the forms validate themselves
+//! [`query_form`], and [`OutputForm`], in
+//! [`output_form`](super::output_form)), and the forms validate themselves
 //! into commands without a window, so the rules (a query needs a name, a
 //! prompt with something to frame and at least one framing; an output needs
 //! a destination) are tested directly. The output panel's Stop button goes
 //! through the [`CloseGuard`], which asks before a live output is stopped.
-
-use std::path::PathBuf;
 
 use ac_core::{ShotId, TrackState};
 use ac_director::{ContentProfile, DirectorMode};
@@ -19,6 +18,7 @@ use eframe::egui::{self, Color32, RichText, Ui};
 
 use super::close_guard::{self, CloseGuard};
 use super::keys;
+use super::output_form::OutputForm;
 use super::query_form::{self, QueryForm};
 use super::text::{
     Tone, destinations, drift_line, drift_notice, dropped_line, encoder_lines, match_lines,
@@ -45,43 +45,6 @@ pub const FIELD_LABEL: f32 = 72.0;
 /// Indent of a query's feedback line, under its name (past the remove
 /// button).
 const FEEDBACK_INDENT: f32 = 24.0;
-
-/// The output form.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct OutputForm {
-    /// RTMP URL with stream key.
-    pub rtmp_url: String,
-    /// Recording path.
-    pub record_path: String,
-}
-
-impl OutputForm {
-    /// A form prefilled with the config's destinations.
-    pub fn new(rtmp_url: Option<&str>, record_path: Option<&std::path::Path>) -> Self {
-        Self {
-            rtmp_url: rtmp_url.unwrap_or_default().to_owned(),
-            record_path: record_path
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-        }
-    }
-
-    /// The `StartOutput` command, or why the form is incomplete.
-    pub fn command(&self) -> Result<EngineCommand, &'static str> {
-        let rtmp = self.rtmp_url.trim();
-        let record = self.record_path.trim();
-        if rtmp.is_empty() && record.is_empty() {
-            return Err("give an RTMP URL or a recording path");
-        }
-        if !rtmp.is_empty() && !(rtmp.starts_with("rtmp://") || rtmp.starts_with("rtmps://")) {
-            return Err("the stream URL must start with rtmp:// or rtmps://");
-        }
-        Ok(EngineCommand::StartOutput {
-            rtmp_url: (!rtmp.is_empty()).then(|| rtmp.to_owned()),
-            record_path: (!record.is_empty()).then(|| PathBuf::from(record)),
-        })
-    }
-}
 
 /// The director panel: mode, profile, the suggestion with Accept and Skip,
 /// and the operator's hold on preview with Release. Accept and Skip name
@@ -528,32 +491,6 @@ pub fn status_bar(ui: &mut Ui, snap: &EngineSnapshot, paused: bool, notice: Opti
 mod tests {
     use super::*;
     use crate::ui::fixtures::snapshot;
-
-    #[test]
-    fn the_output_form_needs_a_valid_destination() {
-        let mut form = OutputForm::new(None, None);
-        assert_eq!(form.command(), Err("give an RTMP URL or a recording path"));
-        form.record_path = " /tmp/show.mp4 ".into();
-        assert_eq!(
-            form.command(),
-            Ok(EngineCommand::StartOutput {
-                rtmp_url: None,
-                record_path: Some("/tmp/show.mp4".into())
-            })
-        );
-        form.rtmp_url = "http://example.com/live".into();
-        assert!(form.command().is_err());
-        form.rtmp_url = "rtmp://example.com/app/key".into();
-        let Ok(EngineCommand::StartOutput { rtmp_url, .. }) = form.command() else {
-            panic!("a command");
-        };
-        assert_eq!(rtmp_url.as_deref(), Some("rtmp://example.com/app/key"));
-        let pre = OutputForm::new(Some("rtmp://a/b"), Some(std::path::Path::new("x.mp4")));
-        assert_eq!(
-            (pre.rtmp_url.as_str(), pre.record_path.as_str()),
-            ("rtmp://a/b", "x.mp4")
-        );
-    }
 
     #[test]
     fn the_panels_render_headless_without_commands() {

@@ -14,8 +14,9 @@
 //! [`close_guard`] (asking before a live output is closed or stopped),
 //! [`notices`] (what the status bar's notice says, and for how long),
 //! [`alarms`] (its persistent list of what is wrong on air), the forms
-//! ([`query_form`], which reads prompts the way the engine will, and the
-//! output form in [`panels`]) and Save show's saver ([`save`], which
+//! ([`query_form`], which reads prompts the way the engine will, and
+//! [`output_form`], which starts exactly what it shows) and Save show's
+//! saver ([`save`], which
 //! writes off the window's thread). [`console`] draws a whole frame from
 //! a snapshot and returns commands, apart from the engine that
 //! [`app`] owns, so the window itself is tested headless: egui's test
@@ -49,6 +50,7 @@ mod layout;
 mod meter;
 mod multiview;
 mod notices;
+mod output_form;
 mod panels;
 mod picker;
 mod query_form;
