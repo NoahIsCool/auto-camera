@@ -30,6 +30,7 @@ mod shared;
 mod switching;
 mod trace;
 mod vision;
+mod waiting;
 
 /// Source and output width.
 const W: u32 = 320;

@@ -237,7 +237,9 @@ pub enum PassOutcome {
     TimedOut,
 }
 
-/// Discovery counters of one source, and whether its detector is ready.
+/// Discovery counters of one source, whether its detector is ready, how
+/// long the source has gone without an applied result, and the limits its
+/// passes are held to.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DiscoveryStats {
     /// The detector is still loading (a CoreML compile can take minutes):
@@ -264,6 +266,23 @@ pub struct DiscoveryStats {
     pub last_error: Option<String>,
     /// How the newest request ended; `None` before the first did.
     pub last_outcome: Option<PassOutcome>,
+    /// Master-clock time since which the source has wanted detection
+    /// results and none was applied: the tick on which its passes became
+    /// wanted (its detector ready, at least one prompt, the source
+    /// delivering), or the later tick that applied the newest result.
+    /// `None` while no passes are wanted. A start time rather than a
+    /// count, so a reader that samples snapshots (the detector alarm,
+    /// [`crate::alarms`]) sees how long detection has gone without a
+    /// result without seeing every tick.
+    pub waiting_since: Option<Duration>,
+    /// The shortest time between two requests (`1 / discovery.rate_hz`),
+    /// as configured; zero before the first tick and without a detector.
+    pub interval: Duration,
+    /// The oldest a result's frame may be for the result to be applied
+    /// (`discovery.max_result_age_s`), as configured: a pass that takes
+    /// longer than this has its result dropped as stale. Zero before the
+    /// first tick and without a detector.
+    pub max_result_age: Duration,
 }
 
 /// One source's health.
