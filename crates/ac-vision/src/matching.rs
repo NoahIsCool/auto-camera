@@ -65,10 +65,13 @@
 //! "person" box nested in them (their head and shoulders), and both
 //! fractions are then 1, so rounding alone must not decide between them.
 //!
-//! A "person" box that contains two or more other people is a group (OWLv2
-//! sometimes boxes a whole projection screen of photos, or a whole band, as
-//! "a person"); it is dropped before objects are attached, so objects under
-//! it do not make a false subject.
+//! A "person" box drawn around several people standing side by side is a
+//! group (OWLv2 sometimes boxes a whole band, or a row of a choir, as "a
+//! person"); it is dropped before objects are attached, so objects under it
+//! do not make a false subject. Other "person" boxes merely lying inside a
+//! box do not make it a group: a performer's box holds their own head and
+//! torso boxes, the smaller people behind them and the audience heads in
+//! front of them. The rule is in the `groups` submodule.
 //!
 //! # Limits
 //!
@@ -90,6 +93,10 @@ use ac_core::{Basis, Extent, QueryId, Rect};
 
 use crate::api::{Detection, PromptQuery};
 use crate::owl::normalize_prompt;
+
+mod groups;
+
+use groups::drop_groups;
 
 /// The default person query, asked on every pass.
 pub const PERSON_PROMPT: &str = "a person";
@@ -422,28 +429,6 @@ impl MatchPlan {
 /// The detections of model query `query`.
 fn detections_of<'a>(detections: &'a [Detection], query: &QueryId) -> Vec<&'a Detection> {
     detections.iter().filter(|d| &d.query == query).collect()
-}
-
-/// Fraction of another person's box that must lie inside a box for that box
-/// to count it.
-const GROUP_CONTAINS: f64 = 0.8;
-
-/// Removes boxes that contain two or more other people; see the module docs.
-fn drop_groups(people: &mut Vec<(Rect, f32)>) {
-    let groups: Vec<bool> = people
-        .iter()
-        .map(|(outer, _)| {
-            people
-                .iter()
-                .filter(|(inner, _)| {
-                    inner != outer && overlap_fraction(inner, outer) >= GROUP_CONTAINS
-                })
-                .count()
-                >= 2
-        })
-        .collect();
-    let mut flags = groups.into_iter();
-    people.retain(|_| !flags.next().unwrap_or(false));
 }
 
 /// Fraction of `inner`'s area that lies inside `outer`.

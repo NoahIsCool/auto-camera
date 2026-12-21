@@ -508,21 +508,50 @@ fn a_box_around_several_people_is_a_group_not_a_person() {
     ];
     let p = MatchPlan::new(&queries, |_| Some(0.15), MatchParams::default());
     let (person, guitar) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a guitar"));
-    let screen = r(0.10, 0.17, 0.76, 0.83);
+    let band = r(0.10, 0.40, 0.70, 0.92);
     let dets = vec![
-        det(&person, screen, 0.16),
-        det(&person, r(0.15, 0.20, 0.20, 0.30), 0.16), // photos on the screen
-        det(&person, r(0.40, 0.25, 0.45, 0.35), 0.15),
-        det(&person, r(0.80, 0.60, 0.86, 0.95), 0.22), // a real person, outside
-        det(&guitar, r(0.30, 0.65, 0.34, 0.80), 0.70), // on a stand, under the screen box
+        det(&person, band, 0.23),
+        det(&person, r(0.12, 0.42, 0.24, 0.90), 0.21), // its members, in a line
+        det(&person, r(0.34, 0.44, 0.46, 0.91), 0.19),
+        det(&person, r(0.56, 0.43, 0.68, 0.90), 0.20),
+        det(&person, r(0.80, 0.60, 0.86, 0.95), 0.22), // someone else, outside
+        det(&guitar, r(0.27, 0.65, 0.31, 0.80), 0.70), // on a stand between two members
     ];
     let out = p.assign(&dets);
-    assert!(out.iter().all(|d| d.bbox != screen), "{out:?}");
+    assert!(out.iter().all(|d| d.bbox != band), "{out:?}");
     assert!(
         out.iter().all(|d| d.query.0 != "q0"),
         "the stand's guitar is on no one"
     );
-    assert_eq!(out.iter().filter(|d| d.query.0 == "q1").count(), 3);
+    assert_eq!(out.iter().filter(|d| d.query.0 == "q1").count(), 4);
+}
+
+#[test]
+fn a_performer_whose_box_holds_other_people_is_still_found() {
+    // The speaker stands downstage; the two singers behind fall inside the
+    // speaker's box, and so does the speaker's own head-and-shoulders box.
+    let queries = [
+        PromptQuery::new("q0", "a person holding a microphone"),
+        PromptQuery::new("q1", "people"),
+    ];
+    let p = MatchPlan::new(&queries, |_| None, MatchParams::default());
+    let (person, mic) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a microphone"));
+    let speaker = r(0.30, 0.10, 0.55, 0.95);
+    let dets = vec![
+        det(&person, speaker, 0.27),
+        det(&person, r(0.36, 0.10, 0.48, 0.30), 0.16), // the speaker's head
+        det(&person, r(0.32, 0.30, 0.38, 0.58), 0.19), // singers at the back
+        det(&person, r(0.45, 0.31, 0.51, 0.59), 0.18),
+        det(&mic, r(0.40, 0.33, 0.43, 0.40), 0.55), // in the speaker's hand
+    ];
+    let out = p.assign(&dets);
+    let people: Vec<&Detection> = out.iter().filter(|d| d.query.0 == "q1").collect();
+    assert_eq!(people.len(), 4, "{out:?}");
+    assert_eq!(people[0].bbox, speaker, "best first");
+    let holding: Vec<&Detection> = out.iter().filter(|d| d.query.0 == "q0").collect();
+    assert_eq!(holding.len(), 1, "{out:?}");
+    assert_eq!(holding[0].bbox, speaker);
+    assert_eq!(holding[0].extent, Extent::Person);
 }
 
 #[test]
