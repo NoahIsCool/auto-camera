@@ -186,6 +186,17 @@ the guitar, and a guitar on its stand or a lectern on an empty stage is
 found with nobody at it; on the real stage, object prompts found nothing
 until someone stood at the object. Item 6 below is settled by this.
 
+Update (2026-12-21): an object's own box and a person's box can nearly
+coincide (a drum kit and its drummer, a piano and its player). The subject
+store used to make the second one found an alias of the first, on overlap
+alone, so the kit never had a subject of its own, and on a pass that missed
+the drummer the kit's box was applied to the drummer's subject. A detection
+whose extent differs from a subject's is now a different entity: "drum kit"
+and "drummer" are two subjects with their own shots, the kit's framed with
+the fill rule and the drummer's at body lines. Aliases still join prompts
+that box the same kind of thing ("speaker upper body" and "speaker
+close-up").
+
 ### Feedback
 
 The operator window shows a live parse line under the prompt ("Detector

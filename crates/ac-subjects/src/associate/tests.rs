@@ -1,6 +1,7 @@
 //! Association tests: matching, crossing, aliasing, admission and capacity.
 //! Several prompts boxing one entity in one late pass are covered in
-//! [`same_pass`], and subjects the operator hid in [`set_aside`].
+//! [`same_pass`], subjects the operator hid in [`set_aside`], and boxes
+//! that coincide without being one thing in [`extents`].
 
 use std::collections::HashSet;
 
@@ -9,6 +10,7 @@ use ac_core::{Extent, Rect, SubjectId, TrackState};
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 
+mod extents;
 mod same_pass;
 mod set_aside;
 
@@ -357,15 +359,22 @@ fn subjects_take_the_extent_of_their_newest_applied_detection() {
     // A newer one is what the box stands for now.
     s.ingest_detections(t(0.7), &[det("person", person(0.42, 0.5))]);
     assert_eq!(extent(&s), Extent::Object);
-    // Recovery after loss, and an alias query, apply theirs too.
+    // Recovery after loss applies its detection's extent too.
     s.tick(t(2.0));
     assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
     s.ingest_detections(t(2.5), &[person_det("person", person(0.42, 0.5))]);
     assert_eq!(extent(&s), Extent::Person);
+    // And so does a detection through an alias, once the subject answers
+    // that query. (The alias itself only forms between equal extents; see
+    // `extents`.)
     s.ingest_tracks(t(2.6), &[track(id, person(0.42, 0.5))]);
-    s.ingest_detections(t(2.7), &[det("guitarist", person(0.42, 0.5))]);
+    s.ingest_detections(t(2.7), &[person_det("guitarist", person(0.42, 0.5))]);
     assert!(s.record(id).unwrap().answers(&q("guitarist")));
+    assert_eq!(extent(&s), Extent::Person);
+    s.ingest_tracks(t(2.8), &[track(id, person(0.42, 0.5))]);
+    s.ingest_detections(t(2.9), &[det("guitarist", person(0.42, 0.5))]);
     assert_eq!(extent(&s), Extent::Object);
+    assert_eq!(s.len(), 1);
 }
 
 #[test]

@@ -21,17 +21,33 @@
 //!    subject is that subject seen through another prompt: its query becomes
 //!    an alias and, if the subject was not observed yet in this batch, the
 //!    detection counts as an observation of it. A box is the same entity as
-//!    a subject when it overlaps above `alias_iou` either the subject's
-//!    predicted box or the box another query's detection applied to it in
-//!    this same batch. The second reference matters for late results: the
-//!    tracker may hold a newer, differently sized box that the detection
-//!    agrees with but does not replace, and the identical boxes one pass
-//!    gives one entity for several prompts must still alias. A detection of
-//!    the *same* query there is a duplicate box and is dropped.
+//!    a subject when it covers the same extent (a whole person, or an
+//!    object) and overlaps above `alias_iou` either the subject's predicted
+//!    box or the box another query's detection applied to it in this same
+//!    batch. The second reference matters for late results: the tracker may
+//!    hold a newer, differently sized box that the detection agrees with
+//!    but does not replace, and the identical boxes one pass gives one
+//!    entity for several prompts must still alias. A detection of the
+//!    *same* query there is a duplicate box and is dropped.
+//!
+//!    The extent is part of the test because two boxes can coincide
+//!    without being one thing: a drum kit and its drummer, a piano and its
+//!    player. The operator asked for them separately, one as an object to
+//!    fill the frame and one as a person to cut at body lines. When
+//!    overlap alone decided, the kit became an alias of the drummer and
+//!    never had a subject of its own; and on a pass that missed the
+//!    drummer, the kit's detection was applied to the drummer's subject,
+//!    which jumped to the kit and turned from a person into an object. A
+//!    detection of another extent is therefore never the same entity: it
+//!    goes on to admission. Since aliases only form between equal extents,
+//!    every query of a subject boxes the same kind of thing.
 //! 5. **Shadows.** An unprotected tracking subject left unmatched while it
-//!    sits above `alias_iou` on a matched subject is probably a duplicate (its
-//!    tracker drifted onto someone else). If that lasts for `lost_after` it
-//!    becomes lost, conservatively, rather than continuing as a twin.
+//!    sits above `alias_iou` on a matched subject of the same extent is
+//!    probably a duplicate (its tracker drifted onto someone else). If that
+//!    lasts for `lost_after` it becomes lost, conservatively, rather than
+//!    continuing as a twin. A subject of another extent there is another
+//!    thing, as in phase 4: the kit is not its drummer's twin on a pass
+//!    that misses the kit.
 //! 6. **Re-identification.** A detection still unmatched may be a subject
 //!    the fast tracker lost while its entity walked on: the frozen box no
 //!    longer overlaps it. It re-identifies a recently lost subject of its
@@ -186,7 +202,7 @@ impl SubjectStore {
             if batch.used[i] {
                 continue;
             }
-            if let Some(id) = self.overlapping(&det.bbox, pts, &batch) {
+            if let Some(id) = self.overlapping(det, pts, &batch) {
                 self.alias(id, det, pts, &mut batch);
             } else {
                 fresh.push(i);
@@ -232,17 +248,20 @@ impl SubjectStore {
         }
     }
 
-    /// The non-orphan subject overlapping `bbox` the most above `alias_iou`
-    /// (ties to the lower id).
+    /// The non-orphan subject that `det` is the same entity as: the one of
+    /// `det`'s extent overlapping its box the most above `alias_iou` (ties
+    /// to the lower id).
     ///
-    /// A box is the same entity as a subject when it overlaps above
-    /// `alias_iou` either the subject's predicted box at `pts` or the box
-    /// another query's detection applied to it in this same pass
-    /// (`batch.applied`): the tracker may hold a newer, differently sized
-    /// box.
-    fn overlapping(&self, bbox: &Rect, pts: Duration, batch: &Batch) -> Option<SubjectId> {
+    /// A box is the same entity as a subject when it covers the same extent
+    /// and overlaps above `alias_iou` either the subject's predicted box at
+    /// `pts` or the box another query's detection applied to it in this
+    /// same pass (`batch.applied`): the tracker may hold a newer,
+    /// differently sized box. See the module docs, phase 4.
+    fn overlapping(&self, det: &Clean<'_>, pts: Duration, batch: &Batch) -> Option<SubjectId> {
+        let bbox = &det.bbox;
         let mut best: Option<(f64, SubjectId)> = None;
-        for rec in self.subjects.values().filter(|r| !r.orphaned) {
+        let same_kind = |r: &&SubjectRecord| !r.orphaned && r.subject.extent == det.extent;
+        for rec in self.subjects.values().filter(same_kind) {
             let same_pass = batch.applied.get(&rec.id()).map_or(0.0, |b| bbox.iou(b));
             let iou = bbox.iou(&rec.predicted(pts)).max(same_pass);
             if iou > self.config.alias_iou && best.is_none_or(|(b, _)| iou > b) {
@@ -252,7 +271,8 @@ impl SubjectStore {
         best.map(|(_, id)| id)
     }
 
-    /// Phase 4: `det` overlaps subject `id` above `alias_iou`.
+    /// Phase 4: `det` is the same entity as subject `id` (see
+    /// [`Self::overlapping`]).
     fn alias(&mut self, id: SubjectId, det: &Clean<'_>, pts: Duration, batch: &mut Batch) {
         let rec = self
             .subjects
@@ -319,14 +339,16 @@ impl SubjectStore {
     }
 
     /// Phase 5: starts, continues or clears each subject's shadow timer, and
-    /// demotes subjects that shadowed a matched one for `lost_after`.
+    /// demotes subjects that shadowed a matched one of their own extent for
+    /// `lost_after`.
     fn update_shadows(&mut self, pts: Duration, batch: &mut Batch) {
         let alias_iou = self.config.alias_iou;
         let lost_after = self.config.lost_after;
-        let observed: Vec<Rect> = batch
+        let observed: Vec<(Rect, Extent)> = batch
             .observed
             .iter()
-            .map(|id| self.subjects[id].subject.bbox)
+            .map(|id| &self.subjects[id].subject)
+            .map(|s| (s.bbox, s.extent))
             .collect();
         let mut demote = Vec::new();
         for rec in self.subjects.values_mut() {
@@ -338,7 +360,10 @@ impl SubjectStore {
                 continue;
             }
             let here = rec.predicted(pts);
-            if observed.iter().any(|b| b.iou(&here) > alias_iou) {
+            let twin = |(b, extent): &(Rect, Extent)| {
+                *extent == rec.subject.extent && b.iou(&here) > alias_iou
+            };
+            if observed.iter().any(twin) {
                 let since = *rec.shadowed_since.get_or_insert(pts);
                 if pts >= since.saturating_add(lost_after) {
                     demote.push(rec.id());
@@ -385,7 +410,7 @@ impl SubjectStore {
                 .and_then(VecDeque::pop_front)
                 .expect("queue is non-empty");
             let det = &clean[i];
-            if let Some(id) = self.overlapping(&det.bbox, pts, batch) {
+            if let Some(id) = self.overlapping(det, pts, batch) {
                 self.alias(id, det, pts, batch);
                 continue;
             }

@@ -288,8 +288,10 @@ impl SubjectStore {
     ///
     /// The subject keeps its id and becomes tracking at `bbox` (a fresh anchor
     /// with no velocity), and its tracker is restarted there. Any other
-    /// unprotected tracking subject sitting on `bbox` above `alias_iou` was a
-    /// duplicate of this entity and becomes lost.
+    /// unprotected tracking subject of the same extent sitting on `bbox`
+    /// above `alias_iou` was a duplicate of this entity and becomes lost. A
+    /// subject of another extent there is another thing (the drum kit
+    /// behind its drummer) and is left alone.
     pub fn reacquire(
         &mut self,
         id: SubjectId,
@@ -316,11 +318,13 @@ impl SubjectStore {
             bbox: clean,
             pts,
         });
+        let extent = rec.subject.extent;
         let alias_iou = self.config.alias_iou;
         let duplicates: Vec<SubjectId> = self
             .subjects
             .values()
             .filter(|r| r.id() != id && r.is_tracking() && !r.protected)
+            .filter(|r| r.subject.extent == extent)
             .filter(|r| r.predicted(pts).iou(&clean) > alias_iou)
             .map(SubjectRecord::id)
             .collect();

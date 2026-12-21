@@ -52,10 +52,11 @@ pub struct StoreConfig {
     /// Smallest IoU at which a detection can continue an existing subject of
     /// the same query, in `(0.0, 1.0]`.
     pub match_iou: f64,
-    /// A detection overlapping a subject of another query *above* this IoU is
-    /// the same entity (an alias), never a new subject, in
-    /// `match_iou..1.0`. The same threshold marks two subjects as duplicates
-    /// of each other. Requiring `alias_iou >= match_iou` guarantees that an
+    /// A detection overlapping a subject of another query *above* this IoU,
+    /// and covering the same extent (a whole person, or an object), is the
+    /// same entity (an alias), never a new subject, in `match_iou..1.0`.
+    /// The same threshold marks two subjects of one extent as duplicates of
+    /// each other. Requiring `alias_iou >= match_iou` guarantees that an
     /// alias is never weaker evidence than an ordinary match.
     pub alias_iou: f64,
     /// When a matched detection overlaps the subject's current box by less
