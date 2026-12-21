@@ -86,6 +86,15 @@
 //! [`Selector::Described`] route at the person threshold picks everyone
 //! (measured on 40 labelled frames: the speaker in 20 of 20, with 300 false
 //! boxes).
+//!
+//! The person words here are the few after which a phrase describes a
+//! person; the prompt parser knows many more (`ac_core::lexicon`). A person
+//! prompt that names someone by a word this module does not know ("a host",
+//! "the bassist", "worship leader") is its own object: its boxes are
+//! attached to people like any object's, and thresholded on the object
+//! scale. Which scale suits such nouns has not been measured; one that
+//! OWLv2 scores like a description of a person stays under the object
+//! threshold and finds no one.
 
 use std::collections::HashMap;
 

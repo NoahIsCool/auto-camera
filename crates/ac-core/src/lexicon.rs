@@ -34,8 +34,12 @@
 //!   detector sees actions (the sidecar's SAM 3.1). The tag keeps the data
 //!   model-neutral: it says what a phrase needs, and the detector what it
 //!   sees.
-//! * Person words ("woman", "player") name people. A subject whose head
-//!   noun is a person or role word is framed on the person basis.
+//! * Person words ("woman", "host", "violinist") name people. A subject
+//!   whose head noun is a person or role word has the person basis, which
+//!   decides how its shots are measured and whether a detector answers with
+//!   whole people or with the named thing's own box. The built-in list, and
+//!   the rules for what belongs in it (a plural is people, a group such as
+//!   "choir" is a thing), are in the `people` submodule.
 //!
 //! The parser's grammar words (articles, prepositions, "and", "shot") are
 //! not data: they steer the parse and live in the parser.
@@ -56,6 +60,10 @@ use thiserror::Error;
 
 use crate::model::ShotSize;
 use crate::prompt::words::{is_grammar_word, phrase_key};
+
+mod people;
+
+use people::PERSON_WORDS;
 
 /// Where in a prompt a shot word counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -230,37 +238,6 @@ const ROLE_WORDS: &[(&str, &str, RoleNeeds)] = {
         ("singer", "a person singing", Action),
     ]
 };
-
-/// Built-in person words: the people-first matcher's person words
-/// (`ac_vision::matching`) and common names for band members.
-const PERSON_WORDS: &[&str] = &[
-    "person",
-    "people",
-    "man",
-    "men",
-    "woman",
-    "women",
-    "someone",
-    "somebody",
-    "guy",
-    "girl",
-    "boy",
-    "kid",
-    "child",
-    "children",
-    "human",
-    "lady",
-    "ladies",
-    "individual",
-    "player",
-    "musician",
-    "performer",
-    "vocalist",
-    "bassist",
-    "pianist",
-    "keyboardist",
-    "leader",
-];
 
 impl Lexicon {
     /// The built-in vocabulary; see the module docs.
@@ -499,7 +476,7 @@ mod tests {
         let people = lexicon.person_words.len();
         lexicon.add_person_word("WOMAN");
         assert_eq!(lexicon.person_words.len(), people);
-        lexicon.add_person_word("organist");
+        lexicon.add_person_word("puppeteer");
         assert_eq!(lexicon.person_words.len(), people + 1);
     }
 

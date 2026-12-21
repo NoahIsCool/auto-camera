@@ -475,13 +475,13 @@ name = "Speaker"
 prompt = "speaker upper body"
 
 [[queries]]
-name = "Organ"
-prompt = "the organist"
+name = "Puppets"
+prompt = "the puppeteer"
 
 [lexicon]
 roles = [{ word = "worship leader", phrase = "a person singing" }]
 shots = [{ phrase = "cowboy", sizes = ["medium"] }, { phrase = "upper body", sizes = ["medium"] }]
-person_words = ["organist"]
+person_words = ["puppeteer"]
 "#,
     );
     c.validate().unwrap();

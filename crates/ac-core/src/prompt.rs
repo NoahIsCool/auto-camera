@@ -16,7 +16,8 @@
 //!   for Medium and Medium close), which framing then produces from the
 //!   subject's geometry, so shot words work on any subject;
 //! * a **basis**, whether the subject is a person or an object, which
-//!   decides how a shot size is measured.
+//!   decides how a shot size is measured and which boxes a detector
+//!   returns for it.
 //!
 //! The words themselves are data ([`crate::lexicon`]); this module is the
 //! grammar that applies them.
@@ -77,7 +78,9 @@
 //! role word, else [`Basis::Object`]. The head noun is the last word before
 //! the first preposition, joiner or participle ("a person *playing* guitar"
 //! is a person; "the speaker's microphone" is a microphone; "drum kit" is a
-//! kit).
+//! kit). A plural keeps its singular's basis ("dancers" are people, each a
+//! subject), while a group noun ("choir", "band", "audience") is an object:
+//! one box around many people, framed whole.
 //!
 //! **Invalid prompts**: a prompt with no words is [`PromptWarning::Empty`];
 //! one with shot words but nothing to frame ("close-up", "upper body",
@@ -86,7 +89,7 @@
 //! reject such a prompt through [`ParsedPrompt::error`].
 //!
 //! **Literal**: [`literal_prompt`] bypasses all of this and sends the text
-//! as typed; it still reports the basis, which changes framing only.
+//! as typed; it still reports the basis of the text's head noun.
 //!
 //! # Invariants
 //!
@@ -121,7 +124,9 @@ use scan::{Match, Table};
 use trim::clean;
 use words::{CONNECTORS, DETERMINERS, JOINERS, LINK_WORDS, Token, is_in, phrase_key, tokenize};
 
-/// How shot sizes are measured on a subject.
+/// What a prompt asks to frame: decides how shot sizes are measured on a
+/// subject, and whether a detector answers with whole people or with the
+/// named thing's own box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
@@ -288,7 +293,7 @@ pub struct ParsedPrompt {
     /// Shot sizes the prompt's shot words ask for, in typed order; empty
     /// when it names none (the query's presets decide).
     pub shots: Vec<ShotSize>,
-    /// How shot sizes are measured on the subject.
+    /// Whether the subject is a person or an object; see [`Basis`].
     pub basis: Basis,
     /// The text was sent as typed, without parsing.
     pub literal: bool,

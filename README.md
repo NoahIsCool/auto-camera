@@ -798,10 +798,13 @@ operator's text, only what the parser makes of it:
 - **Basis.** A subject whose head noun is a person or role word is framed
   as a person: on a whole-person box, shots are cut at body lines measured
   in head heights from the crown (Close at the shoulders, Medium at the
-  waist), with the head estimated from body proportions. Anything else
-  ("guitar close-up") scales its box, as before, even when people-first
-  matching answers it with the whole player: until the guitar's own box is
-  attached, that "Close" is the player's full length and is not marked.
+  waist), with the head estimated from body proportions. The built-in
+  person words cover the people of a service, a concert, a talk or a play
+  (host, MC, minister, bride, violinist, dancer, panelist and so on, with
+  their plurals); add any other with `person_words` below. Anything else
+  ("guitar close-up") is a thing and scales its own box. So is a group:
+  "choir", "band" and "audience" are one box around many people, framed
+  whole.
 - **Presets.** A query's explicit `presets` always win over its shot words;
   with neither it gets medium and close. `literal = true` sends the prompt
   as typed. Prompts without shot or role words keep their detector phrase
@@ -818,7 +821,7 @@ operator's text, only what the parser makes of it:
   person singing", needs = "action" }]` (`needs`, `action` or `object`, is
   optional; an action draws the notice unless the detector sees actions),
   `shots = [{ phrase = "upper body", sizes = ["medium"] }]`,
-  `person_words = ["organist"]`.
+  `person_words = ["puppeteer"]`.
 
 ## The ONNX detector
 

@@ -716,3 +716,102 @@ fn an_object_query_with_no_boxes_gives_nothing() {
     let p = plan_with_basis(&[("a lectern", Basis::Object)]);
     assert!(p.assign(&[]).is_empty());
 }
+
+/// The query the engine sends for an operator's `typed` prompt (id `id`):
+/// its detector phrase and basis, as the prompt parser reads them with the
+/// built-in lexicon.
+fn parsed_query(id: &str, typed: &str) -> PromptQuery {
+    let parse = ac_core::parse_prompt(typed, &ac_core::Lexicon::builtin());
+    PromptQuery::new(id, &parse.model_phrase).with_basis(parse.basis)
+}
+
+#[test]
+fn every_person_word_here_is_a_person_to_the_prompt_parser() {
+    // The engine routes by the parser's basis before this module reads a
+    // phrase: a person word only this module knew would be an object query
+    // and never reach `selector`.
+    let lexicon = ac_core::Lexicon::builtin();
+    for word in PERSON_WORDS.iter().chain(EVERYONE) {
+        let basis = ac_core::parse_prompt(word, &lexicon).basis;
+        assert_eq!(basis, Basis::Person, "{word}");
+    }
+}
+
+#[test]
+fn a_stage_role_returns_the_whole_person_and_a_group_its_own_box() {
+    // "host" is a person to the parser and "the choir" a thing: one box
+    // around many people, to be framed whole.
+    let queries = [
+        parsed_query("host", "host close-up"),
+        parsed_query("choir", "the choir wide"),
+    ];
+    assert_eq!(queries[0].basis, Some(Basis::Person));
+    assert_eq!(queries[1].basis, Some(Basis::Object));
+    let p = MatchPlan::new(&queries, |_| None, MatchParams::default());
+    let (person, host, choir) = (
+        model_id(&p, PERSON_PROMPT),
+        model_id(&p, "host"),
+        model_id(&p, "the choir"),
+    );
+    let body = r(0.40, 0.40, 0.50, 0.90);
+    let choir_box = r(0.59, 0.44, 0.81, 0.76);
+    let mut dets = vec![
+        det(&person, body, 0.25),
+        det(&host, r(0.41, 0.41, 0.49, 0.80), 0.40),
+        det(&choir, choir_box, 0.50),
+    ];
+    for i in 0..3 {
+        let x = 0.60 + 0.07 * f64::from(i);
+        dets.push(det(&person, r(x, 0.45, x + 0.06, 0.75), 0.20));
+    }
+    let out = p.assign(&dets);
+    assert_eq!(out.len(), 2, "{out:?}");
+    let of = |id: &str| out.iter().find(|d| d.query.0 == id).unwrap();
+    // The host's whole body, to be cut at body lines, not the box drawn
+    // for the word "host".
+    assert_eq!((of("host").bbox, of("host").extent), (body, Extent::Person));
+    assert_eq!(of("host").score, 0.40);
+    // The choir's own box, not one of its singers.
+    assert_eq!(
+        (of("choir").bbox, of("choir").extent),
+        (choir_box, Extent::Object)
+    );
+}
+
+#[test]
+fn a_person_noun_this_module_does_not_know_uses_the_object_threshold() {
+    // "bride" is a person to the parser but no person word here, so its
+    // phrase is its own object, found from 0.3. "woman" is a person word
+    // here, a described person, found from 0.15. Which scale suits a noun
+    // like "bride" is not measured; see the module docs.
+    let queries = [
+        parsed_query("bride", "bride"),
+        parsed_query("woman", "woman"),
+    ];
+    assert!(queries.iter().all(|q| q.basis == Some(Basis::Person)));
+    let p = MatchPlan::new(&queries, |_| None, MatchParams::default());
+    assert_eq!(p.thresholds(), [0.15, 0.3, 0.15]);
+    let (person, bride, woman) = (
+        model_id(&p, PERSON_PROMPT),
+        model_id(&p, "bride"),
+        model_id(&p, "woman"),
+    );
+    let body = r(0.40, 0.40, 0.50, 0.90);
+    let found = |bride_score: f32| -> Vec<(String, Extent)> {
+        let dets = [
+            det(&person, body, 0.25),
+            det(&bride, body, bride_score),
+            det(&woman, body, 0.25),
+        ];
+        let out = p.assign(&dets);
+        out.into_iter().map(|d| (d.query.0, d.extent)).collect()
+    };
+    assert_eq!(found(0.25), [("woman".to_string(), Extent::Person)]);
+    assert_eq!(
+        found(0.35),
+        [
+            ("bride".to_string(), Extent::Person),
+            ("woman".to_string(), Extent::Person)
+        ]
+    );
+}

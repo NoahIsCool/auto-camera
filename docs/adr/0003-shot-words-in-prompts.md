@@ -93,6 +93,34 @@ and the headless summary alike, when the detector sees actions. A
 `[lexicon]` role that replaces a built-in one replaces its tag too; a
 studio's entry without `needs` draws no notice.
 
+Person words name one person. A subject whose head noun is a person or role
+word has the person basis; every other subject is an object.
+
+Update (2026-12-21): the basis is more than a framing hint. Since the
+engine tells detectors each query's basis (see Framing), a person noun the
+lexicon did not list was found and framed as a thing: for "host close-up"
+people-first OWLv2 returned the box it drew for "host", marked as an object
+and scaled, not the host's whole box cut at the shoulders. The built-in list
+(`ac_core::lexicon`, the `people` table) now covers the people of a service,
+a concert, a talk and a play: host, MC, minister, reader, bride, violinist,
+dancer, panelist and about a hundred more. Three rules say what belongs in
+it. A plural is people, each a subject of their own ("dancers", "children").
+A group noun is an object ("choir", "band", "audience", "crowd",
+"congregation", "orchestra"): it is one box around many people, framed
+whole, where the person basis would hand the group's box to one member and
+cut it at body lines. A noun that also names a thing on stage stays a thing
+("bass", "chair"), and so does "baby", who is usually inside the box of
+whoever carries them. A studio adds a noun the list leaves out with
+`person_words`.
+
+None of the new nouns is benchmarked. The detector is asked for the noun as
+typed, and OWLv2 sees people and objects, not roles: a noun with nothing to
+see ("host", "guest") may match nobody or everybody. On people-first OWLv2
+such a noun is its own object, attached to people and thresholded on the
+object scale (0.3), unless its phrase holds one of the matcher's own person
+words; whether bare person nouns belong on the person scale (0.15) is open
+until measured (item 9 below).
+
 ### Grammar
 
 Shot words count at the end of a prompt, at its start ("close-up of the
@@ -271,3 +299,8 @@ query, notices included.
    as the thing to look for.
 8. A subject found by several queries getting the shots of all of them,
    each named after its query.
+9. The built-in person words and their rules: plurals are people, group
+   nouns and nouns that also name a thing are objects. And, once measured,
+   whether a bare person noun ("host", "bassist") on OWLv2 keeps the object
+   threshold or takes the person threshold, or becomes a role with a
+   benchmarked phrase.
