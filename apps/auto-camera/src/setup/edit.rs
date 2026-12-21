@@ -145,10 +145,19 @@ pub fn current(text: &str) -> Current {
     now
 }
 
-/// Parses `text` as a TOML document.
+/// Parses `text` as a TOML document. The error gives the line and the
+/// parser's reason and never quotes the file: the parser's own rendering
+/// prints the offending line, which on the `rtmp_url` line is the stream
+/// key, and this error is shown in the window and logged.
 fn parse(text: &str) -> Result<DocumentMut, String> {
-    text.parse::<DocumentMut>()
-        .map_err(|e| format!("the studio file is not valid TOML: {e}"))
+    text.parse::<DocumentMut>().map_err(|e| {
+        let place = e.span().map_or(String::new(), |span| {
+            let before = &text.as_bytes()[..span.start.min(text.len())];
+            let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+            format!("line {line}: ")
+        });
+        format!("the studio file is not valid TOML ({place}{})", e.message())
+    })
 }
 
 /// `template` with its opening comment (the lines before the first line

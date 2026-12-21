@@ -35,10 +35,22 @@
 //!   compile time). Schema 1 is the only version so far, so there are none.
 //! * A step only rewrites the document: migrating reads no file and is
 //!   deterministic.
+//! * No error from [`read_layout`] contains a stream address or the text
+//!   after an `rtmp_url` key; see "Secrets" below.
 //! * A read that succeeds yields a value whose `schema` is
 //!   [`SCHEMA_VERSION`] (when the key is missing, the field's default,
 //!   [`UNVERSIONED`], which is 1, the only version a file without it can
 //!   be read at directly).
+//!
+//! # Secrets
+//!
+//! A parser's error quotes what it could not read: the `toml` crate prints
+//! the offending source line, and serde names the unexpected value. On the
+//! `rtmp_url` line that is the stream address with its stream key, a
+//! credential, and the error is printed, logged and shown in the window. So
+//! every error leaving [`read_layout`] passes through [`without_secrets`]
+//! first: nothing after `rtmp_url =` survives, and neither does anything
+//! that looks like an `rtmp://` or `rtmps://` address, wherever it appears.
 //!
 //! # Other layouts
 //!
@@ -136,8 +148,18 @@ fn read_with<T: DeserializeOwned>(
 
 /// Reads `text` (JSON when `json`, else TOML) written at any version of
 /// `layout` this build knows, returning the value and the warnings for the
-/// operator; see the module docs. The error is a sentence for the operator.
+/// operator; see the module docs. The error is a sentence for the operator
+/// and never quotes a stream address ([`without_secrets`]).
 pub(crate) fn read_layout<T: DeserializeOwned>(
+    text: &str,
+    json: bool,
+    layout: &Layout<'_>,
+) -> Result<(T, Vec<String>), String> {
+    read_quoting(text, json, layout).map_err(|message| without_secrets(&message))
+}
+
+/// [`read_layout`] with the parsers' own errors, which may quote the file.
+fn read_quoting<T: DeserializeOwned>(
     text: &str,
     json: bool,
     layout: &Layout<'_>,
@@ -179,6 +201,97 @@ fn parse<T: DeserializeOwned>(text: &str, json: bool) -> Result<T, String> {
     } else {
         toml::from_str(text).map_err(|e| e.to_string())
     }
+}
+
+/// What stands in an error message where a stream address was.
+const HIDDEN: &str = "<redacted>";
+
+/// The key whose value is the stream address with its stream key.
+const STREAM_KEY: &str = "rtmp_url";
+
+/// `message` without the secrets a parser may have quoted from the file:
+/// on every line, whatever follows an `rtmp_url` key and its `=` or `:`,
+/// and the rest of anything that starts `rtmp://` or `rtmps://`. Lines and
+/// everything else stay as they were, so the error keeps its place and its
+/// reason.
+fn without_secrets(message: &str) -> String {
+    let lines: Vec<String> = message
+        .split('\n')
+        .map(|line| without_addresses(&without_setting(line)))
+        .collect();
+    lines.join("\n")
+}
+
+/// `line` cut after the `=` or `:` of an `rtmp_url` key (bare or quoted,
+/// as TOML and JSON write it), with [`HIDDEN`] in place of the value; any
+/// other line unchanged. A key that is only named, as in a list of the keys
+/// a table may have, is not a setting and is left alone.
+fn without_setting(line: &str) -> String {
+    let mut from = 0;
+    while let Some(found) = line[from..].find(STREAM_KEY) {
+        let after = from + found + STREAM_KEY.len();
+        let rest = line[after..].trim_start_matches(['"', '\'']).trim_start();
+        if rest.starts_with(['=', ':']) {
+            let end = line.len() - rest.len() + 1;
+            return format!("{} {HIDDEN}", &line[..end]);
+        }
+        from = after;
+    }
+    line.to_owned()
+}
+
+/// `line` with [`HIDDEN`] in place of what follows every `rtmp://` or
+/// `rtmps://` (in any letter case): up to the closing quote when the
+/// address starts right after a quote, so a key with spaces in it is hidden
+/// whole, and otherwise up to the next space or quote.
+fn without_addresses(line: &str) -> String {
+    // ASCII lower-casing keeps every byte offset, so offsets found in
+    // `lower` index `line`.
+    let lower = line.to_ascii_lowercase();
+    let mut out = String::with_capacity(line.len());
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("rtmp") {
+        let start = from + found;
+        let after = &lower[start + 4..];
+        let scheme = match (after.starts_with("://"), after.starts_with("s://")) {
+            (true, _) => start + 7,
+            (_, true) => start + 8,
+            _ => {
+                out.push_str(&line[from..start + 4]);
+                from = start + 4;
+                continue;
+            }
+        };
+        let quote = line[..start]
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '"' | '\''));
+        out.push_str(&line[from..scheme]);
+        out.push_str(HIDDEN);
+        from = scheme + address_len(&line[scheme..], quote);
+    }
+    out.push_str(&line[from..]);
+    out
+}
+
+/// How many bytes of `rest`, the text after an address's `://`, belong to
+/// the address: up to the unescaped closing `quote` when it was opened by
+/// one, else up to the first space or quote; the whole of `rest` when
+/// neither comes.
+fn address_len(rest: &str, quote: Option<char>) -> usize {
+    let mut escaped = false;
+    for (at, c) in rest.char_indices() {
+        let ends = match quote {
+            Some(_) if escaped => false,
+            Some(quote) => c == quote,
+            None => c.is_whitespace() || matches!(c, '"' | '\'' | '`'),
+        };
+        if ends {
+            return at;
+        }
+        escaped = !escaped && c == '\\';
+    }
+    rest.len()
 }
 
 /// The version the version key's `value` names, if this build reads it.

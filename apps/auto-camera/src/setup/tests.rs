@@ -209,6 +209,33 @@ fn invalid_input_is_refused_and_says_why() {
 }
 
 #[test]
+fn a_broken_stream_address_line_is_reported_without_its_key() {
+    // The closing quote is missing; a parser's own message would quote the
+    // whole line, stream key included.
+    let studio =
+        format!("{TWO_CAMERAS}rtmp_url = \"rtmp://live.example.com/app/sk-4242\nwidth = 1280\n");
+    let choice = Choice::File("/a.mp4".into());
+    let err = studio_text(&studio, &choice, false, Path::new("/s")).unwrap_err();
+    assert!(err.contains("not valid TOML (line 39: "), "{err}");
+    assert!(
+        !err.contains("sk-4242") && !err.contains("live.example"),
+        "{err}"
+    );
+    // The engine's loader, which checks a file before it is written and
+    // loads it afterwards, does not quote it either.
+    let studio = format!(
+        "{TWO_CAMERAS}rtmp_url = \"rtmp://live.example.com/app/sk-4242\"\n\
+         width = \"rtmp://live.example.com/app/sk-4242\"\n"
+    );
+    let err = check(&studio, Path::new("/s")).unwrap_err();
+    assert!(err.contains("line 40"), "{err}");
+    assert!(
+        !err.contains("sk-4242") && !err.contains("live.example"),
+        "{err}"
+    );
+}
+
+#[test]
 fn save_writes_a_new_studio_and_then_edits_it_in_place() {
     let dir = temp_path("picker-save");
     std::fs::create_dir_all(&dir).unwrap();
