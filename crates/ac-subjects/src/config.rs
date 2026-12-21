@@ -2,12 +2,23 @@
 //!
 //! Every threshold that decides identity lives in [`StoreConfig`]. The
 //! defaults follow the rebuild specification and the proof of concept's
-//! measured settings: a soft cap of 8 subjects per camera (hard cap 16),
+//! measured settings: a soft cap on the subjects per camera (hard cap 16),
 //! detector confidence 0.35, association at IoU 0.3, cross-query aliasing
 //! above IoU 0.8, "lost" after one second without a confident observation and
 //! retirement after 30 seconds lost. At capacity a newcomer displaces a
 //! subject of its own query that it outscores by 0.05 (see
 //! [`crate::associate`], admission).
+//!
+//! The soft cap is 12, not the 8 the store started with. A real stage
+//! holds more than its performers: audience heads, photos on a projection
+//! screen and instruments on stands each take a slot until the operator
+//! hides them, so 8 slots can be gone before the band walks on. Twelve
+//! stays inside what the rest of the pipeline was measured for. The
+//! template tracker is benchmarked at 16 subjects, well inside a frame
+//! interval, and its cost grows by under a millisecond of one core per
+//! subject (see `ac-vision`'s tracker cost model), which also covers the
+//! 24 a store holds at worst with 12 more set aside. The operator window
+//! lays out any number of shots, scrolling when tiles get small.
 //!
 //! A config is checked once, when a [`SubjectStore`](crate::SubjectStore) is
 //! built, so the hot paths never see NaN thresholds or a zero capacity.
@@ -65,7 +76,7 @@ pub struct StoreConfig {
 impl Default for StoreConfig {
     fn default() -> Self {
         Self {
-            max_subjects: 8,
+            max_subjects: 12,
             min_score: 0.35,
             match_iou: 0.3,
             alias_iou: 0.8,
@@ -123,7 +134,9 @@ mod tests {
     fn default_is_valid_and_matches_the_spec() {
         let c = StoreConfig::default();
         assert_eq!(c.validate(), Ok(()));
-        assert_eq!(c.max_subjects, 8);
+        // Raised from the first 8; see the module docs.
+        assert_eq!(c.max_subjects, 12);
+        assert!(c.max_subjects < HARD_CAP);
         assert_eq!(c.match_iou, 0.3);
         assert_eq!(c.alias_iou, 0.8);
         assert_eq!(c.lost_after, Duration::from_secs(1));
