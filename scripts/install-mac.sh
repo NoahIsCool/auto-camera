@@ -224,12 +224,17 @@ fi
 # ------------------------------------------------------------------- done
 step "Done"
 cat <<EOF
-    Make your studio once (a video file; set its path first):
-      cp config/file-source.example.toml config/show.toml
-    or from config/capture.example.toml (cameras) or
-    config/sam3-sidecar.example.toml (SAM 3.1). Then check and run it:
-      $APP --check
+    Start Auto Camera:
       $APP
+
+    The first time, the window asks what to film: choose a video file or
+    tick your cameras, then press Open studio. Everything else is set in
+    the window too, from its header:
+      Sources...   another video file or set of cameras
+      Settings...  the sound (your soundboard), the detector (OWLv2 or
+                   SAM 3.1) and the output (picture size, stream address,
+                   recording file)
+    There is no file to edit.
 
     The demo studio (no camera or model needed):  $APP --demo
 

@@ -207,9 +207,22 @@ const HELD_HOVER: &str = "You staged this shot, so the director does not stage i
 pub const NO_QUERIES: &str = "No queries yet. Describe who to frame below, for example \
                               \"speaker upper body\".";
 
-/// The queries panel: live queries with what the newest detector pass
-/// found for each, and the add form (its prompt read with `prompts`, the
-/// engine's reader).
+/// What the queries panel says, in amber, for as long as the studio runs
+/// no detector: without one a prompt finds no one, and nothing else on the
+/// panel would say why.
+pub const NO_DETECTOR: &str = "No detector is running, so prompts cannot find anyone. Open \
+                               Settings… to turn one on.";
+
+/// True when no source of `snap` has a detector: the studio's detector is
+/// off (chosen so, or left off when the studio was made because this
+/// machine could not run one).
+pub fn no_detector(snap: &EngineSnapshot) -> bool {
+    !snap.sources.iter().any(|s| s.discovery_enabled)
+}
+
+/// The queries panel: [`NO_DETECTOR`] while the studio runs none, the live
+/// queries with what the newest detector pass found for each, and the add
+/// form (its prompt read with `prompts`, the engine's reader).
 pub fn queries(
     ui: &mut Ui,
     snap: &EngineSnapshot,
@@ -217,6 +230,10 @@ pub fn queries(
     prompts: &PromptReader,
 ) -> Vec<EngineCommand> {
     let mut commands = Vec::new();
+    if no_detector(snap) {
+        ui.label(RichText::new(NO_DETECTOR).color(AMBER));
+        ui.add_space(4.0);
+    }
     if snap.queries.is_empty() {
         ui.label(RichText::new(NO_QUERIES).weak());
     }

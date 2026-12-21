@@ -1,9 +1,12 @@
 //! Window tests of the console's part in changing the studio: the header's
-//! Sources and Settings buttons and when they are off, and what the operator
-//! typed going to the console of the studio that restarts.
+//! Sources and Settings buttons and when they are off, the Prompts panel's
+//! line for a studio without a detector, and what the operator typed going
+//! to the console of the studio that restarts.
 
 use super::*;
+use crate::ui::fixtures::preparing_snapshot;
 use crate::ui::header::{SETTINGS, SOURCES};
+use crate::ui::panels::NO_DETECTOR;
 
 /// Whether Sources and Settings are off, in that order.
 fn off(h: &Harness<'_, Window>) -> [bool; 2] {
@@ -43,6 +46,21 @@ fn both_are_off_while_the_output_is_live_and_in_a_studio_that_stays_as_it_is() {
     h.state_mut().console.lock(None);
     h.run_steps(2);
     assert_eq!(off(&h), [false, false]);
+}
+
+#[test]
+fn the_prompts_panel_says_for_as_long_as_no_detector_runs() {
+    let mut h = window(snapshot());
+    h.run_steps(2);
+    h.get_by_label(NO_DETECTOR);
+    // It is no passing notice: it outlasts one.
+    let steps = (crate::ui::notices::NOTICE_FOR.as_secs_f64() / 0.25) as usize;
+    h.run_steps(steps + 4);
+    h.get_by_label(NO_DETECTOR);
+    // With a detector, even one still loading, it is not there.
+    let mut h = window(preparing_snapshot());
+    h.run_steps(2);
+    assert!(h.query_by_label(NO_DETECTOR).is_none());
 }
 
 #[test]

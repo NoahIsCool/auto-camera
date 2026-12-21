@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::*;
 use crate::setup::{AudioDevices, Camera, Detector, Sound};
 use crate::testing::temp_path;
+use crate::ui::panels;
 use crate::ui::picker::{CANCEL, OPEN};
 use ac_director::DirectorMode;
 use ac_engine::{EngineCommand, EngineSnapshot, MonitorSettings, QuerySettings};
@@ -188,12 +189,15 @@ fn without_a_studio_the_picker_writes_one_and_opens_it() {
             .contains("clip.mp4")
     );
     // No model is installed beside this studio, so its detector was left
-    // off: the window says so once.
+    // off: the window says so once, and the Prompts panel for as long as
+    // none runs.
     let once = "The detector is off, so prompts will not find anyone yet.";
     h.get_by_label_contains(once);
+    h.get_by_label(panels::NO_DETECTOR);
     let steps = (crate::ui::notices::NOTICE_FOR.as_secs_f64() / 0.25) as usize;
     h.run_steps(steps + 2);
     assert!(h.query_by_label_contains(once).is_none());
+    h.get_by_label(panels::NO_DETECTOR);
     h.state_mut().shutdown();
 }
 
