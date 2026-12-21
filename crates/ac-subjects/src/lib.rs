@@ -9,6 +9,9 @@
 //!
 //! * detections are associated to subjects with optimal (Hungarian)
 //!   assignment against motion-predicted boxes, and re-anchor them;
+//! * a subject lost while its entity walked on is found again by the next
+//!   detection within a walk of where it was last seen, instead of that
+//!   detection becoming a new subject;
 //! * track observations move subjects between detections but never create
 //!   or revive one;
 //! * prompts that find the same entity become aliases of one subject;

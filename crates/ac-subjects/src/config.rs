@@ -7,9 +7,11 @@
 //! above IoU 0.8, "lost" after one second without a confident observation
 //! and retirement after 30 seconds lost. A subject that only its detections
 //! observe, about once a second, has three seconds before it is lost (see
-//! [`crate::store`], "Two clocks"). At capacity a newcomer displaces a
-//! subject of its own query that it outscores by 0.05 (see
-//! [`crate::associate`], admission).
+//! [`crate::store`], "Two clocks"). For four seconds after it was lost, a
+//! subject can be re-identified by a detection within a walk of it. At
+//! capacity a newcomer displaces a subject of its own query that it
+//! outscores by 0.05 (see [`crate::associate`], re-identification and
+//! admission).
 //!
 //! The soft cap is 12, not the 8 the store started with. A real stage
 //! holds more than its performers: audience heads, photos on a projection
@@ -71,6 +73,11 @@ pub struct StoreConfig {
     pub lost_after_untracked: Duration,
     /// A lost subject that nothing protects is retired after this long lost.
     pub retire_after: Duration,
+    /// For this long after it was lost, a subject can be re-identified by
+    /// a detection that no longer overlaps it but lies within a walk of
+    /// where it was last seen ([`crate::associate`], re-identification).
+    /// Zero turns that off, leaving overlap as the only way back.
+    pub reidentify_within: Duration,
     /// Track observations below this confidence are ignored, in `0.0..=1.0`.
     pub track_min_confidence: f32,
     /// At capacity, with no lost subject to evict, a newcomer displaces an
@@ -92,6 +99,7 @@ impl Default for StoreConfig {
             lost_after: Duration::from_secs(1),
             lost_after_untracked: Duration::from_secs(3),
             retire_after: Duration::from_secs(30),
+            reidentify_within: Duration::from_secs(4),
             track_min_confidence: 0.5,
             displace_margin: 0.05,
         }
@@ -250,6 +258,19 @@ mod tests {
         ];
         for c in bad {
             assert!(c.validate().is_err(), "{c:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn any_reidentification_window_is_allowed() {
+        let d = StoreConfig::default();
+        assert_eq!(d.reidentify_within, Duration::from_secs(4));
+        for reidentify_within in [Duration::ZERO, Duration::from_millis(1), Duration::MAX] {
+            let c = StoreConfig {
+                reidentify_within,
+                ..d
+            };
+            assert_eq!(c.validate(), Ok(()));
         }
     }
 

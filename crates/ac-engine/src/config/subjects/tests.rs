@@ -55,6 +55,40 @@ fn durations_out_of_range_are_refused() {
 }
 
 #[test]
+fn reidentification_has_a_key_and_zero_turns_it_off() {
+    let d = SubjectSettings::default();
+    assert_eq!(d.reidentify_s, 4.0);
+    assert_eq!(d.to_store_config().unwrap().reidentify_within, secs(4));
+    let off = SubjectSettings {
+        reidentify_s: 0.0,
+        ..d
+    };
+    let c = off.to_store_config().unwrap();
+    assert_eq!(c.reidentify_within, Duration::ZERO);
+    assert_eq!(c.validate(), Ok(()));
+    let short = SubjectSettings {
+        reidentify_s: 1.5,
+        ..d
+    };
+    assert_eq!(
+        short.to_store_config().unwrap().reidentify_within,
+        Duration::from_millis(1500)
+    );
+    for bad in [-0.1, f64::NAN, f64::INFINITY, 86_401.0] {
+        let settings = SubjectSettings {
+            reidentify_s: bad,
+            ..d
+        };
+        let err = settings.to_store_config().unwrap_err().to_string();
+        assert!(err.contains("subjects.reidentify_s"), "{bad}: {err}");
+    }
+    // The key parses from a studio file, and a typo next to it does not.
+    let parsed: SubjectSettings = toml::from_str("reidentify_s = 0").unwrap();
+    assert_eq!(parsed, off);
+    assert!(toml::from_str::<SubjectSettings>("reidentify = 0").is_err());
+}
+
+#[test]
 fn the_detection_gap_is_the_wait_for_the_next_request_plus_its_age() {
     // The defaults: asked every second, results up to two seconds old.
     assert_eq!(detection_gap(1.0, 2.0), Some(secs(4)));

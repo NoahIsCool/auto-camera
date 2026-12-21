@@ -469,8 +469,9 @@ fn admission_stops_when_ids_are_exhausted() {
     assert_eq!(created(&ev), vec![SubjectId(u32::MAX)]);
     s.tick(t(2.0));
     // At capacity with an evictable subject, but no id to give the newcomer:
-    // nothing is evicted for nothing.
-    let ev = s.ingest_detections(t(2.1), &[det("person", person(0.8, 0.5))]);
+    // nothing is evicted for nothing. (The newcomer comes too long after
+    // the loss to be the lost subject walking back.)
+    let ev = s.ingest_detections(t(8.0), &[det("person", person(0.8, 0.5))]);
     assert!(ev.is_empty(), "{ev:?}");
     assert_eq!(s.len(), 1);
 }
@@ -520,12 +521,6 @@ fn a_lost_subject_whose_tracker_failed_asks_for_no_stop() {
         !ev.contains(&StoreEvent::NeedsTrackerStop { id }),
         "nothing runs, so nothing is stopped: {ev:?}"
     );
-}
-
-/// Media time `ms` milliseconds into the stream: exact, for scenarios that
-/// step frame by frame up to a deadline.
-fn ms(ms: u64) -> std::time::Duration {
-    std::time::Duration::from_millis(ms)
 }
 
 /// Lost and recovered ids in `events`, as `(lost, recovered)`.

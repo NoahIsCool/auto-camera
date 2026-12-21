@@ -32,7 +32,13 @@
 //!    sits above `alias_iou` on a matched subject is probably a duplicate (its
 //!    tracker drifted onto someone else). If that lasts for `lost_after` it
 //!    becomes lost, conservatively, rather than continuing as a twin.
-//! 6. **Admission.** The remaining detections may create subjects. Each slot
+//! 6. **Re-identification.** A detection still unmatched may be a subject
+//!    the fast tracker lost while its entity walked on: the frozen box no
+//!    longer overlaps it. It re-identifies a recently lost subject of its
+//!    query that is at the same level, of comparable size and within a
+//!    walk of it, and that subject recovers as if matched. The gates and
+//!    their reasons are in the `reidentify` submodule.
+//! 7. **Admission.** The remaining detections may create subjects. Each slot
 //!    goes to the query with the fewest subjects so far (ties by query id),
 //!    which takes its best-scoring candidate: round-robin across prompts in
 //!    score order, so one prompt cannot take every slot. At capacity, the
@@ -97,6 +103,8 @@ use crate::observation::{Detection, sanitize};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
 
+mod reidentify;
+
 /// Extra matching cost for a lost subject, in IoU units.
 const LOST_PENALTY: f64 = 0.1;
 /// Weight of the prediction (against the anchor) in the matching cost.
@@ -137,8 +145,9 @@ struct Batch {
 
 impl SubjectStore {
     /// Associates the detections made on the frame at `pts` with subjects,
-    /// admitting new subjects for unmatched ones while there is room, after
-    /// retiring set-aside subjects beyond their bound.
+    /// re-identifying recently lost subjects and admitting new ones for
+    /// detections still unmatched while there is room, after retiring
+    /// set-aside subjects beyond their bound.
     ///
     /// See the [module documentation](crate::associate) for the phases.
     pub fn ingest_detections(&mut self, pts: Duration, dets: &[Detection]) -> Vec<StoreEvent> {
@@ -184,6 +193,7 @@ impl SubjectStore {
             }
         }
         self.update_shadows(pts, &mut batch);
+        let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
         self.admit(pts, &clean, fresh, &mut batch);
         batch.events
     }
@@ -342,7 +352,7 @@ impl SubjectStore {
         }
     }
 
-    /// Phase 6: admits the `fresh` detections fairly across queries.
+    /// Phase 7: admits the `fresh` detections fairly across queries.
     fn admit(&mut self, pts: Duration, clean: &[Clean<'_>], fresh: Vec<usize>, batch: &mut Batch) {
         let mut queues: BTreeMap<&QueryId, VecDeque<usize>> = BTreeMap::new();
         for i in fresh {
@@ -409,7 +419,7 @@ impl SubjectStore {
     }
 
     /// Retires a tracking subject that `det` beats, to make room for it;
-    /// false when there is none. See the module docs, phase 6.
+    /// false when there is none. See the module docs, phase 7.
     fn displace(&mut self, det: &Clean<'_>, batch: &mut Batch) -> bool {
         let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
         for r in self.subjects.values().filter(|r| !r.is_set_aside()) {

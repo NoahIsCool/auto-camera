@@ -56,6 +56,12 @@ pub struct SubjectSettings {
     pub lost_after_s: f64,
     /// Seconds lost before an unprotected subject is retired.
     pub retire_after_s: f64,
+    /// Seconds after a subject was lost during which a detection that no
+    /// longer overlaps it, but lies within a walk of where it was last
+    /// seen, is taken for the same subject (someone walking on while the
+    /// tracker loses them). `0` turns that off: such a detection then
+    /// becomes a new subject. See [`StoreConfig::reidentify_within`].
+    pub reidentify_s: f64,
     /// Track observations below this confidence are ignored.
     pub track_min_confidence: f32,
 }
@@ -68,6 +74,7 @@ impl Default for SubjectSettings {
             min_score: None,
             lost_after_s: d.lost_after.as_secs_f64(),
             retire_after_s: d.retire_after.as_secs_f64(),
+            reidentify_s: d.reidentify_within.as_secs_f64(),
             track_min_confidence: d.track_min_confidence,
         }
     }
@@ -86,6 +93,15 @@ impl SubjectSettings {
                 )))
             }
         };
+        // The one duration that may be zero: that is its off switch.
+        let reidentify_within = match self.reidentify_s {
+            v if (0.0..=86_400.0).contains(&v) => Duration::from_secs_f64(v),
+            v => {
+                return Err(ConfigError::Invalid(format!(
+                    "subjects.reidentify_s {v} must be in [0, 86400]"
+                )));
+            }
+        };
         let d = StoreConfig::default();
         let lost_after = secs("lost_after_s", self.lost_after_s)?;
         Ok(StoreConfig {
@@ -94,6 +110,7 @@ impl SubjectSettings {
             lost_after,
             lost_after_untracked: d.lost_after_untracked.max(lost_after),
             retire_after: secs("retire_after_s", self.retire_after_s)?,
+            reidentify_within,
             track_min_confidence: self.track_min_confidence,
             ..d
         })

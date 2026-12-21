@@ -265,10 +265,12 @@ fn lost_subject_is_recovered_under_the_same_id() {
     );
     let rec = s.record(id).unwrap();
     assert!(rec.is_tracking() && rec.lost_since.is_none() && rec.tracker_running);
-    // Somebody far away is somebody new.
+    // Somebody far away, once the subject has been lost for a while, is
+    // somebody new (`reidentify` covers a box that turns up sooner).
     s.tick(t(7.0));
-    let ev = s.ingest_detections(t(8.0), &[det("person", person(0.9, 0.5))]);
+    let ev = s.ingest_detections(t(12.0), &[det("person", person(0.9, 0.5))]);
     assert_eq!(created(&ev), vec![SubjectId(2)]);
+    assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
 }
 
 #[test]

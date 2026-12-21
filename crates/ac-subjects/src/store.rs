@@ -14,6 +14,10 @@
 //!                                         Retired (id never reused)
 //! ```
 //!
+//! A detection matches a lost subject when it overlaps the box the subject
+//! was lost at, or, for `reidentify_within` after the loss, when it lies
+//! within a walk of that box ([`crate::associate`], re-identification).
+//!
 //! At capacity, with no lost subject to evict, an unretained tracking
 //! subject can also be retired directly, displaced by a newcomer that beats
 //! it ([`crate::associate`], admission). A subject the operator set aside
