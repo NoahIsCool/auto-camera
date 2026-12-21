@@ -34,8 +34,8 @@
 //!   recording that exists already is only noted, since it is kept and the
 //!   next one goes beside it (`recording`). Like `output.ffmpeg` and
 //!   unlike the config's other paths, a relative recording path is taken
-//!   from the working folder, as it is when the output starts, so it is
-//!   checked there;
+//!   from the working folder, and a leading `~` is the home folder, as
+//!   they are when the output starts, so it is checked there;
 //! * **the RTMP URL**: shown, its stream key redacted, once its form passes
 //!   (a bad form is a config problem).
 //!
@@ -180,6 +180,12 @@ pub trait Inspect {
     /// The tools file sources and audio inputs decode with, whose ffmpeg
     /// capture sources also run.
     fn decoder_tools(&self) -> FfmpegTools;
+    /// The home folder a leading `~` in the recording path stands for, as
+    /// the output will expand it; `None` (what a machine answers unless it
+    /// says otherwise) when it is not known.
+    fn home(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Reads the config file at `path` and checks it with `inspector`; see the

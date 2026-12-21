@@ -127,6 +127,10 @@ impl Inspect for SystemInspector {
     fn decoder_tools(&self) -> FfmpegTools {
         FfmpegTools::from_env()
     }
+
+    fn home(&self) -> Option<PathBuf> {
+        crate::output::paths::home_from_env()
+    }
 }
 
 /// True when any execute bit is set.

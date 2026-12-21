@@ -31,12 +31,14 @@
 //! count, so the encoded timeline stays on the master clock. Program audio,
 //! when configured, is paced against that frame count by an [`AudioPacer`].
 //!
-//! A recording never overwrites a file and an existing one never stops a
+//! A recording path is taken as the operator wrote it: a leading `~` is
+//! the home folder ([`paths`]), expanded when the start is accepted. A
+//! recording never overwrites a file and an existing one never stops a
 //! start: the encoder takes the next free name beside it (`show-2.mp4`;
 //! see [`ac_output::record_path`]) and makes the folder if it is missing,
 //! on the helper thread, so the engine thread never asks the file system.
-//! The view names the path asked for while the session starts and the
-//! file really recorded to from then on.
+//! The view names the path asked for (expanded) while the session starts
+//! and the file really recorded to from then on.
 //!
 //! A session that records and streams can lose its recording and go on:
 //! ffmpeg gives the file up when a write fails (the disk is full, the drive
@@ -70,6 +72,7 @@ use crate::snapshot::OutputState;
 
 mod awake;
 mod finish;
+pub mod paths;
 mod tick;
 
 use awake::SessionAwake;
@@ -104,6 +107,9 @@ enum Event {
 pub struct OutputController {
     /// Encoder and default destinations.
     settings: OutputSettings,
+    /// The home folder a leading `~` in a recording path stands for
+    /// ([`paths`]); `None` when it is not known.
+    home: Option<PathBuf>,
     /// Lifecycle of the current session.
     state: OutputState,
     /// Number of the current session (0 before the first start).
@@ -152,11 +158,14 @@ impl std::fmt::Debug for OutputController {
 
 impl OutputController {
     /// An idle controller that leaves keeping the machine awake to its
-    /// caller (see [`OutputController::with_keep_awake`]).
+    /// caller (see [`OutputController::with_keep_awake`]). A leading `~`
+    /// in a recording path is the home folder of this process's
+    /// environment (see [`OutputController::with_home`]).
     pub fn new(settings: OutputSettings) -> Self {
         let (sender, events) = channel();
         Self {
             settings,
+            home: paths::home_from_env(),
             state: OutputState::Idle,
             session: 0,
             encoder: None,
@@ -174,6 +183,14 @@ impl OutputController {
             helpers: Vec::new(),
             awake: SessionAwake::new(Caffeinate::Off, AwakeMode::System),
         }
+    }
+
+    /// The same controller with `home` as the folder a leading `~` in a
+    /// recording path stands for, instead of the environment's (`None`:
+    /// no home folder is known, and such a path is refused).
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
     }
 
     /// The lifecycle state.
@@ -206,6 +223,10 @@ impl OutputController {
                 "no destination: give an RTMP URL or a recording path".into(),
             ));
         }
+        let record_path = record_path
+            .map(|p| paths::expand_home(&p, self.home.as_deref()))
+            .transpose()
+            .map_err(CommandError::Output)?;
         let config = self
             .settings
             .to_output_config(rtmp_url.clone(), record_path.clone(), audio);

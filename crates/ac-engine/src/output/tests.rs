@@ -7,6 +7,8 @@
 //! encoder use a stand-in ffmpeg, a `/bin/sh` script (see [`fake`]), so
 //! they run on Unix only and need no media tooling.
 
+use std::path::Path;
+
 use super::*;
 
 #[cfg(unix)]
@@ -91,6 +93,73 @@ fn a_recording_whose_folder_cannot_be_made_fails_the_start_in_plain_words() {
     };
     assert!(why.starts_with("cannot create the folder "), "{why}");
     assert_eq!(fake.runs(), 0, "ffmpeg was never run as an encoder");
+    c.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tilde_is_the_home_folder_and_a_missing_folder_is_made() {
+    let fake = fake::FakeFfmpeg::new("home");
+    // The home folder is the test's own: the real one is never touched.
+    let home = fake.path("home/ann");
+    let mut c = OutputController::new(fake.settings()).with_home(Some(home.clone()));
+    c.start(None, Some("~/Movies/2026/show.mp4".into()), None)
+        .unwrap();
+    let file = home.join("Movies/2026/show.mp4");
+    assert_eq!(c.view().record_path, Some(file.clone()), "shown expanded");
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    assert_eq!(c.state(), &OutputState::Running);
+    assert_eq!(c.view().record_path, Some(file.clone()));
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "run 1\n");
+    // The config's default path is expanded the same way.
+    let mut settings = fake.settings();
+    settings.record_path = Some("~/default.mp4".into());
+    let mut c = OutputController::new(settings).with_home(Some(home.clone()));
+    c.start(None, None, None).unwrap();
+    assert_eq!(c.view().record_path, Some(home.join("default.mp4")));
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    assert!(home.join("default.mp4").is_file());
+    c.shutdown();
+    // Nothing named `~` was made where the test runs.
+    assert!(!Path::new("~").exists());
+}
+
+#[test]
+fn a_tilde_without_a_home_folder_is_refused_and_the_bare_home_is_a_folder() {
+    let mut c = OutputController::new(settings()).with_home(None);
+    let refused = c.start(None, Some("~/show.mp4".into()), None);
+    assert!(
+        matches!(&refused, Err(CommandError::Output(why)) if why.contains("home folder is not known")),
+        "{refused:?}"
+    );
+    assert_eq!(c.state(), &OutputState::Idle);
+    // A path that needs no home folder starts without one.
+    let plain = std::env::temp_dir().join(format!("ac-engine-nohome-{}.mp4", std::process::id()));
+    assert_eq!(
+        c.start(None, Some(plain), None),
+        Ok(CommandReply::OutputStarting)
+    );
+    c.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_home_folder_itself_is_not_a_recording() {
+    let fake = fake::FakeFfmpeg::new("bare-home");
+    let home = fake.path("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut c = OutputController::new(fake.settings()).with_home(Some(home.clone()));
+    c.start(None, Some("~".into()), None).unwrap();
+    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    let OutputState::Failed(why) = c.state() else {
+        panic!("{:?}", c.state());
+    };
+    assert!(
+        why.contains("is a folder; it needs a file name too"),
+        "{why}"
+    );
     c.shutdown();
 }
 

@@ -14,8 +14,10 @@
 //!
 //! # Invariants
 //!
-//! * The path is looked at as the output would use it: a relative one
-//!   from the working folder.
+//! * The path is looked at as the output would use it: a leading `~`
+//!   expanded to the home folder ([`crate::output::paths`]), a relative
+//!   one from the working folder. A `~` on a machine whose home folder is
+//!   not known is a problem, as it is at the start.
 //! * A recording that exists is an `ok` finding, never a problem: it is
 //!   kept, and the next show records beside it.
 //! * Nothing is made: a missing folder is only asked about, through the
@@ -29,8 +31,14 @@ use super::{Checker, Entry};
 const WHAT: &str = "output.record_path";
 
 impl Checker<'_> {
-    /// Looks at the recording path `path` (not empty).
-    pub(super) fn recording(&mut self, path: &Path) {
+    /// Looks at the recording path `written` (not empty).
+    pub(super) fn recording(&mut self, written: &Path) {
+        let home = self.inspector.home();
+        let path = match crate::output::paths::expand_home(written, home.as_deref()) {
+            Ok(path) => path,
+            Err(why) => return self.problem(format!("{WHAT}: {why}")),
+        };
+        let path = path.as_path();
         match self.inspector.entry(path) {
             Entry::Missing => {}
             Entry::Unknown(why) => {

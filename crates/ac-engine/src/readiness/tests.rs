@@ -21,6 +21,8 @@ struct Fake {
     on_path: HashMap<String, PathBuf>,
     /// Folders that refuse new files.
     read_only: HashSet<PathBuf>,
+    /// The home folder, if the machine knows one.
+    home: Option<PathBuf>,
     /// Every tool run, in order.
     ran: std::cell::RefCell<Vec<PathBuf>>,
 }
@@ -92,6 +94,10 @@ impl Inspect for Fake {
             ffmpeg: "/bin/ffmpeg".into(),
             ffprobe: "/bin/ffprobe".into(),
         }
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.home.clone()
     }
 }
 
@@ -618,6 +624,38 @@ fn a_missing_recording_folder_is_fine_where_the_output_can_make_it() {
         r.at(Level::Ok).any(|m| m
             == "output.record_path: folder recordings (from the working folder) does not \
                 exist yet; starting the output makes it"),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn a_tilde_in_the_recording_path_is_checked_in_the_home_folder() {
+    let c = synthetic("[output]\nrecord_path = \"~/Movies/show.mp4\"\n");
+    let mut fake = Fake::default().tool("/bin/ffmpeg").dir("/Users/ann/Movies");
+    fake.home = Some("/Users/ann".into());
+    let r = check_build(&c, &fake, false);
+    assert!(r.is_ready(), "{r:?}");
+    assert!(
+        r.at(Level::Ok)
+            .any(|m| m == "output.record_path: folder /Users/ann/Movies takes new files"),
+        "{r:?}"
+    );
+    // Without a home folder the start would refuse the path, so the
+    // check does too, and looks no further.
+    let r = check_build(
+        &c,
+        &Fake::default().tool("/bin/ffmpeg").dir("~/Movies"),
+        false,
+    );
+    let p = only_problem(&r);
+    assert!(
+        p.starts_with("output.record_path: the recording path starts with ~, but"),
+        "{p}"
+    );
+    assert!(
+        !r.findings
+            .iter()
+            .any(|f| f.message.contains("takes new files")),
         "{r:?}"
     );
 }
