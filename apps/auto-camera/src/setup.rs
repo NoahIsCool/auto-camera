@@ -37,6 +37,10 @@
 //!   and it replaces it atomically ([`crate::show::disk::write_atomic`]),
 //!   so the file is always the old studio or the new one. [`restore`] puts
 //!   the old one back when the new studio then does not start.
+//! * A studio file may hold the stream address, which ends in the stream
+//!   key: a file written here is readable by its owner only (that same
+//!   atomic write makes it so), and no error or `Debug` output of this
+//!   module repeats the address.
 //! * Sources that stay keep their table as it was (id, name, any tuning
 //!   and comments); only their capture mode follows the picker. New
 //!   sources get the lowest free `cam-N` id.
@@ -84,8 +88,9 @@ pub enum Change {
 }
 
 /// What the operator built in the window on the studio that is restarting,
-/// to lay over the file as it is read again; see the module docs.
-#[derive(Debug, Clone, Copy)]
+/// to lay over the file as it is read again; see the module docs. It has
+/// no `Debug`: a studio's config prints its stream address.
+#[derive(Clone, Copy)]
 pub struct Carry<'a> {
     /// The running engine's export: queries, director, transition, and
     /// the sources and recording file it was started with.
@@ -96,7 +101,7 @@ pub struct Carry<'a> {
 }
 
 /// What [`save`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Saved {
     /// The file's text before, for [`restore`]; `None` when there was no
     /// file.
@@ -104,6 +109,17 @@ pub struct Saved {
     /// What the operator should be told once about what was written (the
     /// detector left off in a new studio), in plain words.
     pub note: Option<String>,
+}
+
+impl std::fmt::Debug for Saved {
+    /// Like a derived `Debug`, but with the old text's length in place of
+    /// the text, which may hold the stream address.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Saved")
+            .field("before", &self.before.as_ref().map(String::len))
+            .field("note", &self.note)
+            .finish()
+    }
 }
 
 /// What the studio reads; see the module docs.

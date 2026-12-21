@@ -365,6 +365,13 @@ fn settings_are_saved_into_the_studio_file_and_put_back() {
         "{written}"
     );
     assert_eq!(current_settings(&written, &dir), settings);
+    // The stream key is in there now: the file is its owner's alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     // It loads through the engine's own loader, as a launch reads it.
     let loaded = StudioConfig::load_with_warnings(&path).unwrap();
     assert_eq!(loaded.config.output.fps, 25);
@@ -408,6 +415,17 @@ fn settings_are_saved_into_the_studio_file_and_put_back() {
         "{err}"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+    // A later change remembers the text with the stream key in it, to put
+    // back, and does not print it.
+    settings.output.fps = 30;
+    let later = save(&path, &Change::Settings(settings.clone()), None).unwrap();
+    assert_eq!(later.before.as_deref(), Some(written.as_str()));
+    let printed = format!("{later:?}");
+    assert!(
+        !printed.contains("sk-4242") && !printed.contains("rtmp"),
+        "{printed}"
+    );
 
     // Putting back gives the first text again, and a file that was made
     // by the change goes.

@@ -48,9 +48,22 @@ fn each_detector_is_judged_by_the_table_settings_would_write() {
     assert_eq!(detector_problem(off, &path), Ok(()));
     let found = detectors(off, &path);
     let owl = found.owl.clone().unwrap_err();
-    assert!(owl.contains("OWLv2"), "{owl}");
+    // A copy built without OWLv2 says that; one built with it, here where
+    // no model is, that its files are missing. Never the loader's words.
+    let wanted = if cfg!(feature = "onnx") {
+        "The OWLv2 model files are not installed ("
+    } else {
+        "This copy of Auto Camera was built without OWLv2."
+    };
+    assert!(owl.starts_with(wanted), "{owl}");
     let sam = found.sam.clone().unwrap_err();
-    assert!(sam.contains("SAM 3.1 files are not installed"), "{sam}");
+    assert!(
+        sam.starts_with("The SAM 3.1 files are not installed ("),
+        "{sam}"
+    );
+    for reason in [&owl, &sam] {
+        assert!(reason.contains("installer"), "{reason}");
+    }
     assert_eq!(found.of(Detector::Off), Ok(()));
     assert_eq!(found.of(Detector::Synthetic), Ok(()));
     assert_eq!(found.of(Detector::Sam), Err(sam.as_str()));
