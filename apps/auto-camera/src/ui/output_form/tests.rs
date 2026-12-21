@@ -42,6 +42,24 @@ fn the_output_form_needs_a_valid_destination() {
 }
 
 #[test]
+fn the_form_is_printed_without_its_stream_key() {
+    let form = OutputForm::new(
+        Some("rtmp://example.com/app/sk-4242"),
+        Some(Path::new("x.mp4")),
+    );
+    let printed = format!("{form:?}");
+    assert!(!printed.contains("sk-4242"), "{printed}");
+    assert!(printed.contains("<hidden>") && printed.contains("x.mp4"));
+    // Anything typed there may be a key, address or not.
+    let typed = OutputForm {
+        rtmp_url: "sk-4242".into(),
+        ..OutputForm::default()
+    };
+    assert!(!format!("{typed:?}").contains("sk-4242"));
+    assert!(!format!("{:?}", OutputForm::default()).contains("<hidden>"));
+}
+
+#[test]
 fn a_cleared_field_is_not_filled_in_from_the_studio_by_the_engine() {
     let dir = temp_path("output-form");
     std::fs::create_dir_all(&dir).unwrap();

@@ -9,6 +9,7 @@
 mod alarms;
 mod operator;
 mod settle;
+mod studio;
 mod switching;
 
 use super::*;

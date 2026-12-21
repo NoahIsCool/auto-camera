@@ -19,6 +19,8 @@
 //!   for an empty one, never `None`.
 //! * A form with both fields empty, or with a stream address that is not
 //!   `rtmp://` or `rtmps://`, gives no command but the reason.
+//! * The form's `Debug` never shows the stream address, which ends in the
+//!   stream key.
 
 use std::path::{Path, PathBuf};
 
@@ -28,12 +30,23 @@ use ac_engine::EngineCommand;
 mod tests;
 
 /// The output form.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct OutputForm {
     /// RTMP URL with stream key.
     pub rtmp_url: String,
     /// Recording path.
     pub record_path: String,
+}
+
+impl std::fmt::Debug for OutputForm {
+    /// Like a derived `Debug`, but without the stream address, which ends
+    /// in the stream key ([`crate::setup::hidden`]).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputForm")
+            .field("rtmp_url", &crate::setup::hidden(&self.rtmp_url))
+            .field("record_path", &self.record_path)
+            .finish()
+    }
 }
 
 impl OutputForm {

@@ -1,5 +1,6 @@
 //! Editing a studio file's text: the picker's [`Choice`] written as its
-//! `[[sources]]`, the rest of the document kept.
+//! `[[sources]]`, the Settings panel's [`Settings`] as its sound, detector
+//! and output, the rest of the document kept.
 //!
 //! # Theory
 //!
@@ -11,6 +12,12 @@
 //! table printed before it, so the first new table takes the old first
 //! one's position and the others none.
 //!
+//! The settings are three sections, each read and written by a module of
+//! its own ([`sound`], [`detector`], [`output`]). [`current_settings`]
+//! reads all three and [`settings_text`] writes back only the sections
+//! whose value differs from what the file gives, so a panel that changed
+//! the frame rate rewrites one number and nothing else.
+//!
 //! # Invariants
 //!
 //! * Pure: text in, text out; no file is read or written here.
@@ -19,32 +26,32 @@
 //!   `width`, `height` and `fps` are set to the chosen mode.
 //! * Every source gets an id no other source has: kept ones keep theirs,
 //!   new ones take the lowest free `cam-N`.
+//! * `settings_text(text, &current_settings(text, dir), ..)` is `text`.
+//! * No error quotes the file: a line of it may hold the stream key
+//!   ([`parse`]).
+
+mod detector;
+mod output;
+mod sound;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
-use super::{Camera, Choice, Current, MODES, Mode};
+use super::{Camera, Choice, Current, Detector, MODES, Mode, Settings};
 
 /// The comment a new studio file opens with, in place of the example's.
 const HEADER: &str = "\
 # Your studio: what Auto Camera opens when it starts without --config.
 #
-# The source picker (Sources in the window's header) writes the
-# [[sources]] below and keeps everything else, comments included, so edit
-# the rest by hand as you like. It started as
-# config/file-source.example.toml; `--check` lists anything missing.
-";
-
-/// The comment above a `[detector]` the picker turned off.
-const NO_DETECTOR: &str = "\
-# The example's OWLv2 detector was turned off when this file was made:
-# this build lacks the `onnx` feature or the model files were missing.
-# Without a detector only the wide shots exist. To find subjects, build
-# with `--features onnx`, put the model files in place (see
-# crates/ac-vision/README.md) and copy the [detector] table from
-# config/file-source.example.toml.
+# You never need to edit this file: the window writes it. Sources… in the
+# window's header chooses the video file or cameras, and Settings… the
+# sound, the detector and the output. Both keep everything else here,
+# comments included. It started as config/file-source.example.toml, whose
+# comments explain every setting.
 ";
 
 /// The studio `base` with its sources replaced by `choice` (see the module
@@ -97,18 +104,74 @@ pub fn studio_text(
 }
 
 /// The studio `text` with its `[detector]` turned off (`kind = "none"`),
-/// saying why above it.
-pub fn without_detector(text: &str) -> Result<String, String> {
+/// and a note above it saying `why`, a sentence for the operator, and
+/// where to turn one on.
+pub fn without_detector(text: &str, why: &str) -> Result<String, String> {
     let mut doc = parse(text)?;
-    let position = doc
-        .get("detector")
-        .and_then(Item::as_table)
-        .and_then(Table::position);
-    let mut table = Table::new();
-    table.insert("kind", value("none"));
-    table.set_position(position);
-    table.decor_mut().set_prefix(format!("\n{NO_DETECTOR}"));
-    doc.insert("detector", Item::Table(table));
+    detector::write(&mut doc, Detector::Off, Path::new(""), Path::new(""))?;
+    if let Some(table) = doc.get_mut("detector").and_then(Item::as_table_mut) {
+        let above = table
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("");
+        let above = format!("{above}{}", detector_note(why));
+        table.decor_mut().set_prefix(above);
+    }
+    Ok(doc.to_string())
+}
+
+/// The comment above a `[detector]` turned off when the file was made
+/// because of `why`.
+fn detector_note(why: &str) -> String {
+    let why = why.replace(['\n', '\r'], " ");
+    format!(
+        "{}:\n# {why}\n# Without a detector only the wide shots exist. Turn one on in the \
+         window with\n# Settings… once it is installed.\n",
+        detector::NOTE_START
+    )
+}
+
+/// What the Settings panel opens on: the sound, detector and output the
+/// studio `text`, a file in the folder `dir`, gives; the engine's defaults
+/// when the text is not TOML.
+pub fn current_settings(text: &str, dir: &Path) -> Settings {
+    settings_of(&parse(text).unwrap_or_default(), dir)
+}
+
+/// The settings `doc`, a studio file in the folder `dir`, gives.
+fn settings_of(doc: &DocumentMut, dir: &Path) -> Settings {
+    Settings {
+        sound: sound::current(doc, dir),
+        detector: detector::current(doc),
+        output: output::current(doc),
+    }
+}
+
+/// The studio `base`, a file in the folder `dir`, with `settings` written
+/// into it: only the sections that differ from what `base` gives (see the
+/// module docs). `home` is the folder the example studios' model paths are
+/// read against. The error says why the text cannot be edited.
+pub fn settings_text(
+    base: &str,
+    settings: &Settings,
+    dir: &Path,
+    home: &Path,
+) -> Result<String, String> {
+    let mut doc = parse(base)?;
+    let now = settings_of(&doc, dir);
+    if *settings == now {
+        return Ok(base.to_owned());
+    }
+    if settings.sound != now.sound {
+        sound::write(&mut doc, &settings.sound, dir)?;
+    }
+    if settings.detector != now.detector {
+        detector::write(&mut doc, settings.detector, dir, home)?;
+    }
+    if settings.output != now.output {
+        output::write(&mut doc, &settings.output, &now.output);
+    }
     Ok(doc.to_string())
 }
 
@@ -235,7 +298,7 @@ fn camera_source(old: &[Table], camera: &Camera, mode: Mode) -> Table {
 
 /// Sets `key` of `table` to `item`, keeping the key's comments and place
 /// when it is there.
-fn set_value(table: &mut Table, key: &str, item: Item) {
+fn set_value(table: &mut dyn TableLike, key: &str, item: Item) {
     match table.get_mut(key) {
         Some(slot) => match (slot.as_value_mut(), item) {
             (Some(old), Item::Value(mut new)) => {

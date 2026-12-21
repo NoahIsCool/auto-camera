@@ -1,0 +1,210 @@
+//! One change of the running studio: the steps behind Apply in the source
+//! picker and in the Settings panel.
+//!
+//! # Theory
+//!
+//! Applying a change restarts the engine, and a restart must cost the
+//! operator nothing they did in the window. The engine holds part of that
+//! (the prompts added or removed, the director's mode and profile, the
+//! transition), which it exports as a show; the console holds the rest
+//! (what is typed in the Output panel and in the prompt form). [`apply`]
+//! takes both before anything changes, writes the studio file
+//! ([`crate::setup::save`], which checks the result with the show laid over
+//! it), reads the file as a launch reads it, lays the show over it
+//! ([`crate::setup::lay_over`]) and only then stops the old engine and
+//! starts the new one.
+//!
+//! The new engine may still not start: a detector whose files are there
+//! but will not load is only found out by starting it. Then the studio file
+//! is put back as it was and the old studio is started again from its own
+//! config with the same show laid over it, so the operator is where they
+//! were, with the form still open and the reason in it.
+//!
+//! What the change itself rewrote wins over what was carried: a stream
+//! address or a recording file just stored in Settings shows in the Output
+//! panel instead of what had been typed there, since the operator has just
+//! said what they want it to be.
+//!
+//! An engine that has stopped, or does not answer in time, gives no show:
+//! the change is applied all the same (it may be how the operator gets a
+//! stopped studio going again), and the restarted studio says once that
+//! what was built in the window was not kept ([`NOT_CARRIED`]).
+//!
+//! # Invariants
+//!
+//! * The old engine is stopped only once the new config has been validated
+//!   with the show laid over it.
+//! * When [`apply`] fails, the studio file is as it was before the call, or
+//!   the error says that it could not be put back.
+//! * A restarted studio saves its show where the previous one did, over the
+//!   file's config as it reads now.
+
+use std::path::Path;
+
+use ac_engine::{Engine, EngineOptions, LoadedConfig, Show, StudioConfig};
+
+use super::{Parts, Shell, Studio, studio};
+use crate::setup::{self, Carry, Change, Saved};
+use crate::show::{self, ShowTarget};
+use crate::signals::QuitSignal;
+use crate::ui::console::Typed;
+use crate::ui::notices::warnings_notice;
+
+/// What a restarted studio says when the engine it replaces gave no show
+/// (it had stopped, or did not answer in time), so what the operator had
+/// built in the window could not be carried over.
+pub(super) const NOT_CARRIED: &str = "The studio was not answering, so the prompts and choices \
+                                      made in the window were not kept.";
+
+/// Applies `change` to the studio file at `path` and restarts the studio
+/// of `shell` on it, at egui time `now`; see the module docs. The error
+/// says why the studio did not change.
+pub(super) fn apply(
+    shell: &mut Shell,
+    path: &Path,
+    change: &Change,
+    now: f64,
+) -> Result<(), String> {
+    let carried = shell.studio.as_ref().and_then(|s| s.app.export());
+    let lost = shell.studio.is_some() && carried.is_none();
+    let typed = shell.studio.as_ref().map(|s| s.app.typed());
+    let carry = match (&shell.studio, &carried) {
+        (Some(studio), Some(show)) => Some(Carry {
+            show,
+            base: &studio.parts.base,
+        }),
+        _ => None,
+    };
+    let saved = setup::save(path, change, carry)?;
+    let (loaded, config) = match read(path, carry) {
+        Ok(read) => read,
+        Err(e) => return Err(put_back(path, &saved, e)),
+    };
+    for warning in &loaded.warnings {
+        eprintln!("auto-camera: warning: {warning}");
+        tracing::warn!("{warning}");
+    }
+    let previous = shell.studio.take().map(|mut old| {
+        old.app.shutdown();
+        tracing::info!(
+            "{} changed: restarting the studio from {}",
+            match change {
+                Change::Sources(_) => "sources",
+                Change::Settings(_) => "settings",
+            },
+            path.display()
+        );
+        old.parts
+    });
+    let show = match &previous {
+        Some(old) => old.show.clone().map(|target| ShowTarget {
+            base: loaded.base.clone(),
+            ..target
+        }),
+        None => ShowTarget::for_run(
+            &loaded,
+            path,
+            shell.setup.save_show.as_deref(),
+            show::shows_dir(),
+        ),
+    };
+    let options = shell.setup.options.take().unwrap_or_default();
+    match Engine::start_with(config.clone(), options) {
+        Ok(engine) => {
+            tracing::info!(
+                "studio opened from {}: {} sources",
+                path.display(),
+                config.sources.len()
+            );
+            let parts = Parts {
+                config,
+                base: loaded.base,
+                show,
+            };
+            let mut new = studio(engine, parts, None, &[], &shell.quit);
+            if let (Some(typed), Some(old)) = (typed, &previous) {
+                let (was, is) = (&old.config.output, &new.parts.config.output);
+                let stream = was.rtmp_url == is.rtmp_url;
+                let recording = was.record_path == is.record_path;
+                new.app.retype(typed, stream, recording);
+            }
+            if let Some(text) = opening_notice(saved.note, lost, &loaded.warnings) {
+                new.app.raise(text, false, now);
+            }
+            shell.studio = Some(new);
+            Ok(())
+        }
+        Err(e) => {
+            let mut why = put_back(path, &saved, format!("the studio did not start: {e}"));
+            if let Some(old) = previous {
+                match resume(old, carried.as_ref(), typed, &shell.quit) {
+                    Ok(studio) => {
+                        shell.studio = Some(studio);
+                        why.push_str(". Nothing was changed, and the studio runs as it was.");
+                    }
+                    Err(again) => {
+                        why.push_str(&format!(
+                            ". Nothing was changed, but the studio as it was did not start \
+                             again either: {again}"
+                        ));
+                    }
+                }
+            }
+            Err(why)
+        }
+    }
+}
+
+/// The studio file at `path` read as a launch reads it, and the config a
+/// studio starts with: the file's with `carry` laid over it, validated.
+fn read(path: &Path, carry: Option<Carry<'_>>) -> Result<(LoadedConfig, StudioConfig), String> {
+    let loaded = StudioConfig::read_file(path).map_err(|e| e.to_string())?;
+    let config = setup::lay_over(&loaded.config, carry);
+    config.validate().map_err(|e| e.to_string())?;
+    Ok((loaded, config))
+}
+
+/// Puts the studio file at `path` back as it was before `saved`, and
+/// returns `why`, the failure being reported, followed by the reason the
+/// file could not be put back when it could not.
+fn put_back(path: &Path, saved: &Saved, why: String) -> String {
+    match setup::restore(path, saved.before.as_deref()) {
+        Ok(()) => why,
+        Err(e) => format!(
+            "{why}; and {} could not be put back as it was: {e}",
+            path.display()
+        ),
+    }
+}
+
+/// Starts the studio of `old` again as the operator had it: its config
+/// with the show the engine `carried` laid over it, and its console with
+/// what they had `typed`. The error says why it did not start.
+fn resume(
+    mut old: Parts,
+    carried: Option<&Show>,
+    typed: Option<Typed>,
+    quit: &QuitSignal,
+) -> Result<Studio, String> {
+    if let Some(show) = carried {
+        show.apply_to(&mut old.config);
+    }
+    let engine = Engine::start_with(old.config.clone(), EngineOptions::default())
+        .map_err(|e| e.to_string())?;
+    let mut studio = studio(engine, old, None, &[], quit);
+    if let Some(typed) = typed {
+        studio.app.retype(typed, true, true);
+    }
+    Ok(studio)
+}
+
+/// What a restarted studio's status bar opens with: the `note` of the
+/// change that opened it (a detector left off), [`NOT_CARRIED`] when what
+/// the operator built in the window was `lost`, then the file's load
+/// `warnings`; `None` when there is nothing to say.
+fn opening_notice(note: Option<String>, lost: bool, warnings: &[String]) -> Option<String> {
+    let lost = lost.then(|| NOT_CARRIED.to_owned());
+    let warned = warnings_notice(warnings).map(|(text, _)| text);
+    let said: Vec<String> = note.into_iter().chain(lost).chain(warned).collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}

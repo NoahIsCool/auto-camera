@@ -136,16 +136,33 @@ pub struct Pressed {
     pub command: Option<ac_engine::EngineCommand>,
     /// Sources was pressed: open the source picker.
     pub sources: bool,
+    /// Settings was pressed: open the Settings panel.
+    pub settings: bool,
 }
 
 /// The Sources button's label.
 pub const SOURCES: &str = "Sources…";
+/// The Settings button's label.
+pub const SETTINGS: &str = "Settings…";
+/// Why Sources is off while the output is live.
+pub const SOURCES_LIVE: &str = "Stop the output first: changing sources restarts the studio";
+/// Why Settings is off while the output is live.
+pub const SETTINGS_LIVE: &str = "Stop the output first: changing settings restarts the studio";
 
 /// Draws the header for `snap`, under the window title `title`, for an
-/// output at `fps`, and returns what its buttons, Sources and Save show
-/// (at the left of the tally lamps), asked for. Sources is off while the
-/// output is live, since changing sources restarts the engine.
-pub fn show(ui: &mut Ui, snap: &EngineSnapshot, title: &str, fps: u32) -> Pressed {
+/// output at `fps`, and returns what its buttons, Sources, Settings and
+/// Save show (at the left of the tally lamps), asked for. Sources and
+/// Settings are off while the output is live, since applying either
+/// restarts the engine, and while the studio file cannot be changed from
+/// the window, which `locked` then gives the reason for (the demo studio);
+/// each says why when the pointer rests on it.
+pub fn show(
+    ui: &mut Ui,
+    snap: &EngineSnapshot,
+    title: &str,
+    fps: u32,
+    locked: Option<&str>,
+) -> Pressed {
     let mut pressed = Pressed::default();
     ui.horizontal_centered(|ui| {
         logo(ui);
@@ -168,13 +185,24 @@ pub fn show(ui: &mut Ui, snap: &EngineSnapshot, title: &str, fps: u32) -> Presse
             divider(ui);
             pressed.command = super::save::button(ui);
             let live = super::close_guard::output_live(snap);
-            pressed.sources = ui
-                .add_enabled(!live, egui::Button::new(SOURCES))
-                .on_hover_text("Choose the video file or cameras; restarts the studio")
-                .on_disabled_hover_text(
-                    "Stop the output first: changing sources restarts the studio",
-                )
-                .clicked();
+            let restarting = |ui: &mut Ui, label: &str, does: &str, while_live: &str| {
+                ui.add_enabled(locked.is_none() && !live, egui::Button::new(label))
+                    .on_hover_text(does)
+                    .on_disabled_hover_text(locked.unwrap_or(while_live))
+                    .clicked()
+            };
+            pressed.settings = restarting(
+                ui,
+                SETTINGS,
+                "Choose the sound, the detector and the output; restarts the studio",
+                SETTINGS_LIVE,
+            );
+            pressed.sources = restarting(
+                ui,
+                SOURCES,
+                "Choose the video file or cameras; restarts the studio",
+                SOURCES_LIVE,
+            );
         });
     });
     pressed
@@ -382,7 +410,7 @@ mod tests {
         let mut snap = snapshot();
         let painted = |snap: &EngineSnapshot| {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                egui::Panel::top("header").show(ui, |ui| show(ui, snap, "Stage", 30));
+                egui::Panel::top("header").show(ui, |ui| show(ui, snap, "Stage", 30, None));
                 stopped_banner(ui, snap);
             });
             out.shapes.iter().any(|c| {

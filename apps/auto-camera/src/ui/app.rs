@@ -19,6 +19,12 @@
 //! in the reply to Save show goes to the [`ShowSaver`], which writes it off
 //! this thread and raises its notice once written ([`super::save`]).
 //!
+//! When the operator changes the sources or the settings, the shell
+//! restarts the studio ([`super::shell`]) and takes from this app what must
+//! survive that: the engine's show as it stands ([`OperatorApp::export`],
+//! the one command the app waits for, briefly, since the engine is about to
+//! be stopped) and what is typed in the forms ([`OperatorApp::typed`]).
+//!
 //! An output session the engine cannot hold awake (no `caffeinate` on this
 //! platform, or one that cannot start or ends early) is noted on stderr and
 //! in the log once, from the output view ([`crate::awake::SessionNotes`]).
@@ -31,10 +37,12 @@
 
 use std::time::Duration;
 
-use ac_engine::{CommandReply, Engine, EngineCommand, EngineHandle, PendingReply, StudioConfig};
+use ac_engine::{
+    CommandReply, Engine, EngineCommand, EngineHandle, PendingReply, Show, StudioConfig,
+};
 use eframe::egui;
 
-use super::console::Console;
+use super::console::{Console, Typed};
 use super::notices::{notice_for, warnings_notice};
 use super::save::ShowSaver;
 use crate::awake::{self, SessionNotes};
@@ -43,6 +51,11 @@ use crate::signals::QuitSignal;
 
 /// Repaint interval while running (about 30 Hz, the monitor rate).
 const REPAINT: Duration = Duration::from_millis(30);
+
+/// How long [`OperatorApp::export`] waits for the engine's show: many ticks
+/// of an engine that runs, and short enough that a stuck one does not hold
+/// the window.
+const EXPORT_WAIT: Duration = Duration::from_millis(500);
 
 /// The operator window; see the module docs.
 pub struct OperatorApp {
@@ -106,9 +119,17 @@ impl OperatorApp {
     /// status bar (for as long as any notice stays).
     pub fn with_warnings(mut self, warnings: &[String]) -> Self {
         if let Some((text, error)) = warnings_notice(warnings) {
-            self.console.raise_on_open(text, error);
+            self.raise(text, error, 0.0);
         }
         self
+    }
+
+    /// Raises `text` in the status bar, a failure when `error`, at egui
+    /// time `at`: 0 as the window opens (egui's clock counts from the
+    /// app's start), the time now for a studio opened later, so that it
+    /// shows for as long as any other notice.
+    pub fn raise(&mut self, text: String, error: bool, at: f64) {
+        self.console.raise_at(text, error, at);
     }
 
     /// Whether the operator pressed Sources since the last call.
@@ -116,10 +137,60 @@ impl OperatorApp {
         self.console.take_sources()
     }
 
-    /// Turns the shortcuts off while the source picker is open over the
-    /// console, or on again.
+    /// Whether the operator pressed Settings since the last call.
+    pub fn take_settings(&mut self) -> bool {
+        self.console.take_settings()
+    }
+
+    /// Turns Sources and Settings off with `why` as the reason (the
+    /// studio's file cannot be changed from the window), or on with `None`.
+    pub fn lock(&mut self, why: Option<String>) {
+        self.console.lock(why);
+    }
+
+    /// Turns the shortcuts off while a form (the source picker, the
+    /// Settings panel) is open over the console, or on again.
     pub fn block(&mut self, blocked: bool) {
         self.console.block(blocked);
+    }
+
+    /// The show as the engine holds it now (the queries, the director's
+    /// mode and profile, the transition), waiting up to [`EXPORT_WAIT`] for
+    /// its answer; `None` from an engine that has stopped or does not
+    /// answer in time.
+    pub fn export(&self) -> Option<Show> {
+        match self
+            .handle
+            .post(EngineCommand::ExportShow)
+            .wait(EXPORT_WAIT)
+        {
+            Ok(CommandReply::Show(show)) => Some(*show),
+            _ => None,
+        }
+    }
+
+    /// What the operator has typed into the console's forms.
+    pub fn typed(&self) -> Typed {
+        self.console.typed()
+    }
+
+    /// Puts back what the operator had `typed` on the console this one
+    /// replaces; see [`Console::retype`].
+    pub fn retype(&mut self, typed: Typed, stream: bool, recording: bool) {
+        self.console.retype(typed, stream, recording);
+    }
+
+    /// The engine's handle, for tests that drive the engine behind the
+    /// window.
+    #[cfg(test)]
+    pub fn handle(&self) -> EngineHandle {
+        self.handle.clone()
+    }
+
+    /// The console, for tests that fill in its forms.
+    #[cfg(test)]
+    pub fn console_mut(&mut self) -> &mut Console {
+        &mut self.console
     }
 
     /// Posts `command`; its reply is collected by [`Self::poll`].

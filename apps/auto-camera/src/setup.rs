@@ -1,33 +1,42 @@
-//! The source picker's model: which video file or cameras the studio
-//! reads, written into the operator's studio file.
+//! The studio file as the window edits it: the source picker's choice of
+//! video file or cameras, and the Settings panel's sound, detector and
+//! output, written into the operator's studio file.
 //!
 //! # Theory
 //!
-//! The operator should not have to edit TOML to say "play this file" or
-//! "use these two cameras". The window's source picker ([`crate::ui`])
-//! asks for a [`Choice`], and [`save`] turns it into the `[[sources]]` of
-//! the studio file, [`crate::cli::DEFAULT_CONFIG`] (`config/show.toml`),
-//! which a bare launch opens. Everything else in that file (queries,
-//! detector, director, output, the operator's comments) is kept as it is:
-//! the file is edited as a TOML document ([`edit`]), not re-serialised, so a
-//! hand-tuned studio survives a change of cameras. When there is no studio
-//! file yet, the new one starts from the file-source example, whose
-//! comments explain every setting, with its detector turned off when this
-//! build or this machine cannot run it (no `onnx` feature, or the model
-//! files are not where the example says).
+//! The operator should never need to edit TOML to say "play this file",
+//! "use these two cameras", "the sound comes from the soundboard" or
+//! "stream to this address". The window's source picker asks for a
+//! [`Choice`] and its Settings panel for [`Settings`] ([`crate::ui`]), and
+//! [`save`] turns either [`Change`] into the studio file's text. Everything
+//! else in that file (queries, tuning, the operator's comments) is kept as
+//! it is: the file is edited as a TOML document ([`edit`]), not
+//! re-serialised, so a hand-tuned studio survives a change of cameras or of
+//! detector. When there is no studio file yet, the new one starts from the
+//! file-source example, whose comments explain every setting, with its
+//! detector turned off when this build or this machine cannot run it (no
+//! `onnx` feature, or the model files are not where the example says);
+//! [`Saved::note`] then says so, for the window to show once.
 //!
-//! The cameras come from macOS's `system_profiler`, the same listing a
-//! capture source resolves its unique ID against when it opens
-//! ([`ac_sources::capture::devices`]), so a camera picked here is named
-//! the way the engine will look for it ([`list_cameras`]).
+//! What this machine has (its cameras, its audio input devices, which
+//! detectors can run) is asked in [`machine`], so that the panels offer
+//! only what will work and say why the rest is greyed.
+//!
+//! A change restarts the studio, and what the operator built in the window
+//! must survive that: the prompts they added, the director's mode, the
+//! transition. The running engine exports it as a show ([`ac_engine::Show`])
+//! and [`lay_over`] puts it back over the file as just written. What the
+//! change itself rewrote wins over what was carried: new sources replace
+//! the carried ones, a new recording file the carried one.
 //!
 //! # Invariants
 //!
 //! * A studio file that would not load is never written: the new text is
-//!   parsed, its paths resolved and validated as the engine would before
-//!   it replaces the old file, and it replaces it atomically
-//!   ([`crate::show::disk::write_atomic`]), so the file is always the old
-//!   studio or the new one.
+//!   parsed, its paths resolved, the carried show laid over it and the
+//!   result validated as the engine would before it replaces the old file,
+//!   and it replaces it atomically ([`crate::show::disk::write_atomic`]),
+//!   so the file is always the old studio or the new one. [`restore`] puts
+//!   the old one back when the new studio then does not start.
 //! * Sources that stay keep their table as it was (id, name, any tuning
 //!   and comments); only their capture mode follows the picker. New
 //!   sources get the lowest free `cam-N` id.
@@ -35,24 +44,67 @@
 //!   `audio_source` naming an audio input stays; one naming a video source
 //!   follows the new video file, or is removed for cameras (which carry no
 //!   audio).
+//! * Paths are compared as the loader resolves them (against the studio
+//!   file's folder as its path was given), so "the file's sources did not
+//!   change" means the same here as in a show's export.
 
 mod edit;
+mod machine;
+mod settings;
 #[cfg(test)]
 mod tests;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use ac_engine::{DetectorSettings, StudioConfig};
-use ac_sources::capture::devices::parse_camera_report;
-use ac_sources::probe::FfmpegTools;
-use ac_sources::{DeviceInventory, SystemInventory};
+use ac_engine::{Show, StudioConfig};
 
 use crate::show::disk::{SystemDisk, write_atomic};
 
-pub use edit::{current, studio_text};
+pub use edit::{current, current_settings, settings_text, studio_text};
+pub use machine::{detectors, list_audio_devices, list_cameras};
+pub use settings::{
+    AudioDevices, BITRATES, Detector, Detectors, Device, Output, RATES, SIZES, Settings, Sound,
+    Unlisted, hidden,
+};
 
-/// The example a new studio file starts from (see the module docs).
+/// The example a new studio file starts from (see the module docs), which
+/// also carries the OWLv2 detector's table.
 pub const TEMPLATE: &str = include_str!("../../../config/file-source.example.toml");
+
+/// The example that carries the SAM 3.1 detector's table.
+pub const SAM_EXAMPLE: &str = include_str!("../../../config/sam3-sidecar.example.toml");
+
+/// What an Apply writes into the studio file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// The source picker's choice.
+    Sources(Choice),
+    /// The Settings panel's settings.
+    Settings(Settings),
+}
+
+/// What the operator built in the window on the studio that is restarting,
+/// to lay over the file as it is read again; see the module docs.
+#[derive(Debug, Clone, Copy)]
+pub struct Carry<'a> {
+    /// The running engine's export: queries, director, transition, and
+    /// the sources and recording file it was started with.
+    pub show: &'a Show,
+    /// The studio file's config as the running studio read it, before any
+    /// show was laid over it.
+    pub base: &'a StudioConfig,
+}
+
+/// What [`save`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The file's text before, for [`restore`]; `None` when there was no
+    /// file.
+    pub before: Option<String>,
+    /// What the operator should be told once about what was written (the
+    /// detector left off in a new studio), in plain words.
+    pub note: Option<String>,
+}
 
 /// What the studio reads; see the module docs.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,89 +185,131 @@ pub struct Current {
     pub mode: Option<Mode>,
 }
 
-/// Writes `choice` into the studio file at `path` (made from [`TEMPLATE`]
-/// when there is none), after checking that the result loads; see the
-/// module docs. The error says why nothing was written.
-pub fn save(path: &Path, choice: &Choice) -> Result<(), String> {
-    let existing = match std::fs::read_to_string(path) {
+/// Writes `change` into the studio file at `path` (made from [`TEMPLATE`]
+/// when the picker finds none), after checking that the result, with
+/// `carry` laid over it, loads; see the module docs. The error says why
+/// nothing was written.
+pub fn save(path: &Path, change: &Change, carry: Option<Carry<'_>>) -> Result<Saved, String> {
+    let before = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    let dir = folder(path);
-    let text = match &existing {
-        Some(text) => studio_text(text, choice, false, &dir)?,
-        None => {
+    let dir = absolute(&folder(path));
+    let mut note = None;
+    let text = match (change, &before) {
+        (Change::Sources(choice), Some(text)) => studio_text(text, choice, false, &dir)?,
+        (Change::Sources(choice), None) => {
             let text = studio_text(TEMPLATE, choice, true, &dir)?;
-            if detector_runs(&text, &dir) {
-                text
-            } else {
-                edit::without_detector(&text)?
+            match machine::detector_problem(&text, path) {
+                Ok(()) => text,
+                Err(why) => {
+                    note = Some(format!(
+                        "The detector is off, so prompts will not find anyone yet. {why} Then \
+                         open Settings… and turn it on."
+                    ));
+                    edit::without_detector(&text, &why)?
+                }
             }
         }
+        (Change::Settings(settings), Some(text)) => {
+            settings_text(text, settings, &dir, &examples_dir())?
+        }
+        (Change::Settings(_), None) => {
+            return Err(format!(
+                "there is no studio file at {} yet; choose the sources first",
+                path.display()
+            ));
+        }
     };
-    check(&text, &dir).map_err(|e| format!("{} was not changed: {e}", path.display()))?;
-    write_atomic(path, text.as_bytes(), &mut SystemDisk)
+    check(&text, path, carry).map_err(|e| format!("{} was not changed: {e}", path.display()))?;
+    write_atomic(path, text.as_bytes(), &mut SystemDisk)?;
+    Ok(Saved { before, note })
+}
+
+/// Puts the studio file at `path` back as it was `before` a [`save`]: its
+/// old text, or no file when there was none. The error says why it could
+/// not be.
+pub fn restore(path: &Path, before: Option<&str>) -> Result<(), String> {
+    match before {
+        Some(text) => write_atomic(path, text.as_bytes(), &mut SystemDisk),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+        },
+    }
+}
+
+/// The config a studio restarts with: `file`, the studio file's config as
+/// just read, with what the operator built in the window laid over it.
+/// The carried sources and recording file are the old run's, so each is
+/// laid over only where the show had its own (it differs from the old
+/// file's) and the file's did not just change; see the module docs.
+pub fn lay_over(file: &StudioConfig, carry: Option<Carry<'_>>) -> StudioConfig {
+    let mut config = file.clone();
+    let Some(Carry { show, base }) = carry else {
+        return config;
+    };
+    let mut show = show.clone();
+    show.leave_out_repeats(base);
+    if file.sources != base.sources {
+        show.sources = None;
+    }
+    if file.output.record_path != base.output.record_path {
+        show.output.record_path = None;
+    }
+    show.apply_to(&mut config);
+    config
 }
 
 /// The folder relative paths in the file at `path` are resolved against.
-fn folder(path: &Path) -> PathBuf {
+pub fn folder(path: &Path) -> PathBuf {
     match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
     }
 }
 
-/// Parses `text` as a studio file in `dir`, as the engine would load it.
-fn check(text: &str, dir: &Path) -> Result<StudioConfig, String> {
+/// `path` made absolute against the working folder (as it is when that
+/// cannot be read).
+pub fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `path` without its `.` and `..` components, by name alone: no disk is
+/// read, so `config/../models` is `models` whatever `config` is.
+pub fn tidy(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if out.file_name().is_some() => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The folder the example studios' relative paths are read against: the
+/// folder of the operator's own studio file, [`crate::cli::DEFAULT_CONFIG`],
+/// beside which the installer puts `models` and `sidecars`. A detector
+/// turned on in a studio file elsewhere gets its paths from here.
+pub fn examples_dir() -> PathBuf {
+    absolute(&folder(Path::new(crate::cli::DEFAULT_CONFIG)))
+}
+
+/// Parses `text` as the studio file at `path`, lays `carry` over it and
+/// validates the result, as opening it will: its paths are resolved as the
+/// engine's loader resolves them, against the folder of `path` as given.
+fn check(text: &str, path: &Path, carry: Option<Carry<'_>>) -> Result<StudioConfig, String> {
     let mut config = StudioConfig::parse(text, false)?;
-    config.resolve_paths(dir);
+    if let Some(dir) = path.parent() {
+        config.resolve_paths(dir);
+    }
+    let config = lay_over(&config, carry);
     config.validate().map_err(|e| e.to_string())?;
     Ok(config)
-}
-
-/// Whether the detector of the studio `text` in `dir` can run here: none
-/// is configured, or OWLv2 is and this build has `onnx` and the model
-/// files are there. A sidecar or synthetic detector counts as running
-/// (its own readiness is the `--check`'s business).
-fn detector_runs(text: &str, dir: &Path) -> bool {
-    let Ok(config) = check(text, dir) else {
-        return false;
-    };
-    match &config.detector {
-        DetectorSettings::Owl {
-            model,
-            text_encoder,
-            tokenizer,
-            ..
-        } => {
-            cfg!(feature = "onnx")
-                && [Some(model), text_encoder.as_ref(), Some(tokenizer)]
-                    .into_iter()
-                    .flatten()
-                    .all(|f| f.is_file())
-        }
-        _ => true,
-    }
-}
-
-/// The cameras connected now, from macOS's `system_profiler` (see the
-/// module docs); a camera without a unique ID is left out, since a source
-/// cannot name it. Blocks for up to ten seconds; the window calls it off
-/// its thread. Elsewhere than on macOS the error says that capture needs
-/// it.
-pub fn list_cameras() -> Result<Vec<Camera>, String> {
-    let inventory = SystemInventory::new(&FfmpegTools::from_env());
-    let report = inventory.camera_report().map_err(|e| e.to_string())?;
-    let cameras = parse_camera_report(&report).map_err(|e| e.to_string())?;
-    Ok(cameras
-        .into_iter()
-        .filter_map(|c| {
-            let unique_id = c.unique_id?.trim().to_owned();
-            (!unique_id.is_empty()).then_some(Camera {
-                name: c.name.trim().to_owned(),
-                unique_id,
-            })
-        })
-        .collect())
 }
