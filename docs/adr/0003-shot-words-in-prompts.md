@@ -115,11 +115,16 @@ whoever carries them. A studio adds a noun the list leaves out with
 
 None of the new nouns is benchmarked. The detector is asked for the noun as
 typed, and OWLv2 sees people and objects, not roles: a noun with nothing to
-see ("host", "guest") may match nobody or everybody. On people-first OWLv2
-such a noun is its own object, attached to people and thresholded on the
-object scale (0.3), unless its phrase holds one of the matcher's own person
-words; whether bare person nouns belong on the person scale (0.15) is open
-until measured (item 9 below).
+see ("host", "guest") may match several people or all of them, as an action
+role does, without that role's notice. On people-first OWLv2 a prompt that
+is nothing but a person noun ("a host", "the bride") is now a described
+person, thresholded on the person scale (0.15) like "a woman". It used to be
+its own object at 0.3, which a description of a person seldom reaches: OWLv2
+scores a named object 0.6 to 0.75 and anything describing a person 0.15 to
+0.3. A longer phrase around a noun the matcher does not know ("worship
+leader", "bass player") is still its own object at 0.3, since its other
+words may name something to see. Both choices follow from the two score
+scales, not from a benchmark of these nouns (item 9 below).
 
 ### Grammar
 
@@ -300,7 +305,8 @@ query, notices included.
 8. A subject found by several queries getting the shots of all of them,
    each named after its query.
 9. The built-in person words and their rules: plurals are people, group
-   nouns and nouns that also name a thing are objects. And, once measured,
-   whether a bare person noun ("host", "bassist") on OWLv2 keeps the object
-   threshold or takes the person threshold, or becomes a role with a
-   benchmarked phrase.
+   nouns and nouns that also name a thing are objects. And, once measured
+   on footage, the thresholds: a bare person noun ("host", "bassist") on
+   OWLv2 takes the person threshold and a longer phrase ("worship leader",
+   "bass player") the object threshold; either may be better served by a
+   role with a benchmarked phrase.

@@ -40,7 +40,10 @@
 //!     woman", "a person speaking", "a tall person"), or whose "object" is
 //!     another person ("a man next to a woman"). The prompt itself is asked
 //!     for and its boxes are attached like an object's; asking for "a woman"
-//!     must not pick the woman next to the man.
+//!     must not pick the woman next to the man. A prompt that is nothing
+//!     but a noun is a described person too when the caller says it names
+//!     a person ([`Basis::Person`]: "a host", "the bride", "musicians"),
+//!     whether or not that noun is one of the few person words here.
 //!   * *everyone*: a prompt that only says "person" ("a person", "people").
 //!
 //! Identical model queries are asked for once. [`MatchPlan::assign`] maps
@@ -88,13 +91,17 @@
 //! boxes).
 //!
 //! The person words here are the few after which a phrase describes a
-//! person; the prompt parser knows many more (`ac_core::lexicon`). A person
-//! prompt that names someone by a word this module does not know ("a host",
-//! "the bassist", "worship leader") is its own object: its boxes are
-//! attached to people like any object's, and thresholded on the object
-//! scale. Which scale suits such nouns has not been measured; one that
-//! OWLv2 scores like a description of a person stays under the object
-//! threshold and finds no one.
+//! person; the prompt parser knows many more (`ac_core::lexicon`), and says
+//! so through the query's basis. A bare noun it calls a person ("a host",
+//! "the bride") describes a person and nothing else, so it is thresholded
+//! on the person scale like "a woman": a description of a person seldom
+//! reaches the object threshold. That follows from the two scales above
+//! and is not measured noun by noun: where OWLv2 cannot tell the role
+//! ("host", "guest"), such a prompt picks several people or all of them,
+//! as an action does. A longer phrase around a noun this module does not
+//! know ("worship leader", "bass player", "the host at the lectern") stays
+//! its own object on the object scale, because its other words may name
+//! something to see (the bass), which scores as an object does.
 
 use std::collections::HashMap;
 
@@ -168,20 +175,14 @@ pub enum Selector {
 
 /// The selector for one prompt; see the module docs.
 pub fn selector(prompt: &str) -> Selector {
-    // Typographic apostrophes would otherwise split "person’s" into two words.
-    let text = normalize_prompt(&prompt.replace(['\u{2018}', '\u{2019}'], "'"));
-    let words: Vec<&str> = text
-        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-'))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let text = canonical(prompt);
+    let words: Vec<&str> = words_of(&text).collect();
     let Some(k) = words.iter().position(|w| PERSON_WORDS.contains(w)) else {
         return Selector::Object(text);
     };
     let before = &words[..k];
     let after = &words[k + 1..];
-    let only_articles = before
-        .iter()
-        .all(|w| matches!(*w, "a" | "an" | "the" | "any"));
+    let only_articles = before.iter().all(|w| is_article(w));
     if after.is_empty() {
         return if only_articles && EVERYONE.contains(&words[k]) {
             Selector::Everyone
@@ -195,6 +196,35 @@ pub fn selector(prompt: &str) -> Selector {
         }
         _ => Selector::Described(text),
     }
+}
+
+/// `prompt` normalized for reading: typographic apostrophes, which would
+/// otherwise split "person’s" into two words, become plain ones.
+fn canonical(prompt: &str) -> String {
+    normalize_prompt(&prompt.replace(['\u{2018}', '\u{2019}'], "'"))
+}
+
+/// The words of a normalized prompt: runs of letters, digits, apostrophes
+/// and hyphens.
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-'))
+        .filter(|w| !w.is_empty())
+}
+
+/// True for the articles that may stand before a noun without describing
+/// it.
+fn is_article(word: &str) -> bool {
+    matches!(word, "a" | "an" | "the" | "any")
+}
+
+/// True when `prompt` is a single noun besides articles ("host", "a
+/// bride", "the musicians"). With the caller's word that the prompt names
+/// a person ([`Basis::Person`]) it is a described person: there is no
+/// other word that could name an object. See the module docs.
+fn is_bare_noun(prompt: &str) -> bool {
+    let text = canonical(prompt);
+    let mut nouns = words_of(&text).filter(|w| !is_article(w));
+    nouns.next().is_some() && nouns.next().is_none()
 }
 
 /// The object named by the words after the person word: articles, link
@@ -267,8 +297,9 @@ pub struct MatchPlan {
 
 impl MatchPlan {
     /// Plans a pass for `queries`; `explicit` gives a user query's own score
-    /// threshold, if it has one. Without one, object prompts use
-    /// `params.object_threshold` and the others `params.person_threshold`.
+    /// threshold, if it has one. Without one, prompts that name an object
+    /// use `params.object_threshold`, and everyone prompts and described
+    /// people (bare person nouns among them) `params.person_threshold`.
     /// No person below `params.person_threshold` is ever picked.
     pub fn new(
         queries: &[PromptQuery],
@@ -292,15 +323,18 @@ impl MatchPlan {
                     (own.unwrap_or(params.object_threshold), Some(text), false)
                 }
             } else {
+                // A person to the caller, and nothing but that noun: a
+                // description of a person, whatever `selector` knows of it.
+                let bare_person = q.basis == Some(Basis::Person) && is_bare_noun(&q.prompt);
                 match selector(&q.prompt) {
                     Selector::Everyone => (own.unwrap_or(params.person_threshold), None, true),
                     Selector::Object(text) | Selector::Described(text) if text == person => {
                         (own.unwrap_or(params.person_threshold), None, true)
                     }
-                    Selector::Object(text) => {
+                    Selector::Object(text) if !bare_person => {
                         (own.unwrap_or(params.object_threshold), Some(text), true)
                     }
-                    Selector::Described(text) => {
+                    Selector::Object(text) | Selector::Described(text) => {
                         (own.unwrap_or(params.person_threshold), Some(text), true)
                     }
                 }

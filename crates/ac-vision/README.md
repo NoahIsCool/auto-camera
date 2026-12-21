@@ -211,10 +211,15 @@ else above 0.26), while everyone and described-person prompts need
 themselves always need an "a person" score of `person_threshold`. A studio's
 subject store would otherwise drop those low person scores, so when
 `[subjects] min_score` is not set, its floor follows `person_threshold`.
-A person named by a word the matcher does not know as a person word ("a
-host", "the bassist", "worship leader") is its own object and needs
-`score_threshold` too. No such noun has been measured: one that OWLv2 scores
-like a description of a person stays under that threshold and finds no one.
+A prompt that is nothing but a noun the prompt parser calls a person ("a
+host", "the bride", "musicians") is a described person and needs
+`person_threshold`, like "a woman": a description of a person seldom reaches
+`score_threshold`. This follows from the two scales and is not measured noun
+by noun; where OWLv2 cannot tell the role ("host", "guest"), such a prompt
+picks several people or all of them. A longer phrase around a noun the
+matcher does not know ("worship leader", "bass player") is still its own
+object and needs `score_threshold`, because its other words may name
+something to see.
 
 An object is a person's when at least 45% of the smaller of the two boxes
 lies inside the other: a guitar mostly inside its player, or a drummer mostly

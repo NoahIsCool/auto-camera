@@ -50,12 +50,14 @@
 //! A person word changes the basis, never the phrase: the detector is asked
 //! for the noun as typed, and none of these nouns has been measured on a
 //! model. OWLv2 sees people and objects, not roles. Nothing in a picture
-//! says who the "host" or the "guest" is, so such a noun may match nobody or
-//! everybody, while a noun with something to see (an instrument, a wedding
-//! dress) has better odds. On people-first OWLv2 a noun the matcher does not
-//! itself know as a person word is thresholded on the object scale
-//! (`ac_vision::matching`). A role entry, which rewrites the noun into a
-//! benchmarked phrase, is the stronger tool once a phrase has been measured.
+//! says who the "host" or the "guest" is, so such a noun may match several
+//! people or all of them, while a noun with something to see (an
+//! instrument, a wedding dress) has better odds. People-first OWLv2
+//! thresholds a prompt that is nothing but a person noun as a description
+//! of a person, and a longer phrase around one as an object unless it
+//! holds a person word of the matcher's own (`ac_vision::matching`). A
+//! role entry, which rewrites the noun into a benchmarked phrase, is the
+//! stronger tool once a phrase has been measured.
 //!
 //! # Invariants
 //!
