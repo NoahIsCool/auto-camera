@@ -882,9 +882,12 @@ cargo run -p auto-camera -- --config config/sam3-sidecar.example.toml
   waits for it (for at least `startup_timeout_s`), but not for a restart.
   A sidecar that fails to start (a wrong `--model` is
   reported in milliseconds, a cold load can miss `startup_timeout_s`), or
-  that crashes or misses a deadline later, is restarted after a backoff of
-  1 s, doubling up to 30 s; meanwhile its passes fail with the reason,
-  shown in amber in the window. Quitting, by closing the window or with
+  that crashes or hangs later (no answer to a pass for 30 s), is restarted
+  after a backoff of 1 s, doubling up to 30 s; meanwhile its passes fail
+  with the reason, shown in amber in the window. A pass that only misses
+  `request_timeout_s` fails by itself: the sidecar is left to finish it
+  (passes are skipped meanwhile) rather than restarted and made to load
+  its model again. Quitting, by closing the window or with
   Ctrl-C, closes its stdin, waits up to 2 s, then kills and reaps it, and
   the sidecar exits by itself if the app dies: no process is left behind.
 - Sources take turns once the sidecar is ready: one frame is with it at a

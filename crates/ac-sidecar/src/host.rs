@@ -6,11 +6,11 @@
 //! ```text
 //!        start / first request                hello
 //! Idle ─────────────────────────▶ Starting ───────────▶ Ready ◀──┐
-//!   ▲                               │                     │ detect │ result / error reply
-//!   │                               │ deadline, exit,     └────────┘
-//!   │ backoff passed and            │ protocol error         │ deadline, exit, protocol
-//!   │ a request arrives             ▼                        │ error, fatal error
-//!   └──────────────────────── Unavailable ◀──────────────────┘
+//!   ▲                               │                     │ detect │ result / error reply,
+//!   │                               │ deadline, exit,     └────────┘ in time or late
+//!   │ backoff passed and            │ protocol error         │ a pass running for the hang
+//!   │ a request arrives             ▼                        │ limit, exit, protocol error,
+//!   └──────────────────────── Unavailable ◀──────────────────┘ fatal error
 //! ```
 //!
 //! * **Start.** The host spawns the command with stdin, stdout and stderr
@@ -29,7 +29,21 @@
 //!   sequence number and PTS; a reply that does not is dropped and counted
 //!   in [`HostStats::stale`], and the wait goes on. An `error` reply with
 //!   the request's id fails that request only; the process stays up.
-//! * **Failure.** A missed deadline (startup or request), the child
+//! * **A slow pass.** A request that misses its deadline fails with
+//!   [`HostError::Timeout`], but the process is left to finish it: a pass
+//!   takes longer with more phrases or a busy GPU, and killing the process
+//!   for it would cost a restart (backoff, the weights hashed and loaded
+//!   again, a warm-up pass: tens of seconds without detections, and the
+//!   next slow pass the same again). The request stays *overdue*. The
+//!   sidecar reads one request at a time, so until its late answer comes
+//!   no other request is sent: each is refused at once with
+//!   [`HostError::Busy`] (skipped, not queued, so the next one brings a
+//!   newer frame). The late answer is dropped, counted in
+//!   [`HostStats::stale`] and [`HostStats::late`], and frees the process.
+//!   Only a pass that has run for [`HostConfig::hang_timeout`] (30 s by
+//!   default; checked when the next request arrives, or at the request's
+//!   own deadline when that is as long) is a hung process.
+//! * **Failure.** A missed startup deadline, a hung pass, the child
 //!   exiting, a protocol error or a fatal `error` (id null) all end the
 //!   process: it is killed (after a short grace when it is exiting
 //!   anyway, to collect its exit status), reaped, its threads joined, and
@@ -59,6 +73,9 @@
 //!
 //! * At most one child exists per host, and none outlives it.
 //! * A result is returned only for the request it answers.
+//! * At most one request is with the process at a time: none is sent
+//!   while an overdue one is unanswered, so replies cannot fall out of
+//!   step with requests.
 //! * Every child exit or kill is followed by a wait: no zombies.
 
 use std::sync::Arc;
@@ -73,7 +90,8 @@ mod types;
 mod wait;
 
 pub use types::{
-    DetectReply, DetectRequest, Freshness, HostConfig, HostError, HostState, HostStats, HostStatus,
+    DEFAULT_HANG_TIMEOUT, DetectReply, DetectRequest, Freshness, HostConfig, HostError, HostState,
+    HostStats, HostStatus,
 };
 
 /// How long a child that is exiting by itself (its stdout closed, or it
@@ -105,6 +123,35 @@ impl StopHandle {
     }
 }
 
+/// A request that missed its deadline while the process kept working on
+/// it; see "A slow pass" in the module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Overdue {
+    /// The request's id: the answer that carries it frees the process.
+    id: u64,
+    /// When the request was handed to the writer.
+    sent: Instant,
+    /// The process has read the whole request.
+    written: bool,
+}
+
+impl Overdue {
+    /// What the host is waiting for.
+    fn what(&self) -> &'static str {
+        awaited(self.written)
+    }
+}
+
+/// What a request waits for: its answer once the process has read it
+/// (`written`), else the process reading it.
+fn awaited(written: bool) -> &'static str {
+    if written {
+        "the sidecar's result"
+    } else {
+        "the sidecar reading its request"
+    }
+}
+
 /// Owner of one sidecar process; see the module docs.
 #[derive(Debug)]
 pub struct SamHost {
@@ -116,6 +163,9 @@ pub struct SamHost {
     started: Instant,
     /// The running process's hello, once received.
     hello: Option<Hello>,
+    /// The request the running process is still working on past its
+    /// deadline, if any.
+    overdue: Option<Overdue>,
     /// Restart pacing.
     backoff: Backoff,
     /// Why the last process was lost, until a healthy answer.
@@ -124,9 +174,10 @@ pub struct SamHost {
     next_id: u64,
     /// Counters.
     stats: HostStats,
-    /// Pass time of the last result.
+    /// Pass time the sidecar reported with its newest result.
     last_latency: Option<Duration>,
-    /// Round trip of the last result.
+    /// How long the newest request sent waited for its answer (see
+    /// [`HostStatus::last_round_trip`]).
     last_round_trip: Option<Duration>,
     /// The child's recent stderr lines (and the host's own notes).
     logs: LogRing,
@@ -145,6 +196,7 @@ impl SamHost {
             process: None,
             started: Instant::now(),
             hello: None,
+            overdue: None,
             failure: None,
             next_id: 1,
             stats: HostStats::default(),
@@ -243,7 +295,9 @@ impl SamHost {
     }
 
     /// Runs one detector pass; see the module docs. `timeout` counts from
-    /// when the request is handed to the writer.
+    /// when the request is handed to the writer; missing it fails this
+    /// request and leaves the process working (unless it is as long as
+    /// [`HostConfig::hang_timeout`]).
     pub fn detect(
         &mut self,
         request: DetectRequest,
@@ -277,6 +331,7 @@ impl SamHost {
         let header = encode_header(&message).map_err(invalid)?;
         check_payload(&message, image.data.len()).map_err(invalid)?;
         self.ready()?;
+        self.check_overdue()?;
         if let Some(Err(expired)) = freshness.map(|f| f.check(Instant::now())) {
             self.stats.expired += 1;
             return Err(expired);
@@ -315,6 +370,7 @@ impl SamHost {
                 self.stats.spawns += 1;
                 self.started = Instant::now();
                 self.hello = None;
+                self.overdue = None;
                 self.process = Some(process);
                 Ok(())
             }
@@ -361,6 +417,45 @@ impl SamHost {
     /// records the failure and returns `reason` with the exit and the
     /// child's last log line.
     fn fail(&mut self, reason: String, grace: Duration) -> String {
+        let context = self.end_process(grace);
+        let reason = format!("{reason}{context}");
+        self.record_failure(reason.clone());
+        reason
+    }
+
+    /// Ends the running process because `what` did not come within
+    /// `after`, records the failure and returns the [`HostError::Timeout`]
+    /// for it. The recorded reason is read on its own (the status, later
+    /// refusals), so it says that `what` timed out.
+    fn timed_out(&mut self, what: &str, after: Duration) -> HostError {
+        let context = self.end_process(Duration::ZERO);
+        self.record_failure(format!("{what} timed out after {after:?}{context}"));
+        HostError::Timeout {
+            what: format!("{what}{context}"),
+            after,
+        }
+    }
+
+    /// Refuses a request while the process is still working on one that
+    /// missed its deadline, and ends a process whose pass has run for
+    /// [`HostConfig::hang_timeout`]; see "A slow pass" in the module docs.
+    /// Call after [`SamHost::drain_idle`], which takes in a late answer.
+    fn check_overdue(&mut self) -> Result<(), HostError> {
+        let Some(overdue) = self.overdue else {
+            return Ok(());
+        };
+        let running = overdue.sent.elapsed();
+        if running < self.config.hang_timeout {
+            self.stats.busy += 1;
+            return Err(HostError::Busy { running });
+        }
+        Err(self.timed_out(overdue.what(), self.config.hang_timeout))
+    }
+
+    /// Ends the running process, if any (after `grace` for it to exit by
+    /// itself), and returns what there is to say about it for a reason:
+    /// " (pid 7 killed by the host; last log line: ...)", or nothing.
+    fn end_process(&mut self, grace: Duration) -> String {
         let mut context = Vec::new();
         if let Some(mut process) = self.process.take() {
             let exit = process.finish(grace);
@@ -370,13 +465,19 @@ impl SamHost {
         if let Some(line) = last_child_line(&self.logs.lines()) {
             context.push(format!("last log line: {line:?}"));
         }
-        let reason = if context.is_empty() {
-            reason
-        } else {
-            format!("{reason} ({})", context.join("; "))
-        };
-        self.logs.push(format!("{HOST_LINE} lost: {reason}"));
         self.hello = None;
+        self.overdue = None;
+        if context.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", context.join("; "))
+        }
+    }
+
+    /// Records that the process was lost for `reason`: in the log, the
+    /// counters and the restart backoff.
+    fn record_failure(&mut self, reason: String) {
+        self.logs.push(format!("{HOST_LINE} lost: {reason}"));
         self.stats.failures += 1;
         self.backoff.fail(Instant::now());
         tracing::warn!(
@@ -387,8 +488,7 @@ impl SamHost {
                 .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
             "sidecar lost: {reason}"
         );
-        self.failure = Some(reason.clone());
-        reason
+        self.failure = Some(reason);
     }
 
     /// Refuses work once stopped.
@@ -412,6 +512,7 @@ impl SamHost {
             self.logs.push(format!("{HOST_LINE} {note}"));
         }
         self.hello = None;
+        self.overdue = None;
     }
 }
 

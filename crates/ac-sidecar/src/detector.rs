@@ -28,7 +28,10 @@
 //!    request carries the frame's [`Freshness`]: taken when `detect` was
 //!    called, worth a pass for [`DetectorConfig::max_age`]. A request that
 //!    waited longer for the shared process (behind a restart, or behind
-//!    other sources) is skipped without a pass.
+//!    other sources) is skipped without a pass. A pass that misses the
+//!    deadline fails, but the process is left to finish it (the host
+//!    kills only a process that is stuck, see [`crate::host`]); until it
+//!    has, passes are refused at once rather than queued behind it.
 //! 4. **Map.** Each returned box becomes one [`Detection`] per query of
 //!    its phrase whose own threshold it meets. Its extent is
 //!    [`Extent::Person`] when the phrase's head noun is a person (the
@@ -46,7 +49,8 @@
 //! # Errors
 //!
 //! A missed deadline is [`VisionError::Timeout`]; a sidecar that is down
-//! or waiting to restart, and a frame skipped because it waited too long,
+//! or waiting to restart, one still working on an earlier pass that
+//! missed its deadline, and a frame skipped because it waited too long,
 //! are [`VisionError::Unavailable`]; an error reply for the request is
 //! [`VisionError::Model`]. All are transient: the next call may succeed.
 //!
@@ -73,7 +77,11 @@ use crate::service::SidecarClient;
 pub const DEFAULT_THRESHOLD: f32 = 0.5;
 
 /// Default deadline of one pass once sent: about five times the slowest
-/// measured pass (1.05 s for 9 phrases at 672 px).
+/// measured pass (1.05 s for 9 phrases at 672 px). It is not scaled with
+/// the number of phrases: missing it no longer costs the process (see the
+/// module docs), and an answer this late is of no use to the engine
+/// anyway, which drops results older than its `discovery.max_result_age_s`
+/// (a few seconds).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How detections are asked for and filtered.
@@ -88,7 +96,9 @@ pub struct DetectorConfig {
     /// would take the shorter side below the model's input side; frames
     /// are never enlarged (see [`crate::prep`]).
     pub send_side: u32,
-    /// Deadline of one pass, from when it reaches the sidecar.
+    /// Deadline of one pass, from when it reaches the sidecar: how long
+    /// the caller waits for the answer. The process is not killed for
+    /// missing it (see [`crate::host::HostConfig::hang_timeout`]).
     pub request_timeout: Duration,
     /// Oldest a frame may be when the sidecar gets to it (see
     /// [`crate::host::Freshness`]); a request that waited longer is
@@ -263,6 +273,7 @@ impl From<HostError> for VisionError {
             }
             e @ (HostError::Spawn(_)
             | HostError::Unavailable { .. }
+            | HostError::Busy { .. }
             | HostError::Expired { .. }
             | HostError::Stopped) => VisionError::Unavailable(e.to_string()),
         }
@@ -345,256 +356,4 @@ impl Detector for SidecarDetector {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A query.
-    fn q(id: &str, prompt: &str) -> PromptQuery {
-        PromptQuery::new(id, prompt)
-    }
-
-    /// A box for phrase `phrase` at `score`.
-    fn found(phrase: u32, score: f32) -> Found {
-        Found {
-            phrase,
-            bbox: [0.1, 0.2, 0.3, 0.4],
-            score,
-        }
-    }
-
-    #[test]
-    fn defaults_are_valid() {
-        let c = DetectorConfig::default();
-        assert!(c.validate().is_ok());
-        assert_eq!((c.threshold, c.send_side), (0.5, 1008));
-        assert_eq!(c.request_timeout, Duration::from_secs(5));
-    }
-
-    #[test]
-    fn out_of_range_settings_are_rejected() {
-        let base = DetectorConfig::default();
-        let cases = [
-            DetectorConfig {
-                threshold: 1.2,
-                ..base.clone()
-            },
-            DetectorConfig {
-                threshold: f32::NAN,
-                ..base.clone()
-            },
-            DetectorConfig {
-                thresholds: HashMap::from([(QueryId("speaker".into()), -0.1)]),
-                ..base.clone()
-            },
-            DetectorConfig {
-                send_side: 0,
-                ..base.clone()
-            },
-            DetectorConfig {
-                send_side: MAX_SEND_SIDE + 1,
-                ..base.clone()
-            },
-            DetectorConfig {
-                request_timeout: Duration::ZERO,
-                ..base
-            },
-        ];
-        for c in cases {
-            assert!(
-                matches!(c.validate(), Err(VisionError::InvalidConfig(_))),
-                "{c:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn overrides_replace_the_default_threshold() {
-        let c = DetectorConfig {
-            threshold: 0.5,
-            thresholds: HashMap::from([(QueryId("speaker".into()), 0.3)]),
-            ..DetectorConfig::default()
-        };
-        assert_eq!(c.threshold_for(&QueryId("speaker".into())), 0.3);
-        assert_eq!(c.threshold_for(&QueryId("guitar".into())), 0.5);
-    }
-
-    #[test]
-    fn queries_sharing_a_phrase_share_one_slot_at_the_lowest_threshold() {
-        let c = DetectorConfig {
-            thresholds: HashMap::from([(QueryId("pastor".into()), 0.3)]),
-            ..DetectorConfig::default()
-        };
-        let queries = [
-            q("speaker", "a person speaking"),
-            q("guitar", " a guitar "),
-            q("pastor", "a person speaking "),
-            q("blank", "   "),
-            q("speaker", "a person speaking"),
-        ];
-        let plan = Plan::new(&queries, &c);
-        assert_eq!(
-            plan.phrases(),
-            [
-                Phrase {
-                    text: "a person speaking".into(),
-                    threshold: 0.3
-                },
-                Phrase {
-                    text: "a guitar".into(),
-                    threshold: 0.5
-                },
-            ]
-        );
-        assert_eq!(plan.phrases[0].queries.len(), 2, "duplicates once");
-    }
-
-    #[test]
-    fn nothing_to_send_without_phrases() {
-        let c = DetectorConfig::default();
-        assert!(Plan::new(&[], &c).is_empty());
-        assert!(Plan::new(&[q("a", " "), q("b", "")], &c).is_empty());
-    }
-
-    #[test]
-    fn each_query_keeps_its_own_threshold() {
-        let c = DetectorConfig {
-            thresholds: HashMap::from([(QueryId("pastor".into()), 0.3)]),
-            ..DetectorConfig::default()
-        };
-        let queries = [
-            q("speaker", "a person speaking"),
-            q("pastor", "a person speaking"),
-        ];
-        let plan = Plan::new(&queries, &c);
-        let out = plan.detections(&[found(0, 0.4), found(0, 0.6)], &queries);
-        let ids: Vec<&str> = out.iter().map(|d| d.query.0.as_str()).collect();
-        assert_eq!(ids, ["pastor", "speaker", "pastor"]);
-    }
-
-    #[test]
-    fn people_are_whole_people_and_things_are_objects() {
-        let c = DetectorConfig::default();
-        let queries = [
-            q("speaker", "a person speaking"),
-            q("guitar", "a guitar"),
-            q("body", "person's upper body"),
-            q("players", "guitarists"),
-        ];
-        let plan = Plan::new(&queries, &c);
-        let found: Vec<Found> = (0..4).map(|i| found(i, 0.9)).collect();
-        let extents: Vec<Extent> = plan
-            .detections(&found, &queries)
-            .iter()
-            .map(|d| d.extent)
-            .collect();
-        assert_eq!(
-            extents,
-            [
-                Extent::Person,
-                Extent::Object,
-                Extent::Object,
-                Extent::Person
-            ]
-        );
-    }
-
-    #[test]
-    fn the_lexicon_decides_who_is_a_person() {
-        let mut lexicon = Lexicon::builtin();
-        let queries = [q("w", "a worship leader"), q("z", "a zookeeper")];
-        let before = Plan::new(
-            &queries,
-            &DetectorConfig {
-                lexicon: lexicon.clone(),
-                ..DetectorConfig::default()
-            },
-        );
-        assert_eq!(before.phrases[1].extent, Extent::Object);
-        lexicon.add_person_word("zookeeper");
-        let after = Plan::new(
-            &queries,
-            &DetectorConfig {
-                lexicon,
-                ..DetectorConfig::default()
-            },
-        );
-        assert_eq!(after.phrases[0].extent, Extent::Person);
-        assert_eq!(after.phrases[1].extent, Extent::Person);
-    }
-
-    #[test]
-    fn boxes_are_clamped_and_bad_values_dropped() {
-        let c = DetectorConfig {
-            threshold: 0.0,
-            ..DetectorConfig::default()
-        };
-        let queries = [q("a", "a guitar")];
-        let plan = Plan::new(&queries, &c);
-        let raw = [
-            Found {
-                phrase: 0,
-                bbox: [-0.1, 0.9, 0.3, 0.3],
-                score: 1.4,
-            },
-            Found {
-                phrase: 0,
-                bbox: [1.2, 0.1, 0.1, 0.1],
-                score: 0.9,
-            },
-            Found {
-                phrase: 0,
-                bbox: [0.1, 0.1, 0.1, 0.1],
-                score: f32::NAN,
-            },
-            Found {
-                phrase: 3,
-                bbox: [0.1, 0.1, 0.1, 0.1],
-                score: 0.9,
-            },
-            Found {
-                phrase: 0,
-                bbox: [0.1, 0.1, 0.0, 0.1],
-                score: 0.9,
-            },
-        ];
-        let out = plan.detections(&raw, &queries);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].score, 1.0);
-        assert!(Rect::FULL.contains_rect(&out[0].bbox));
-        assert!((out[0].bbox.w - 0.2).abs() < 1e-9 && (out[0].bbox.h - 0.1).abs() < 1e-9);
-    }
-
-    #[test]
-    fn only_requested_queries_are_answered() {
-        let c = DetectorConfig::default();
-        let plan = Plan::new(&[q("a", "a guitar")], &c);
-        // Mapped against a narrower query list (the engine removed one).
-        assert!(plan.detections(&[found(0, 0.9)], &[q("b", "x")]).is_empty());
-    }
-
-    #[test]
-    fn host_errors_map_to_vision_errors() {
-        let timeout = VisionError::from(HostError::Timeout {
-            what: "the sidecar's result".into(),
-            after: Duration::from_secs(5),
-        });
-        assert!(matches!(timeout, VisionError::Timeout { .. }));
-        let down = VisionError::from(HostError::Unavailable {
-            reason: "crashed".into(),
-            retry_in: None,
-        });
-        assert!(matches!(down, VisionError::Unavailable(m) if m.contains("crashed")));
-        assert!(matches!(
-            VisionError::from(HostError::Stopped),
-            VisionError::Unavailable(_)
-        ));
-        assert!(matches!(
-            VisionError::from(HostError::Rejected("oom".into())),
-            VisionError::Model(m) if m.contains("oom")
-        ));
-        assert!(matches!(
-            VisionError::from(HostError::Invalid("x".into())),
-            VisionError::InvalidConfig(_)
-        ));
-    }
-}
+mod tests;

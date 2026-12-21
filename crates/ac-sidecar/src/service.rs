@@ -32,6 +32,11 @@
 //!   (behind a restart, or behind a request the engine gave up on) is
 //!   answered with [`HostError::Expired`] without a pass.
 //!
+//! For the same reason a job never waits behind a pass that missed its
+//! deadline and is still running in the process: the host answers it with
+//! [`HostError::Busy`] at once (see [`crate::host`]), and the detector's
+//! next job brings a newer frame.
+//!
 //! # Lifecycle
 //!
 //! [`SidecarService::start`] spawns the process on the caller's thread (a
@@ -239,6 +244,7 @@ impl SidecarClient {
             Err(HostError::Spawn(_))
             | Err(HostError::Timeout { .. })
             | Err(HostError::Unavailable { .. })
+            | Err(HostError::Busy { .. })
             | Err(HostError::Rejected(_))
             | Err(HostError::Expired { .. }) => (UNNAMED.to_owned(), None),
         };

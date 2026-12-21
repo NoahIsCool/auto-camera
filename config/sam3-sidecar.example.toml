@@ -90,8 +90,10 @@ send_side = 1008
 startup_timeout_s = 60
 # One pass, once the sidecar has it. Measured at 672 px: 0.48 s for 1
 # prompt, 0.64 s for 3, 1.05 s for 9; 5 s is about five times the slowest.
-# A missed deadline kills the process and restarts it after a backoff of
-# 1 s, doubling up to 30 s while it keeps failing.
+# A pass that misses it fails, but the sidecar is left to finish it (passes
+# are skipped meanwhile); only a pass with no answer for 30 s, a crash or a
+# failed start restarts the process, after a backoff of 1 s, doubling up to
+# 30 s while it keeps failing.
 request_timeout_s = 5
 
 [discovery]

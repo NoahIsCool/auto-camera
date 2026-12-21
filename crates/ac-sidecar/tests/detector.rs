@@ -204,9 +204,9 @@ fn detectors_on_many_threads_share_one_process() {
 }
 
 #[test]
-fn deadlines_and_restarts_reach_the_detector_as_vision_errors() {
-    let service = SidecarService::start(backing_off("slow", &["--delay-ms", "400"])).unwrap();
-    let first = pid_of(&service);
+fn a_missed_deadline_reaches_the_detector_as_a_timeout_and_the_sidecar_keeps_working() {
+    let service = SidecarService::start(fake("slow", &["--delay-ms", "800"])).unwrap();
+    let pid = pid_of(&service);
     let queries = [PromptQuery::new("a", "a person")];
     let f = frame(64, 36, 0);
     let mut hasty = service
@@ -218,19 +218,67 @@ fn deadlines_and_restarts_reach_the_detector_as_vision_errors() {
     let mut patient = service.detector(DetectorConfig::default()).unwrap();
     let err = hasty.detect(&f, &queries).unwrap_err();
     assert!(matches!(err, VisionError::Timeout { .. }), "{err}");
+    // Another source's pass is skipped while the slow one still runs.
     let err = patient.detect(&f, &queries).unwrap_err();
+    assert!(
+        matches!(&err, VisionError::Unavailable(m) if m.contains("still working on an earlier request")),
+        "{err}"
+    );
+    // The slow pass has ended: the same process answers.
+    thread::sleep(Duration::from_millis(900));
+    assert_eq!(patient.detect(&f, &queries).unwrap().len(), 1);
+    let status = service.status();
+    assert_eq!(status.pid, Some(pid));
+    let stats = status.stats;
+    assert_eq!((stats.spawns, stats.failures), (1, 0));
+    assert_eq!((stats.timeouts, stats.busy, stats.late), (1, 1, 1));
+    drop(service);
+    assert_reaped(pid);
+}
+
+#[test]
+fn a_hung_sidecar_and_its_restart_reach_the_detector_as_vision_errors() {
+    let marker = common::temp_path("detector-hang-once");
+    let _ = std::fs::remove_file(&marker);
+    let config = HostConfig {
+        hang_timeout: Duration::from_millis(300),
+        ..backing_off("hang-once", &["--marker", marker.to_str().unwrap()])
+    };
+    let service = SidecarService::start(config).unwrap();
+    let first = pid_of(&service);
+    let queries = [PromptQuery::new("a", "a person")];
+    let f = frame(64, 36, 0);
+    let mut detector = service
+        .detector(DetectorConfig {
+            request_timeout: Duration::from_millis(100),
+            ..DetectorConfig::default()
+        })
+        .unwrap();
+    let err = detector.detect(&f, &queries).unwrap_err();
+    assert!(matches!(err, VisionError::Timeout { .. }), "{err}");
+    // Past the hang limit the next pass ends the process...
+    thread::sleep(Duration::from_millis(300));
+    let err = detector.detect(&f, &queries).unwrap_err();
+    assert!(
+        matches!(&err, VisionError::Timeout { what, .. } if what.contains("killed by the host")),
+        "{err}"
+    );
+    assert_reaped(first);
+    // ...passes are refused while it backs off...
+    let err = detector.detect(&f, &queries).unwrap_err();
     assert!(
         matches!(&err, VisionError::Unavailable(m) if m.contains("retrying")),
         "{err}"
     );
-    assert_reaped(first);
+    // ...and the restarted process answers.
     thread::sleep(WINDOW);
-    assert_eq!(patient.detect(&f, &queries).unwrap().len(), 1);
+    assert_eq!(detector.detect(&f, &queries).unwrap().len(), 1);
     let status = service.status();
     assert_eq!(status.stats.spawns, 2);
     let second = status.pid.unwrap();
     drop(service);
     assert_reaped(second);
+    let _ = std::fs::remove_file(&marker);
 }
 
 #[test]
