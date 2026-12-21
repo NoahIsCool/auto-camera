@@ -12,10 +12,13 @@
 //! * track observations move subjects between detections but never create
 //!   or revive one;
 //! * prompts that find the same entity become aliases of one subject;
-//! * admission is fair across prompts and bounded by a soft cap (hard cap
-//!   [`HARD_CAP`]);
-//! * operator intent wins: pinned, hidden and on-air (protected) subjects are
-//!   never retired automatically, and a reacquire keeps the subject's id.
+//! * admission is fair across prompts and bounded by a configured number
+//!   of slots (at most [`HARD_CAP`]); subjects the operator hid hold none,
+//!   and are bounded separately;
+//! * operator intent wins: pinned, hidden and on-air (protected) subjects
+//!   never expire and are never evicted or displaced (a hidden one leaves
+//!   only when more are hidden than the store keeps), and a reacquire keeps
+//!   the subject's id.
 //!
 //! The store is pure and deterministic. Time is the source's media clock
 //! (`Duration` PTS) passed into every call, every change is returned as a

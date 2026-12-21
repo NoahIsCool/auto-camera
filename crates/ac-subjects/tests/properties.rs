@@ -5,9 +5,13 @@
 //! returned events. After every step the model checks that:
 //!
 //! * every created id is new and larger than all earlier ones;
-//! * no protected subject is ever retired, and pinned or hidden subjects are
-//!   never expired or evicted;
-//! * the store never exceeds its capacity;
+//! * no protected subject is ever retired, pinned or hidden subjects are
+//!   never expired, evicted or displaced, and the bound on set-aside
+//!   subjects retires only subjects that were set aside;
+//! * the store never exceeds its capacity: a detection batch never takes
+//!   the slots in use above `max_subjects` (nor above what the operator
+//!   left them at), at most `max_subjects` subjects are set aside after a
+//!   batch or a tick, and never more than twice `max_subjects` are live;
 //! * tracker start/stop events follow the protocol and agree with the
 //!   records (a tracker runs exactly while its subject is tracking);
 //! * the live set and display order match the events;
@@ -172,11 +176,13 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
     }
 }
 
-/// Checks `events` against the model and the store, updating the model.
+/// Checks the `events` that `op` returned against the model and the store
+/// (`before` is the store as it was before `op`), updating the model.
 fn check(
     store: &SubjectStore,
     model: &mut Model,
     before: &SubjectStore,
+    op: &Op,
     events: &[StoreEvent],
 ) -> Result<(), TestCaseError> {
     for event in events {
@@ -190,15 +196,18 @@ fn check(
             }
             StoreEvent::Retired { reason, .. } => {
                 prop_assert!(!model.protected.contains(&id), "protected {id:?} retired");
-                if matches!(
-                    reason,
-                    RetireReason::Expired | RetireReason::Evicted | RetireReason::Displaced
-                ) {
-                    let rec = before.record(id).expect("retired subject was live");
-                    prop_assert!(
-                        !rec.subject.pinned && !rec.hidden,
-                        "retained {id:?} retired"
-                    );
+                let rec = before.record(id).expect("retired subject was live");
+                match reason {
+                    RetireReason::Expired | RetireReason::Evicted | RetireReason::Displaced => {
+                        prop_assert!(
+                            !rec.subject.pinned && !rec.hidden,
+                            "retained {id:?} retired"
+                        );
+                    }
+                    RetireReason::HiddenOverflow => {
+                        prop_assert!(rec.is_set_aside(), "{id:?} was not set aside");
+                    }
+                    RetireReason::QueryRemoved => {}
                 }
                 prop_assert!(!model.running.contains(&id), "tracker left running");
                 prop_assert!(model.live.remove(&id));
@@ -212,7 +221,21 @@ fn check(
             _ => prop_assert!(model.live.contains(&id), "event for dead {id:?}"),
         }
     }
-    prop_assert!(store.len() <= store.config().max_subjects);
+    let cap = store.config().max_subjects;
+    prop_assert!(store.len() <= 2 * cap, "{} live", store.len());
+    if matches!(op, Op::Detect { .. } | Op::Tick { .. }) {
+        let aside = store.records().filter(|r| r.is_set_aside()).count();
+        prop_assert!(aside <= cap, "{aside} set aside");
+    }
+    if matches!(op, Op::Detect { .. }) {
+        // Admission fills free slots and replaces; it never adds beyond.
+        let allowed = cap.max(before.slots_used());
+        prop_assert!(
+            store.slots_used() <= allowed,
+            "{} slots",
+            store.slots_used()
+        );
+    }
     let ids: Vec<SubjectId> = store.subjects().map(|s| s.id).collect();
     prop_assert!(ids.windows(2).all(|w| w[0] < w[1]), "display order");
     prop_assert_eq!(
@@ -246,7 +269,7 @@ proptest! {
         for op in &ops {
             let before = store.clone();
             let events = apply(&mut store, &mut model, op);
-            check(&store, &mut model, &before, &events)?;
+            check(&store, &mut model, &before, op, &events)?;
             log.push(events);
         }
         let mut replay = fresh();

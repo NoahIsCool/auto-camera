@@ -17,14 +17,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::StoreError;
 
-/// Largest number of subjects one store may ever hold, whatever the config.
+/// Largest [`StoreConfig::max_subjects`] a config may ask for. A store keeps
+/// at most as many subjects again set aside, so it never holds more than
+/// twice this.
 pub const HARD_CAP: usize = 16;
 
 /// Tuning for a [`SubjectStore`](crate::SubjectStore).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct StoreConfig {
-    /// Soft cap on live subjects (tracking, lost, hidden and pinned alike), in
-    /// `1..=`[`HARD_CAP`].
+    /// Number of slots, in `1..=`[`HARD_CAP`]: admission never takes the
+    /// subjects in play (tracking, lost and pinned alike) above it. Subjects
+    /// the operator set aside (hidden, and neither pinned nor on air) hold
+    /// no slot; at most this many of them are kept as well. See
+    /// [`crate::store`], "Capacity".
     pub max_subjects: usize,
     /// Detections scoring below this are ignored, in `0.0..=1.0`.
     pub min_score: f32,

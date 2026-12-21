@@ -1,6 +1,6 @@
 //! Association tests: matching, crossing, aliasing, admission and capacity.
 //! Several prompts boxing one entity in one late pass are covered in
-//! [`same_pass`].
+//! [`same_pass`], and subjects the operator hid in [`set_aside`].
 
 use std::collections::HashSet;
 
@@ -10,6 +10,7 @@ use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 
 mod same_pass;
+mod set_aside;
 
 /// A store with room for `max` subjects.
 fn capped(max: usize) -> SubjectStore {
@@ -648,6 +649,10 @@ fn retained_subjects_are_never_displaced() {
     let (a, b, c) = (SubjectId(1), SubjectId(2), SubjectId(3));
     s.set_protected(&HashSet::from([a]));
     s.set_pinned(b, true).unwrap();
+    // Hidden as well as pinned: still in the operator's hands, so it keeps
+    // its slot (a subject that is only hidden gives its slot up; see
+    // `set_aside`).
+    s.set_pinned(c, true).unwrap();
     s.set_hidden(c, true).unwrap();
     let ev = s.ingest_detections(t(0.5), &[scored("person", person(0.8, 0.5), 0.9)]);
     assert!(ev.is_empty(), "{ev:?}");

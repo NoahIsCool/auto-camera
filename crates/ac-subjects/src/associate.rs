@@ -46,6 +46,15 @@
 //!    the lowest latest detection score, then the highest id. Otherwise the
 //!    candidate is dropped.
 //!
+//!    Capacity and every count above are in *slots*
+//!    ([`crate::store`], "Capacity"): subjects the operator set aside
+//!    (hidden, and neither pinned nor on air) hold none, so hiding a
+//!    subject frees its slot for a newcomer and a prompt is not held to
+//!    account for what the operator hid. They still take part in phases 2
+//!    to 5, which is what keeps their entity from being admitted again.
+//!    Before anything else a batch retires set-aside subjects beyond their
+//!    own bound, as [`SubjectStore::tick`] does.
+//!
 //!    Displacement exists because evicting only lost subjects let a full
 //!    store refuse every newcomer for good: on a real stage, before anyone
 //!    walks on, "a person" finds audience members, photos on the
@@ -116,7 +125,8 @@ struct Batch {
 
 impl SubjectStore {
     /// Associates the detections made on the frame at `pts` with subjects,
-    /// admitting new subjects for unmatched ones while there is room.
+    /// admitting new subjects for unmatched ones while there is room, after
+    /// retiring set-aside subjects beyond their bound.
     ///
     /// See the [module documentation](crate::associate) for the phases.
     pub fn ingest_detections(&mut self, pts: Duration, dets: &[Detection]) -> Vec<StoreEvent> {
@@ -141,6 +151,7 @@ impl SubjectStore {
             used: vec![false; clean.len()],
             ..Batch::default()
         };
+        self.trim_set_aside(&mut batch.events);
         for (query, idxs) in &by_query {
             let subjects = self.candidates(&batch, |r| r.subject.query == **query);
             self.match_group(pts, &clean, idxs, &subjects, &mut batch);
@@ -334,8 +345,8 @@ impl SubjectStore {
         let mut counts: BTreeMap<&QueryId, usize> = queues
             .keys()
             .map(|&q| {
-                let n = self.subjects.values().filter(|r| r.subject.query == *q);
-                (q, n.count())
+                let held = |r: &&SubjectRecord| !r.is_set_aside() && r.subject.query == *q;
+                (q, self.subjects.values().filter(held).count())
             })
             .collect();
         loop {
@@ -357,7 +368,7 @@ impl SubjectStore {
                 continue;
             }
             let exhausted = self.next_id > u64::from(u32::MAX);
-            let full = self.subjects.len() >= self.config.max_subjects;
+            let full = self.slots_used() >= self.config.max_subjects;
             if exhausted || (full && !self.evict(batch) && !self.displace(det, batch)) {
                 continue;
             }
@@ -389,7 +400,7 @@ impl SubjectStore {
     /// false when there is none. See the module docs, phase 6.
     fn displace(&mut self, det: &Clean<'_>, batch: &mut Batch) -> bool {
         let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
-        for r in self.subjects.values() {
+        for r in self.subjects.values().filter(|r| !r.is_set_aside()) {
             *counts.entry(&r.subject.query).or_default() += 1;
         }
         let mine = counts.get(det.query).copied().unwrap_or(0);

@@ -19,7 +19,9 @@ use super::ConfigError;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubjectSettings {
-    /// Soft cap on subjects per source, in `1..=16`.
+    /// Subjects in play per source, in `1..=16`. Subjects the operator hid
+    /// do not count (unless pinned or on air); at most as many again are
+    /// kept hidden.
     pub max_subjects: usize,
     /// Detections below this score are ignored. Unset, the store default
     /// applies, lowered to the detector's person threshold when OWL matches
