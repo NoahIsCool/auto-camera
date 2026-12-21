@@ -57,7 +57,8 @@
 //! its results stop being applied nothing on screen changes, so the
 //! operator must be told, with the reason and what to do. Their waits are
 //! measured by the engine and are long next to the picture alarms', as a
-//! detector looks about once a second and one late look is no failure.
+//! detector looks about once a second and one late look is no failure;
+//! a detector's first look, which a model answers slowly, is not counted.
 //! Detector slow is the one cause that is a warning rather than an alarm
 //! ([`AlarmCause::severity`]): the show still works, with less margin.
 //!
@@ -129,7 +130,8 @@ pub const QUIET_AFTER: Duration = Duration::from_secs(5);
 /// detection result before its detector alarm is raised: five looks at
 /// the default rate. The wait is longer for a source whose results are
 /// spaced further apart even when its detector keeps up (a low
-/// `discovery.rate_hz`, or several sources taking turns on one detector).
+/// `discovery.rate_hz`, or several sources taking turns on one detector),
+/// and it starts when the detector's first look has ended.
 pub const DETECTOR_AFTER: Duration = Duration::from_secs(5);
 
 /// How long a detector may be preparing (loading its model, which on a

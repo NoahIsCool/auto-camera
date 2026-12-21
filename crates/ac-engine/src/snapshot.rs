@@ -268,12 +268,12 @@ pub struct DiscoveryStats {
     pub last_outcome: Option<PassOutcome>,
     /// Master-clock time since which the source has wanted detection
     /// results and none was applied: the tick on which its passes became
-    /// wanted (its detector ready, at least one prompt, the source
-    /// delivering), or the later tick that applied the newest result.
-    /// `None` while no passes are wanted. A start time rather than a
-    /// count, so a reader that samples snapshots (the detector alarm,
-    /// [`crate::alarms`]) sees how long detection has gone without a
-    /// result without seeing every tick.
+    /// wanted (its detector ready and its first request ended, at least
+    /// one prompt, the source delivering), or the later tick that applied
+    /// the newest result. `None` while no passes are wanted. A start time
+    /// rather than a count, so a reader that samples snapshots (the
+    /// detector alarm, [`crate::alarms`]) sees how long detection has gone
+    /// without a result without seeing every tick.
     pub waiting_since: Option<Duration>,
     /// The shortest time between two requests (`1 / discovery.rate_hz`),
     /// as configured; zero before the first tick and without a detector.

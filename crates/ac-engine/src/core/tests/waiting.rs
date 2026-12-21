@@ -1,7 +1,8 @@
 //! How long a source has waited for a detection result
 //! ([`DiscoveryStats::waiting_since`](crate::snapshot::DiscoveryStats::waiting_since)),
 //! which the detector alarm reads: the wait starts when passes become
-//! wanted, starts over with every applied result, runs on through failed,
+//! wanted (and the detector's first look has ended, however long it took),
+//! starts over with every applied result, runs on through failed,
 //! stale and unanswered passes, and ends while the source has no detector
 //! that is ready, no prompt or no picture. The limits the alarm compares
 //! with are in the statistics too.
@@ -45,10 +46,15 @@ fn the_wait_starts_when_passes_are_wanted_and_starts_over_with_each_result() {
         (preparing.interval, preparing.max_result_age),
         (interval, max_age)
     );
-    // Ready: the wait starts on that tick.
+    // Ready: its first look goes out, and is not waited for.
     rig.loading = false;
     rig.step();
+    let first = stats(&rig);
+    assert_eq!((first.requests, first.waiting_since), (1, None));
+    // The wait starts on the tick that look ended.
+    rig.step();
     let ready = now(&rig);
+    assert_eq!(stats(&rig).applied, 1);
     assert_eq!(stats(&rig).waiting_since, Some(ready));
     // Every applied result starts it over, on the tick that applied it.
     let mut applied = stats(&rig).applied;
@@ -74,10 +80,11 @@ fn the_wait_starts_when_passes_are_wanted_and_starts_over_with_each_result() {
 
 #[test]
 fn failed_stale_and_unanswered_passes_leave_the_wait_running() {
-    // Every pass fails.
+    // Every pass fails: the wait starts when the first has, and runs on.
     let mut rig = Rig::new(config(1)).with_detector(failing());
-    rig.step();
+    rig.run(2);
     let start = now(&rig);
+    assert_eq!(stats(&rig).errors, 1);
     rig.run_secs(6.0);
     let d = stats(&rig);
     assert!(d.errors >= 5 && d.applied == 0, "{d:?}");
@@ -88,29 +95,100 @@ fn failed_stale_and_unanswered_passes_leave_the_wait_running() {
     let mut c = config(1);
     c.discovery.max_result_age_s = 0.01;
     let mut rig = Rig::new(c);
-    rig.step();
-    let start = now(&rig);
+    let mut start = None;
     let mut held = Vec::new();
     for _ in 0..(6.0 * FPS) as usize {
         let answered = std::mem::replace(&mut rig.pending, held);
         held = answered;
         rig.step();
+        if start.is_none() && stats(&rig).stale == 1 {
+            start = Some(now(&rig));
+        }
     }
     let d = stats(&rig);
     assert!(d.stale >= 5 && d.applied == 0, "{d:?}");
-    assert_eq!(d.waiting_since, Some(start));
+    assert!(start.is_some());
+    assert_eq!(d.waiting_since, start);
     assert_eq!(d.max_result_age, Duration::from_millis(10));
-    // No request is ever answered: the engine gives each up.
-    let mut rig = Rig::new(config(1));
-    rig.step();
-    let start = now(&rig);
+    // No request is ever answered: the engine gives each up, and the wait
+    // starts when it gave the first up.
+    let c = config(1);
+    let timeout = c.discovery.timeout();
+    let mut rig = Rig::new(c);
+    let mut start = None;
     for _ in 0..(25.0 * FPS) as usize {
         rig.pending.clear();
         rig.step();
+        let d = stats(&rig);
+        if start.is_none() && d.timeouts == 1 {
+            start = Some(now(&rig));
+        }
+        assert_eq!(d.waiting_since, start, "{d:?}");
     }
     let d = stats(&rig);
     assert!(d.timeouts >= 2 && d.applied == 0, "{d:?}");
-    assert_eq!(d.waiting_since, Some(start));
+    let start = start.unwrap();
+    assert!(
+        start >= timeout && start < timeout + Duration::from_millis(100),
+        "{start:?}"
+    );
+}
+
+#[test]
+fn a_slow_first_look_raises_nothing() {
+    // The detector's first answer takes six seconds (a model builds what
+    // it caches on first use) and is dropped as stale; the ones after it
+    // come at once.
+    let mut rig = Rig::new(config(1));
+    let mut alarms = Alarms::new();
+    rig.step();
+    let first = std::mem::take(&mut rig.pending);
+    assert_eq!(first.len(), 1, "the first look is out");
+    for _ in 0..(6.0 * FPS) as usize {
+        rig.step();
+        assert_eq!(alarms.observe(&rig.snapshot()), []);
+        let d = stats(&rig);
+        assert_eq!((d.requests, d.waiting_since), (1, None), "{d:?}");
+    }
+    rig.pending = first;
+    rig.step();
+    let d = stats(&rig);
+    assert_eq!((d.stale, d.applied), (1, 0), "{d:?}");
+    assert_eq!(d.waiting_since, Some(now(&rig)), "the wait starts now");
+    assert_eq!(alarms.observe(&rig.snapshot()), []);
+    for _ in 0..(10.0 * FPS) as usize {
+        rig.step();
+        assert_eq!(alarms.observe(&rig.snapshot()), []);
+    }
+    assert!(stats(&rig).applied >= 8);
+}
+
+#[test]
+fn a_detector_dead_from_the_start_is_reported_once_its_first_look_is_given_up() {
+    let c = config(1);
+    let timeout = c.discovery.timeout();
+    let mut rig = Rig::new(c);
+    let mut alarms = Alarms::new();
+    let mut changes = Vec::new();
+    for _ in 0..(20.0 * FPS) as usize {
+        rig.pending.clear();
+        rig.step();
+        changes.extend(alarms.observe(&rig.snapshot()));
+    }
+    let [AlarmChange::Raised(alarm)] = &changes[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(alarm.cause, AlarmCause::DetectorNotDelivering(cam()));
+    let after = alarm.raised_at - timeout;
+    assert!(
+        after >= Duration::from_secs(5) && after < Duration::from_millis(5200),
+        "five seconds after the engine gave the first look up: {after:?}"
+    );
+    assert!(
+        alarm.message.contains("cam: the detector is not answering"),
+        "{}",
+        alarm.message
+    );
 }
 
 #[test]

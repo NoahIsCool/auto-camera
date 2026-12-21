@@ -23,16 +23,25 @@
 //! Every tick also keeps, per source, since when it has *wanted* results
 //! and had none applied
 //! ([`DiscoveryStats::waiting_since`](crate::snapshot::DiscoveryStats::waiting_since)):
-//! passes are wanted while the source has a detector that is ready, there
-//! is at least one prompt and the source delivers. The wait starts on the
-//! tick they become wanted, starts over on every tick that applies a
-//! result, and ends (`None`) on the tick they stop being wanted, so a
-//! source that was offline, or had no prompts, is not blamed for the time
-//! it could not have been looked at. Stale, failed and timed-out passes
-//! leave it running: that is the time the detector alarm
-//! ([`crate::alarms`]) measures. The same ticks copy the two limits that
-//! alarm compares with (the request interval and the oldest a result may
-//! be) into the source's statistics.
+//! passes are wanted while the source has a detector that is ready and has
+//! answered its first request, there is at least one prompt and the source
+//! delivers. The wait starts on the tick they become wanted, starts over
+//! on every tick that applies a result, and ends (`None`) on the tick they
+//! stop being wanted, so a source that was offline, or had no prompts, is
+//! not blamed for the time it could not have been looked at. Stale, failed
+//! and timed-out passes leave it running: that is the time the detector
+//! alarm ([`crate::alarms`]) measures. The same ticks copy the two limits
+//! that alarm compares with (the request interval and the oldest a result
+//! may be) into the source's statistics.
+//!
+//! The first request is left out because a model's first look is not like
+//! the ones after it: it builds what it caches (the prompts' embeddings,
+//! the GPU's programs), so it can take several times longer and come back
+//! stale though the detector is healthy. So the wait starts when that
+//! request has ended, however it ended: applied, stale, failed, or given
+//! up by the engine after `discovery.timeout_s`, which bounds it. A
+//! detector that is dead from the start is therefore reported that much
+//! later than one that dies during the show.
 //!
 //! # Scheduling
 //!
@@ -147,27 +156,31 @@ impl EngineCore {
         for s in &mut self.sources {
             let delivering = s.available(now);
             let d = &mut s.discovery;
-            let wanted = d.enabled && !d.stats.preparing && !queries.is_empty() && delivering;
-            d.stats.waiting_since = match d.stats.waiting_since {
-                _ if !wanted => None,
-                None => Some(now),
-                since => since,
-            };
             if !d.enabled {
+                d.stats.waiting_since = None;
                 continue;
             }
             d.stats.interval = interval;
             d.stats.max_result_age = max_age;
-            if d.stats.preparing {
-                continue;
-            }
-            if let Some(since) = d.in_flight_since
+            // Before the wait below, so that a first look the engine
+            // gives up starts the wait on this tick.
+            if !d.stats.preparing
+                && let Some(since) = d.in_flight_since
                 && now.saturating_sub(since) >= timeout
             {
                 d.in_flight_since = None;
                 d.stats.timeouts += 1;
                 d.stats.last_outcome = Some(PassOutcome::TimedOut);
             }
+            // Ready, and its first look has ended (see "Waiting" in the
+            // module docs).
+            let looked = !d.stats.preparing && d.stats.last_outcome.is_some();
+            let wanted = looked && !queries.is_empty() && delivering;
+            d.stats.waiting_since = match d.stats.waiting_since {
+                _ if !wanted => None,
+                None => Some(now),
+                since => since,
+            };
         }
         let due = self.sources.iter().enumerate().filter(|(_, s)| {
             let d = &s.discovery;

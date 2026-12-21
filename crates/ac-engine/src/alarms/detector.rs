@@ -17,7 +17,10 @@
 //! results (its detector ready, at least one prompt, the source
 //! delivering) and had none applied. A source that wants none is not read
 //! at all, so its causes are gone: no prompts, no detector, the source
-//! offline, the engine stopped.
+//! offline, the engine stopped. Nor is a detector's first look waited
+//! for: a model answers its first request slowly, so the wait starts when
+//! that request has ended (the engine's own request timeout bounds it;
+//! see `crate::core`'s pass handling).
 //!
 //! **Not delivering** reads *bad* once the wait reaches the source's
 //! limit: [`DETECTOR_AFTER`], or longer when results are spaced further
