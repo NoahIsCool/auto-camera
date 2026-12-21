@@ -151,14 +151,18 @@ started from then on carries its audio.
 
 `Shutdown` (or dropping `Engine`, or a closed command channel) makes the
 engine thread stop the discovery workers (joining them after a pass in
-progress; a worker still loading its model is detached and exits when the
-load ends), shut the output down (finishing a running recording
+progress, for at most five seconds; a worker still loading its model, or
+still in its pass by then, is detached and exits when that ends), shut the
+output down (finishing a running recording
 synchronously, joining every helper, reaping ffmpeg and `caffeinate`), stop
 the sources (joining their workers) and publish a final snapshot with
 `running = false`.
 `Engine::shutdown` then joins the engine thread and reports the ticks run and
 threads joined. A Linux test checks that no `ac-*` thread and no child
-process remain.
+process remain. Quitting must end even when a part of the engine hangs, so
+the join has a limit too: an engine thread that has not stopped within
+thirty seconds is left behind and `Engine::shutdown` reports that as an
+error.
 
 ## Consequences
 
