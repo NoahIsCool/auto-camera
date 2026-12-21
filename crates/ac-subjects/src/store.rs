@@ -25,6 +25,19 @@
 //! time-based transitions. Nothing reads a wall clock, so a recorded stream of
 //! calls replays to the same events.
 //!
+//! # Two clocks
+//!
+//! What observes a subject decides how long it may go unobserved. A running
+//! fast tracker reports on every frame, so a second of silence
+//! (`lost_after`) means it lost its target. A subject whose tracker could
+//! not be started (a microphone stand, a small prop or a distant person is
+//! a few pixels wide at the tracker's working size) is observed only by the
+//! detector, about once a second and late by the detector's latency. Held
+//! to `lost_after` it was lost for that latency on every pass and recovered
+//! by the next result, so its shots dropped out once a second. Such a
+//! subject is measured against `lost_after_untracked` instead, which spans
+//! a few detector passes.
+//!
 //! # Capacity
 //!
 //! [`StoreConfig::max_subjects`] is the number of *slots*: subjects the
@@ -72,7 +85,8 @@
 //!   and the start/stop events say so. It runs whenever the subject is
 //!   tracking, except after a start the engine reported as failed
 //!   ([`SubjectStore::tracker_failed`]): the subject then follows its
-//!   detections alone until the next matching detection retries the start.
+//!   detections alone until the next matching detection retries the start,
+//!   and is lost only after `lost_after_untracked` without one.
 //! * Fast-track observations never create or revive a subject; only
 //!   detections and operator reacquires do.
 //!
@@ -201,6 +215,8 @@ impl SubjectStore {
     ///
     /// * A tracking subject with no confident observation for `lost_after`
     ///   becomes lost (as of `last_seen + lost_after`) and its tracker stops.
+    ///   One whose tracker is not running has `lost_after_untracked` instead
+    ///   (module docs, "Two clocks").
     /// * A lost subject that is not retained is retired once it has been lost
     ///   for `retire_after`.
     /// * An orphan (its query was removed while it was on air) is retired as
@@ -216,7 +232,12 @@ impl SubjectStore {
                 self.retire(id, RetireReason::QueryRemoved, &mut events);
                 continue;
             }
-            let lost_at = rec.last_seen.saturating_add(self.config.lost_after);
+            let window = if rec.tracker_running {
+                self.config.lost_after
+            } else {
+                self.config.lost_after_untracked
+            };
+            let lost_at = rec.last_seen.saturating_add(window);
             if rec.is_tracking() && pts >= lost_at {
                 self.lose(id, lost_at, &mut events);
             }
@@ -346,9 +367,10 @@ impl SubjectStore {
     /// and the next detection that matches it asks for a start again
     /// ([`crate::associate`] restarts a subject whose tracker is not
     /// running). Without this, an agreeing detection would only re-anchor
-    /// the box and the tracker would never be retried. Unknown ids are
-    /// ignored; no event is emitted, since nothing runs that could be
-    /// stopped.
+    /// the box and the tracker would never be retried. Until then
+    /// [`Self::tick`] gives the subject `lost_after_untracked` rather than
+    /// `lost_after` to be detected again. Unknown ids are ignored; no event
+    /// is emitted, since nothing runs that could be stopped.
     pub fn tracker_failed(&mut self, id: SubjectId) {
         if let Some(rec) = self.subjects.get_mut(&id) {
             rec.tracker_running = false;

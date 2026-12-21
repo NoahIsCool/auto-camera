@@ -491,7 +491,10 @@ impl StudioConfig {
 
     /// The subject store tuning, validated. Without `subjects.min_score` the
     /// floor is the store default, or the detector's
-    /// [`DetectorSettings::score_floor`] when that is lower.
+    /// [`DetectorSettings::score_floor`] when that is lower. A subject
+    /// without a tracker is given the detector's cadence before it is lost
+    /// (`discovery.max_undetected_s`, and at least the gap between two
+    /// results; see the `subjects` module).
     pub fn store_config(&self) -> Result<StoreConfig, ConfigError> {
         let mut c = self.subjects.to_store_config()?;
         if self.subjects.min_score.is_none()
@@ -499,6 +502,8 @@ impl StudioConfig {
         {
             c.min_score = c.min_score.min(floor);
         }
+        c.lost_after_untracked =
+            subjects::untracked_window(c.lost_after_untracked, &self.discovery);
         c.validate()
             .map_err(|e| ConfigError::Invalid(format!("subjects: {e}")))?;
         Ok(c)

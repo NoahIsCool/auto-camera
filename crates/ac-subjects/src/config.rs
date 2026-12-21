@@ -4,8 +4,10 @@
 //! defaults follow the rebuild specification and the proof of concept's
 //! measured settings: a soft cap on the subjects per camera (hard cap 16),
 //! detector confidence 0.35, association at IoU 0.3, cross-query aliasing
-//! above IoU 0.8, "lost" after one second without a confident observation and
-//! retirement after 30 seconds lost. At capacity a newcomer displaces a
+//! above IoU 0.8, "lost" after one second without a confident observation
+//! and retirement after 30 seconds lost. A subject that only its detections
+//! observe, about once a second, has three seconds before it is lost (see
+//! [`crate::store`], "Two clocks"). At capacity a newcomer displaces a
 //! subject of its own query that it outscores by 0.05 (see
 //! [`crate::associate`], admission).
 //!
@@ -61,6 +63,12 @@ pub struct StoreConfig {
     /// A tracking subject becomes lost after this long without a confident
     /// observation. Must be positive.
     pub lost_after: Duration,
+    /// A tracking subject whose fast tracker is not running (its start
+    /// failed: the box is too small or has no texture) is observed by its
+    /// detections alone, and becomes lost after this long without one. At
+    /// least `lost_after`. It has to span the detector's interval plus its
+    /// latency, or such a subject is lost and recovered on every pass.
+    pub lost_after_untracked: Duration,
     /// A lost subject that nothing protects is retired after this long lost.
     pub retire_after: Duration,
     /// Track observations below this confidence are ignored, in `0.0..=1.0`.
@@ -82,6 +90,7 @@ impl Default for StoreConfig {
             alias_iou: 0.8,
             reseed_iou: 0.5,
             lost_after: Duration::from_secs(1),
+            lost_after_untracked: Duration::from_secs(3),
             retire_after: Duration::from_secs(30),
             track_min_confidence: 0.5,
             displace_margin: 0.05,
@@ -116,6 +125,9 @@ impl StoreConfig {
         if self.lost_after.is_zero() {
             return fail("lost_after must be positive");
         }
+        if self.lost_after_untracked < self.lost_after {
+            return fail("lost_after_untracked must be at least lost_after");
+        }
         if !unit(f64::from(self.track_min_confidence)) {
             return fail("track_min_confidence must be in 0..=1");
         }
@@ -140,7 +152,39 @@ mod tests {
         assert_eq!(c.match_iou, 0.3);
         assert_eq!(c.alias_iou, 0.8);
         assert_eq!(c.lost_after, Duration::from_secs(1));
+        assert_eq!(c.lost_after_untracked, Duration::from_secs(3));
         assert_eq!(c.retire_after, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn the_untracked_window_is_at_least_the_tracked_one() {
+        let d = StoreConfig::default();
+        let shorter = StoreConfig {
+            lost_after_untracked: d.lost_after - Duration::from_millis(1),
+            ..d
+        };
+        assert_eq!(
+            shorter.validate(),
+            Err(StoreError::InvalidConfig(
+                "lost_after_untracked must be at least lost_after"
+            ))
+        );
+        // Raising `lost_after` alone runs into the same check.
+        let raised = StoreConfig {
+            lost_after: Duration::from_secs(5),
+            ..d
+        };
+        assert!(raised.validate().is_err());
+        let equal = StoreConfig {
+            lost_after_untracked: d.lost_after,
+            ..d
+        };
+        assert_eq!(equal.validate(), Ok(()));
+        let long = StoreConfig {
+            lost_after_untracked: Duration::MAX,
+            ..d
+        };
+        assert_eq!(long.validate(), Ok(()));
     }
 
     #[test]

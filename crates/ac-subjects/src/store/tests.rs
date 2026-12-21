@@ -521,3 +521,109 @@ fn a_lost_subject_whose_tracker_failed_asks_for_no_stop() {
         "nothing runs, so nothing is stopped: {ev:?}"
     );
 }
+
+/// Media time `ms` milliseconds into the stream: exact, for scenarios that
+/// step frame by frame up to a deadline.
+fn ms(ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(ms)
+}
+
+/// Lost and recovered ids in `events`, as `(lost, recovered)`.
+fn flaps(events: &[StoreEvent]) -> (Vec<SubjectId>, Vec<SubjectId>) {
+    let lost = events.iter().filter_map(|e| match e {
+        StoreEvent::Lost { id } => Some(*id),
+        _ => None,
+    });
+    let recovered = events.iter().filter_map(|e| match e {
+        StoreEvent::Recovered { id } => Some(*id),
+        _ => None,
+    });
+    (lost.collect(), recovered.collect())
+}
+
+/// A microphone stand: a few pixels wide at the tracker's working size, so
+/// every tracker start fails and only the detector observes it, once a
+/// second and 400 ms late.
+#[test]
+fn a_subject_without_a_tracker_is_not_lost_between_detections() {
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    let bbox = person(0.3, 0.5);
+    let mut log = Vec::new();
+    // Frames every 100 ms for 12 s. The pass on the frame at 5 s finds
+    // nothing, so the stand goes 2.4 s between two results.
+    for now in (100..=12_000).step_by(100) {
+        if now % 1000 == 400 && now != 5400 {
+            let frame = ms(now - 400);
+            let ev = s.ingest_detections(frame, &[det("person", bbox)]);
+            // The start is retried on every result, and fails again.
+            assert!(
+                ev.contains(&StoreEvent::NeedsTrackerStart {
+                    id,
+                    bbox,
+                    pts: frame
+                }),
+                "{now} ms: {ev:?}"
+            );
+            s.tracker_failed(id);
+            log.extend(ev);
+        }
+        log.extend(s.tick(ms(now)));
+    }
+    assert_eq!(flaps(&log), (vec![], vec![]), "{log:?}");
+    assert!(s.record(id).unwrap().is_tracking());
+    assert_eq!(s.record(id).unwrap().last_seen, ms(11_000));
+    // The detector stops finding it: lost three seconds after the frame it
+    // was last seen on, and not a frame earlier.
+    assert!(s.tick(ms(13_900)).is_empty());
+    let ev = s.tick(ms(14_000));
+    assert_eq!(ev, vec![StoreEvent::Lost { id }], "no tracker to stop");
+    assert_eq!(s.record(id).unwrap().lost_since, Some(ms(14_000)));
+    // A late tick still dates the loss from the last sighting.
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    s.tick(ms(20_000));
+    assert_eq!(s.record(id).unwrap().lost_since, Some(ms(3_000)));
+}
+
+#[test]
+fn a_running_tracker_that_goes_silent_is_still_lost_after_a_second() {
+    let (mut s, id) = one();
+    assert!(s.tick(ms(999)).is_empty());
+    let ev = s.tick(ms(1_000));
+    assert_eq!(
+        ev,
+        vec![StoreEvent::Lost { id }, StoreEvent::NeedsTrackerStop { id }]
+    );
+    assert_eq!(s.record(id).unwrap().lost_since, Some(ms(1_000)));
+    // A detection that restarts a failed tracker puts the subject back on
+    // the short clock.
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    s.ingest_detections(ms(2_000), &[det("person", person(0.3, 0.5))]);
+    assert!(s.record(id).unwrap().tracker_running);
+    assert!(s.tick(ms(2_999)).is_empty());
+    assert!(s.tick(ms(3_000)).contains(&StoreEvent::Lost { id }));
+}
+
+#[test]
+fn the_untracked_window_is_configurable() {
+    let mut s = store_with(StoreConfig {
+        lost_after_untracked: ms(1_500),
+        ..StoreConfig::default()
+    });
+    let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = created(&ev)[0];
+    s.tracker_failed(id);
+    assert!(s.tick(ms(1_499)).is_empty());
+    assert_eq!(s.tick(ms(1_500)), vec![StoreEvent::Lost { id }]);
+    // With the two windows equal, a failed start changes nothing.
+    let mut s = store_with(StoreConfig {
+        lost_after_untracked: StoreConfig::default().lost_after,
+        ..StoreConfig::default()
+    });
+    let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = created(&ev)[0];
+    s.tracker_failed(id);
+    assert_eq!(s.tick(ms(1_000)), vec![StoreEvent::Lost { id }]);
+}
