@@ -42,22 +42,32 @@ impl OutputController {
         }
     }
 
-    /// Finishes a running encoder synchronously, joins every helper and
-    /// then releases the keep-awake hold. Returns the number of helper
-    /// threads joined.
-    pub fn shutdown(&mut self) -> usize {
-        if let Some(encoder) = self.encoder.take() {
-            let before = Box::new(encoder.stats());
-            let result = encoder.finish();
-            let _ = self.sender.send(Event::Finished {
-                session: self.session,
-                result,
-                before,
-            });
-            if self.state == OutputState::Running {
-                self.state = OutputState::Stopping;
-            }
+    /// Finishes the encoder, if there is one, on the calling thread; the
+    /// next poll reads the result. A session that was running is
+    /// `Stopping` until then.
+    fn finish_now(&mut self) {
+        let Some(encoder) = self.encoder.take() else {
+            return;
+        };
+        let before = Box::new(encoder.stats());
+        let result = encoder.finish();
+        let _ = self.sender.send(Event::Finished {
+            session: self.session,
+            result,
+            before,
+        });
+        if self.state == OutputState::Running {
+            self.state = OutputState::Stopping;
         }
+    }
+
+    /// Cancels a restart that waits, finishes a running encoder
+    /// synchronously, joins every helper and then releases the keep-awake
+    /// hold. Returns the number of helper threads joined.
+    pub fn shutdown(&mut self) -> usize {
+        // Nothing is wanted any more: no restart may start during this.
+        self.cancel_restart();
+        self.finish_now();
         let mut joined = 0;
         for h in self.helpers.drain(..) {
             let _ = h.join();
@@ -65,16 +75,8 @@ impl OutputController {
         }
         // A start that completed during shutdown leaves an encoder to finish.
         self.poll();
-        if let Some(encoder) = self.encoder.take() {
-            let before = Box::new(encoder.stats());
-            let result = encoder.finish();
-            let _ = self.sender.send(Event::Finished {
-                session: self.session,
-                result,
-                before,
-            });
-            self.poll();
-        }
+        self.finish_now();
+        self.poll();
         for h in self.helpers.drain(..) {
             let _ = h.join();
             joined += 1;

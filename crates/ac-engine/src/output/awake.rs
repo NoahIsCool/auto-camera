@@ -3,7 +3,9 @@
 //! A session is live from [`OutputController::start`] until it is
 //! `Finished` or `Failed`: while it is `Starting` (the encoder probe runs),
 //! `Running`, and `Stopping` (ffmpeg flushes the recording), so the machine
-//! sleeps neither before the first frame nor before the file is final.
+//! sleeps neither before the first frame nor before the file is final. A
+//! failed session whose encoder is about to be started again (`restart`)
+//! stays live through the wait: the show is still on.
 //! [`SessionAwake`] holds one [`KeepAwake`] (macOS `caffeinate`, see
 //! [`ac_output::keep_awake`]) for that span: the start takes it, the first
 //! poll that finds the session over releases it, and so do shutdown and
@@ -110,12 +112,13 @@ impl OutputController {
         self
     }
 
-    /// True from a start until the session is finished or failed.
+    /// True from a start until the session is finished or failed for
+    /// good: also while a failed session waits to be started again.
     pub(super) fn live(&self) -> bool {
         matches!(
             self.state,
             OutputState::Starting | OutputState::Running | OutputState::Stopping
-        )
+        ) || self.restart_waits()
     }
 }
 

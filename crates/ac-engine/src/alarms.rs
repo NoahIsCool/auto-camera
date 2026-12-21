@@ -36,7 +36,7 @@
 //! | program on a lost subject | the program shot's subject has been lost for [`LOST_AFTER`] | it has tracked again for [`CLEAR_AFTER`]; another shot is on program |
 //! | program source stale | the program shot's source sent no new frame for over [`STALE_AFTER`] (or none in the first [`STALE_AFTER`] of media time, since the engine started) | its frames have been younger than that for [`CLEAR_AFTER`]; another source is on program |
 //! | encoder drops | the encoder dropped frames or audio since the last observation | no new drop for [`QUIET_AFTER`]; the session ends |
-//! | output failed | the output failed to start or ffmpeg exited with an error | the output starts again |
+//! | output failed | the output failed to start or ffmpeg exited with an error; while the engine starts it again by itself the alarm stays, with the attempt and the last error | the operator starts the output again or stops a restart that waits; a restarted output has run for [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER) |
 //! | stream reconnecting | the stream lost its connection and ffmpeg reopens it, or the ingest stopped taking packets (stalled: connected, it cannot keep up or went silent; connecting, it does not answer) | connected and taking packets for [`QUIET_AFTER`]; the stream is down or the session ends |
 //! | stream down | ffmpeg gave the stream up for the session while still running (the recording goes on) | the session ends |
 //! | recording failed | ffmpeg gave the recording up while the stream goes on: the disk is full, the drive is gone, the file reached the largest size the disk allows | the session ends |
@@ -122,7 +122,8 @@ pub enum AlarmCause {
     ProgramSourceStale(SourceId),
     /// The encoder drops frames or audio: its queue was full.
     EncoderDrops,
-    /// The output failed to start or ffmpeg exited with an error.
+    /// The output failed to start or ffmpeg exited with an error; also
+    /// while the engine starts it again by itself.
     OutputFailed,
     /// The stream is not getting through: it lost its connection and
     /// ffmpeg reopens it, or the ingest stopped taking packets (a stall,

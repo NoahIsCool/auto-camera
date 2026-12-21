@@ -12,7 +12,18 @@
 //! Idle/Finished/Failed --start--> Starting --ok--> Running --stop--> Stopping --> Finished
 //!                                    |  \--error--> Failed     \--ffmpeg died--> Failed
 //!                                    \--stop--> (stops as soon as it has started)
+//!
+//! Failed, after running a while or in a recovery --wait--> Starting (a restart; see `restart`)
+//!                                                 \--stop--> Finished
 //! ```
+//!
+//! An encoder that stops by itself in the middle of a show is started
+//! again, with a backoff, for as long as the operator wants the output
+//! (`restart`): the session is `Failed` while the restart waits, and the
+//! view carries the attempt and the last error beside it
+//! ([`OutputView::restart`](crate::snapshot::OutputView::restart)). A
+//! dead ffmpeg is acted on one poll after it is first seen dead, so that
+//! the log reader has kept its last words, which are the reason shown.
 //!
 //! Every helper thread is joined by [`OutputController::shutdown`], which
 //! also finishes a running encoder synchronously, so no ffmpeg process or
@@ -54,9 +65,10 @@
 //! output.
 //!
 //! The controller's methods are split by their part in a session: the state
-//! machine above (start, stop, poll) here, pushing the program and reading
-//! the view in `tick`, finishing encoders (in the background, at shutdown
-//! and on drop) in `finish`, and the keep-awake hold in `awake`.
+//! machine above (start, stop, poll) here, starting a stopped encoder
+//! again in `restart`, pushing the program and reading the view in `tick`,
+//! finishing encoders (in the background, at shutdown and on drop) in
+//! `finish`, and the keep-awake hold in `awake`.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -73,9 +85,11 @@ use crate::snapshot::OutputState;
 mod awake;
 mod finish;
 pub mod paths;
+pub mod restart;
 mod tick;
 
 use awake::SessionAwake;
+use restart::{Recovery, Wanted};
 
 /// Audio may lag video by this much before silence is inserted.
 pub(crate) const AUDIO_SLACK: Duration = Duration::from_millis(100);
@@ -90,6 +104,9 @@ enum Event {
         session: u64,
         /// The start result.
         result: Result<ProgramEncoder, OutputError>,
+        /// Why a restart left the recording out and only streams
+        /// ([`restart::start_again`]); `None` for a start as asked.
+        recording_lost: Option<String>,
     },
     /// `ProgramEncoder::finish` returned; an earlier failure of the session
     /// is kept.
@@ -137,6 +154,17 @@ pub struct OutputController {
     last_stats: Option<EncoderStats>,
     /// Stop as soon as the starting encoder is up.
     stop_after_start: bool,
+    /// Engine ticks so far: one per poll, plus those the engine skipped.
+    /// The clock of the restart waits (see `restart`).
+    ticks: u64,
+    /// The tick at which the current encoder was up.
+    running_since: u64,
+    /// The running encoder's ffmpeg was seen dead by the previous poll.
+    seen_dead: bool,
+    /// What the operator asked for, from their Start until their Stop.
+    wanted: Option<Wanted>,
+    /// The restarts under way since the output last ran well.
+    recovery: Option<Recovery>,
     /// Helper results.
     events: Receiver<Event>,
     /// Sender cloned into helpers.
@@ -178,6 +206,11 @@ impl OutputController {
             recording_failed: None,
             last_stats: None,
             stop_after_start: false,
+            ticks: 0,
+            running_since: 0,
+            seen_dead: false,
+            wanted: None,
+            recovery: None,
             events,
             sender,
             helpers: Vec::new(),
@@ -227,14 +260,60 @@ impl OutputController {
             .map(|p| paths::expand_home(&p, self.home.as_deref()))
             .transpose()
             .map_err(CommandError::Output)?;
-        let config = self
-            .settings
-            .to_output_config(rtmp_url.clone(), record_path.clone(), audio);
-        config
+        let wanted = Wanted {
+            rtmp_url,
+            record_path,
+            audio,
+        };
+        self.config_for(&wanted)
             .validate()
             .map_err(|e| CommandError::Output(e.to_string()))?;
-        self.audio = audio;
-        self.pacer = audio.map(|a| {
+        self.launch(&wanted, false).map_err(CommandError::Output)?;
+        // A restart that waited is replaced by this start.
+        self.wanted = Some(wanted);
+        self.recovery = None;
+        self.awake.hold();
+        Ok(CommandReply::OutputStarting)
+    }
+
+    /// The encoder's configuration for `wanted`.
+    fn config_for(&self, wanted: &Wanted) -> ac_output::OutputConfig {
+        self.settings.to_output_config(
+            wanted.rtmp_url.clone(),
+            wanted.record_path.clone(),
+            wanted.audio,
+        )
+    }
+
+    /// Opens a new session for `wanted` and starts its encoder on a helper
+    /// thread: the operator's own start, or (`again`) a restart, which
+    /// keeps the program meter and may go on without a recording that can
+    /// no longer be made ([`restart::start_again`]). Fails, changing
+    /// nothing, when the helper thread cannot be spawned.
+    fn launch(&mut self, wanted: &Wanted, again: bool) -> Result<(), String> {
+        let config = self.config_for(wanted);
+        let tx = self.sender.clone();
+        let session = self.session + 1;
+        let helper = std::thread::Builder::new()
+            .name("ac-output-start".into())
+            .spawn(move || {
+                let (result, recording_lost) = if again {
+                    restart::start_again(config)
+                } else {
+                    (ProgramEncoder::start(config), None)
+                };
+                let _ = tx.send(Event::Started {
+                    session,
+                    result,
+                    recording_lost,
+                });
+            })
+            .map_err(|e| e.to_string())?;
+        self.helpers.push(helper);
+        self.session = session;
+        self.state = OutputState::Starting;
+        self.audio = wanted.audio;
+        self.pacer = wanted.audio.map(|a| {
             AudioPacer::new(
                 a.sample_rate,
                 a.channels,
@@ -243,55 +322,54 @@ impl OutputController {
                 AUDIO_MAX_LEAD,
             )
         });
-        // The format passed `validate` (8 to 192 kHz, 1 to 8 channels),
-        // which is within what the meter takes.
-        self.meter =
-            audio.and_then(|a| ac_audio::LoudnessMeter::new(a.sample_rate, a.channels).ok());
-        let tx = self.sender.clone();
-        let session = self.session + 1;
-        let helper = std::thread::Builder::new()
-            .name("ac-output-start".into())
-            .spawn(move || {
-                let result = ProgramEncoder::start(config);
-                let _ = tx.send(Event::Started { session, result });
-            })
-            .map_err(|e| CommandError::Output(e.to_string()))?;
-        self.helpers.push(helper);
-        self.session = session;
-        self.state = OutputState::Starting;
-        self.rtmp_url = rtmp_url;
-        self.record_path = record_path;
+        if !again {
+            // The format passed `validate` (8 to 192 kHz, 1 to 8
+            // channels), which is within what the meter takes.
+            self.meter = wanted
+                .audio
+                .and_then(|a| ac_audio::LoudnessMeter::new(a.sample_rate, a.channels).ok());
+        }
+        self.rtmp_url = wanted.rtmp_url.clone();
+        self.record_path = wanted.record_path.clone();
         self.recording_failed = None;
         self.frames_pushed = 0;
         self.stop_after_start = false;
-        self.awake.hold();
-        Ok(CommandReply::OutputStarting)
+        self.seen_dead = false;
+        Ok(())
     }
 
-    /// Finishes the session.
+    /// Finishes the session, and cancels a restart that waits (the output
+    /// is then `Finished`: the operator ended it).
     pub fn stop(&mut self) -> Result<CommandReply, CommandError> {
         match self.state {
             OutputState::Running => {
-                self.finish_in_background();
                 self.state = OutputState::Stopping;
-                Ok(CommandReply::OutputStopping)
+                self.finish_in_background();
             }
             OutputState::Starting => {
                 self.stop_after_start = true;
                 self.state = OutputState::Stopping;
-                Ok(CommandReply::OutputStopping)
             }
-            OutputState::Stopping => Err(CommandError::OutputBusy("stopping")),
-            _ => Err(CommandError::OutputIdle),
+            OutputState::Stopping => return Err(CommandError::OutputBusy("stopping")),
+            OutputState::Failed(_) if self.restart_waits() => {
+                self.state = OutputState::Finished;
+            }
+            _ => return Err(CommandError::OutputIdle),
         }
+        self.cancel_restart();
+        Ok(CommandReply::OutputStopping)
     }
 
-    /// Collects helper results, notices a dead ffmpeg and releases the
-    /// keep-awake hold of a session that is over.
+    /// Once per engine tick: collects helper results, notices a dead
+    /// ffmpeg, launches a restart that is due and releases the keep-awake
+    /// hold of a session that is over.
     pub fn poll(&mut self) {
+        self.ticks += 1;
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Started { session, result } if session != self.session => {
+                Event::Started {
+                    session, result, ..
+                } if session != self.session => {
                     // Cannot happen (a start is refused until the previous
                     // one resolved), but an encoder nobody owns is never
                     // adopted: dropping it kills and reaps its ffmpeg.
@@ -299,35 +377,38 @@ impl OutputController {
                 }
                 Event::Started {
                     result: Ok(encoder),
+                    recording_lost,
                     ..
                 } => {
                     // The file really recorded to: the name asked for, or
                     // a numbered sibling when that one existed.
                     self.record_path = encoder.config().record_path.clone();
+                    self.recording_failed = recording_lost;
                     self.encoder = Some(encoder);
+                    self.running_since = self.ticks;
                     if self.stop_after_start {
-                        self.finish_in_background();
                         self.state = OutputState::Stopping;
+                        self.finish_in_background();
                     } else {
                         self.state = OutputState::Running;
                     }
                 }
-                Event::Started { result: Err(e), .. } => {
-                    self.state = OutputState::Failed(e.to_string());
-                }
+                Event::Started { result: Err(e), .. } => self.session_failed(&e.to_string()),
                 Event::Finished {
                     session,
                     result,
                     before,
                 } => {
-                    let current = session == self.session;
-                    let failed = matches!(self.state, OutputState::Failed(_));
                     let (stats, error) = match result {
                         Ok(stats) => (stats, None),
                         Err(e) => (*before, Some(e.to_string())),
                     };
                     self.last_stats = Some(stats);
-                    if current && !failed {
+                    // Only a session that is stopping waits for its
+                    // finish: one that failed keeps its reason, and one
+                    // the operator ended while its restart waited stays
+                    // finished.
+                    if session == self.session && self.state == OutputState::Stopping {
                         self.state = match error {
                             None => OutputState::Finished,
                             Some(e) => OutputState::Failed(e),
@@ -341,21 +422,34 @@ impl OutputController {
         {
             self.recording_failed = enc.recording_failure();
         }
-        if self.state == OutputState::Running
-            && let Some(enc) = &self.encoder
-        {
-            let stats = enc.stats();
-            if !stats.ffmpeg_alive {
-                let why = stats
-                    .last_error
-                    .clone()
-                    .unwrap_or_else(|| "ffmpeg exited".into());
-                self.state = OutputState::Failed(why);
-                self.finish_in_background();
-            }
-        }
+        self.watch_encoder();
+        self.poll_restart();
         self.helpers.retain(|h| !h.is_finished());
         self.awake.check(self.live());
+    }
+
+    /// Notices that the running encoder's ffmpeg has exited by itself:
+    /// the session failed, and its encoder is finished (reaped) in the
+    /// background. It is acted on one poll after it is first seen, so the
+    /// reason is ffmpeg's last error line whenever it wrote one.
+    fn watch_encoder(&mut self) {
+        if self.state != OutputState::Running {
+            return;
+        }
+        let Some(stats) = self.encoder.as_ref().map(ProgramEncoder::stats) else {
+            return;
+        };
+        if stats.ffmpeg_alive {
+            return;
+        }
+        if !std::mem::replace(&mut self.seen_dead, true) {
+            return;
+        }
+        let why = stats.last_error.as_deref().unwrap_or("ffmpeg exited");
+        self.session_failed(why);
+        // What the view shows until the finish reports the final ones.
+        self.last_stats = Some(stats);
+        self.finish_in_background();
     }
 }
 

@@ -3,8 +3,9 @@
 //! Every test returns early (passing) when ffmpeg with libx264 or ffprobe is
 //! not installed, so the suite needs no media tooling to pass; with the
 //! tools present they prove the command line, the transports and the
-//! lifecycle against the actual encoder. No network is used: the RTMP test
-//! targets a closed loopback port.
+//! lifecycle against the actual encoder, a kill in the middle of a
+//! recording included. No network is used: the RTMP test targets a closed
+//! loopback port.
 
 mod common;
 
@@ -338,6 +339,59 @@ fn dropping_a_running_encoder_kills_ffmpeg() {
     }
     drop(enc);
     assert!(!common::process_exists(pid), "ffmpeg {pid} still running");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_ffmpeg_leaves_what_it_had_written_playable() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("killed");
+    let path = dir.join("program.mp4");
+    // Noise at a show's kind of bitrate: megabytes reach the disk within
+    // seconds, as they do in a real recording (ffmpeg writes a file in
+    // pieces of 256 KiB, so a trickle would still be in its buffer).
+    let enc = common::start(&OutputConfig {
+        video_bitrate_kbps: 4000,
+        ..small(path.clone())
+    })
+    .unwrap();
+    let on_disk = || std::fs::metadata(&path).map_or(0, |m| m.len());
+    let mut feed = common::Feed::of(&enc, common::noise);
+    feed.until(Duration::from_secs(30), |_| on_disk() > 1_000_000)
+        .unwrap_or_else(|| panic!("nothing reaches the disk: {:?}", enc.stats()));
+    // As a crash or an out-of-memory kill ends it: no chance to close the
+    // file.
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &enc.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while enc.stats().ffmpeg_alive {
+        assert!(Instant::now() < deadline, "ffmpeg survives the kill");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let size = on_disk();
+    let end = enc.finish();
+    assert!(matches!(end, Err(OutputError::Failed { .. })), "{end:?}");
+    // The file is what it was, and it plays: at least a second of it.
+    assert_eq!(on_disk(), size);
+    let video = common::probe(
+        &path,
+        &[
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_name,nb_read_frames",
+        ],
+    );
+    assert_eq!(video["codec_name"], "h264");
+    let frames = common::num(&video, "nb_read_frames");
+    assert!(frames >= 30.0, "{frames} frames survive");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

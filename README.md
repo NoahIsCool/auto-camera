@@ -93,15 +93,21 @@ source frame rates, tick timing and dropped frames.
 Above it, the status bar lists alarms (spec M14), one row each, for as long
 as their cause lasts: the program black for 2 s while the output runs, the
 program on a subject lost for half a second, the program's source sending
-no new frame for over half a second, encoder drops, a failed output, the
-stream reconnecting, stalled (the ingest takes no packets) or down, a
+no new frame for over half a second, encoder drops, a failed output (and
+one whose encoder stopped in the middle of a show, which the engine starts
+again by itself after 1 s, doubling to 30 s: the alarm then counts down
+and gives the attempt and the last error), the stream reconnecting,
+stalled (the ingest takes no packets) or down, a recording that stopped
+while the stream goes on (the disk is full, the drive is gone), a
 recording without audio (no audio track, or no source audio for 2 s), and
 program audio unheard (it connected, or came back, at another rate than
 the output was started with: restart the output). Most clear only once
 their cause has been gone for a while (a second for the picture and
 audio, five for drops and for a stream taking packets again),
 so they do not flicker; a failed output clears when the output starts
-again, and a stream that is down when the session ends. Acknowledge dims an alarm and removes its button,
+again (one the engine started again, once that has held for half a
+minute), and a stream that is down or a recording that stopped when the
+session ends. Acknowledge dims an alarm and removes its button,
 but it stays listed until its cause clears; one that comes back is new.
 With `start_on_wide = true` in the `[switcher]` table the first source's
 wide is on program from the start (it shows black until the source

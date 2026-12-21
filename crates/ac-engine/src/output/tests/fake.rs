@@ -9,6 +9,8 @@
 //! ends (a finish: it exits with 0) or the test tells run `n` to die (the
 //! `die-<n>` file appears: it prints an error and exits with 3, as a
 //! crashed ffmpeg would). A run told to die before it starts dies at once.
+//! The test can also take the program away, so that no encoder starts
+//! until it is put back.
 //!
 //! The script is run once here before a controller gets it: another test
 //! thread forking while the script was written can keep it "busy" for an
@@ -39,7 +41,7 @@ cat <&3 > /dev/null 2>&1 &
 reader=$!
 while kill -0 "$reader" 2> /dev/null; do
   if [ -e "$dir/die-$n" ]; then
-    echo 'fake ffmpeg died on purpose' >&2
+    echo '[error] fake ffmpeg died on purpose' >&2
     kill "$reader"
     exit 3
   fi
@@ -100,6 +102,28 @@ impl FakeFfmpeg {
             .ok()
             .and_then(|n| n.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    /// Tells run `n` to die, now if it runs, else as soon as it starts.
+    pub(in crate::output) fn kill_run(&self, n: u32) {
+        std::fs::write(self.dir.join(format!("die-{n}")), b"").unwrap();
+    }
+
+    /// Waits until run `n` has started, for at most 20 s.
+    pub(in crate::output) fn await_run(&self, n: u32) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.runs() < n {
+            assert!(Instant::now() < deadline, "run {n} never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Takes the program away (`gone`), so that starting an encoder
+    /// fails, or puts it back.
+    pub(in crate::output) fn set_gone(&self, gone: bool) {
+        let (here, away) = (self.dir.join("ffmpeg"), self.dir.join("ffmpeg.away"));
+        let (from, to) = if gone { (here, away) } else { (away, here) };
+        std::fs::rename(from, to).unwrap();
     }
 
     /// Makes every later run print `lines` on its stderr first.

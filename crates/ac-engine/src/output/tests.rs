@@ -5,7 +5,8 @@
 //! start on the helper thread, and results are injected on the controller's
 //! own channel as a helper would send them. The ones that need a running
 //! encoder use a stand-in ffmpeg, a `/bin/sh` script (see [`fake`]), so
-//! they run on Unix only and need no media tooling.
+//! they run on Unix only and need no media tooling; those of an encoder
+//! that stops by itself and is started again are in [`restart`].
 
 use std::path::Path;
 
@@ -13,6 +14,8 @@ use super::*;
 
 #[cfg(unix)]
 mod fake;
+#[cfg(unix)]
+mod restart;
 
 /// Settings with an ffmpeg that does not exist.
 fn settings() -> OutputSettings {
@@ -21,6 +24,14 @@ fn settings() -> OutputSettings {
         height: 36,
         ffmpeg: "/nonexistent/ffmpeg-for-ac-engine-tests".into(),
         ..OutputSettings::default()
+    }
+}
+
+impl OutputController {
+    /// Frames the view's encoder statistics say were written, if it has
+    /// statistics.
+    fn stats_frames(&self) -> Option<u64> {
+        self.view().stats.map(|s| s.frames_written)
     }
 }
 
