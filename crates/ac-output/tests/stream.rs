@@ -1,5 +1,7 @@
 //! The stream against a real RTMP receiver on loopback, killed and started
-//! again mid-stream (spec M11, and M14: encoder status, visible errors).
+//! again mid-stream, and against an ingest that accepts the connection
+//! and then says nothing (spec M11, and M14: encoder status, visible
+//! errors).
 //!
 //! The receiver and the feed that pushes frames on time are the shared
 //! helpers' (`common`). Every test that runs ffmpeg returns early
@@ -238,4 +240,134 @@ fn version_listings_name_their_release() {
     assert_eq!(release_major("ffmpeg version N-117000-g0123abc"), None);
     assert_eq!(release_major("ffprobe version 6.1.1"), None);
     assert_eq!(release_major(""), None);
+}
+
+/// An ingest that has gone silent: it accepts every connection on a
+/// loopback port and then neither reads nor answers, like a network that
+/// swallows packets without closing anything.
+struct SilentIngest {
+    /// The port it listens on.
+    port: u16,
+    /// Connections accepted so far.
+    accepted: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Tells the accepting thread to end.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The accepting thread, which holds the connections open.
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl SilentIngest {
+    /// Starts listening on a free loopback port.
+    fn start() -> Self {
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (count, done) = (accepted.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            let mut held = Vec::new();
+            while !done.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((connection, _)) => {
+                        held.push(connection);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        });
+        Self {
+            port,
+            accepted,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Connections accepted so far.
+    fn accepted(&self) -> u32 {
+        self.accepted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for SilentIngest {
+    /// Ends the accepting thread, which closes the connections it held.
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn an_ingest_that_goes_silent_is_given_up_and_retried_within_ten_seconds() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("silent");
+    let path = dir.join("program.mp4");
+    let ingest = SilentIngest::start();
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", ingest.port);
+    let enc = common::start(&config(path.clone(), url)).unwrap();
+    let mut feed = Feed::new(&enc);
+    let started = Instant::now();
+    // Without an I/O timeout ffmpeg would wait in the handshake for as
+    // long as the connection stays open: no error, no retry, only a queue
+    // that overflows. With it the stream leaves "connecting" by itself.
+    let lost = feed
+        .until(Duration::from_secs(10), |s| {
+            matches!(stream(s).state, StreamState::Reconnecting { .. }) && ingest.accepted() >= 2
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the silent ingest was not given up and retried in 10 s: {:?}, {} connections",
+                enc.stats(),
+                ingest.accepted()
+            )
+        });
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(4),
+        "given up before the timeout: {took:?}"
+    );
+    let health = stream(&lost);
+    assert!(health.outages >= 1, "{lost:?}");
+    assert_eq!(health.reconnects, 0, "{lost:?}");
+    assert!(lost.ffmpeg_alive, "{lost:?}");
+    let err = lost.last_error.clone().expect("the outage is reported");
+    assert!(err.contains("timed out"), "{err}");
+    assert!(!err.contains(KEY), "key leaked: {err}");
+    // The next attempt times out the same way, and the one after is made.
+    let again = feed
+        .until(Duration::from_secs(10), |s| {
+            matches!(stream(s).state, StreamState::Reconnecting { attempt } if attempt >= 2)
+                && ingest.accepted() >= 3
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no further attempt: {:?}, {} connections",
+                enc.stats(),
+                ingest.accepted()
+            )
+        });
+    assert!(again.ffmpeg_alive, "{again:?}");
+    // The recording never noticed, and ffmpeg ends without having to be
+    // killed although its stream is waiting on the ingest.
+    let frames = feed.frames;
+    let finishing = Instant::now();
+    let done = enc.finish();
+    let finished_in = finishing.elapsed();
+    let done = done.unwrap_or_else(|e| panic!("finish after {finished_in:?}: {e}"));
+    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_eq!(done.exit_code, Some(0), "{done:?}");
+    assert_eq!(recorded_frames(&path), frames, "the recording is whole");
+    assert!(
+        finished_in < ac_output::DEFAULT_FINISH_TIMEOUT,
+        "{finished_in:?}"
+    );
+    drop(ingest);
+    std::fs::remove_dir_all(dir).unwrap();
 }

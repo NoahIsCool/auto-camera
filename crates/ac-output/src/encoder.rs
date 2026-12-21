@@ -50,7 +50,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::OutputError;
-use crate::args::{build_ffmpeg_args, isolated_recording_slave, rtmp_slave_index};
+use crate::args::{
+    RTMP_IO_TIMEOUT_SECONDS, build_ffmpeg_args, isolated_recording_slave, rtmp_slave_index,
+};
 use crate::config::{Encoder, EncoderChoice, OutputConfig, choose_working_encoder};
 use crate::progress::Progress;
 use crate::record_path;
@@ -62,8 +64,15 @@ use crate::transport::{
 mod finish;
 mod push;
 
-/// How long [`ProgramEncoder::finish`] waits for ffmpeg before killing it.
-pub const DEFAULT_FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long [`ProgramEncoder::finish`] waits for ffmpeg before killing it:
+/// the stream's I/O timeout and three seconds more. ffmpeg closes the
+/// recording first and then the stream, whose thread may be in the middle
+/// of an attempt to reach an ingest that does not answer; that attempt
+/// ends within [`RTMP_IO_TIMEOUT_SECONDS`], and ffmpeg then exits by
+/// itself. A shorter wait would kill it, and report a failed finish, for
+/// nothing worse than a stream that was down when the show ended.
+pub const DEFAULT_FINISH_TIMEOUT: Duration =
+    Duration::from_secs(RTMP_IO_TIMEOUT_SECONDS as u64 + 3);
 
 /// Interval between exit checks while finishing.
 const EXIT_POLL: Duration = Duration::from_millis(10);

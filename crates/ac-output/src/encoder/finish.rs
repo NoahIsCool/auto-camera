@@ -32,9 +32,11 @@ impl ProgramEncoder {
     /// [`OutputError::Timeout`] if ffmpeg had to be killed.
     ///
     /// A timeout does not by itself mean the recording is damaged: the MP4
-    /// is finalised before the RTMP slave is closed, and closing an RTMP
-    /// slave that is still trying to reach an unreachable host can outlast
-    /// any reasonable timeout (it waits for the OS connect timeout).
+    /// is finalised before the RTMP slave is closed. Closing an RTMP slave
+    /// that is in the middle of an attempt to reach an ingest which does
+    /// not answer waits for that attempt, which ffmpeg bounds (its connect
+    /// timeout, and the I/O timeout of [`crate::args`]);
+    /// [`DEFAULT_FINISH_TIMEOUT`] allows for it.
     pub fn finish_with_timeout(mut self, timeout: Duration) -> Result<EncoderStats, OutputError> {
         self.video_tx = None;
         self.audio_tx = None;

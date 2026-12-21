@@ -44,6 +44,26 @@
 //!    default) because the stream monitor infers a working connection from
 //!    the queue not overflowing.
 //!
+//! # A silent network is an error
+//!
+//! A connection that goes quiet without being closed (a cable pulled
+//! further up, a firewall that drops packets, an ingest that accepts and
+//! never answers) reports nothing: a send or a handshake read then blocks
+//! until the operating system gives the connection up, which takes
+//! minutes, and the fifo's thread sits in it the whole time, so no
+//! reconnection starts and ffmpeg cannot even exit. The RTMP slave
+//! therefore carries `rw_timeout` ([`RTMP_IO_TIMEOUT_SECONDS`], given in
+//! microseconds), the I/O layer's own option for every protocol: a read
+//! or write that makes no progress for that long fails with `Connection
+//! timed out`, and the fifo recovers as from any other error. It is
+//! spelled as a plain slave option on purpose. The tee keeps the options
+//! it knows (`f`, `onfail`, `use_fifo`, `fifo_options`) and hands the rest
+//! to the fifo as its `format_opts`, which the fifo applies each time it
+//! opens the ingest, at a reconnection too; the `rtmp` protocol passes
+//! the generic option on to the TCP (or TLS) connection under it. Inside
+//! `fifo_options` it would be an option of the fifo muxer itself, which
+//! has none of that name.
+//!
 //! # Neither destination ends the other
 //!
 //! With both destinations the MP4 slave has `onfail=ignore` too: when the
@@ -70,6 +90,12 @@ pub const RTMP_RECOVERY_WAIT_SECONDS: u32 = 2;
 
 /// Packets the fifo muxer queues for the RTMP slave before it drops them.
 pub const FIFO_QUEUE_PACKETS: u32 = 60;
+
+/// Seconds a read or write on the stream's connection may make no
+/// progress before ffmpeg gives the connection up and opens it again: long
+/// enough for an ingest that answers slowly, short enough that a silent
+/// network is reported, and retried, within seconds instead of minutes.
+pub const RTMP_IO_TIMEOUT_SECONDS: u32 = 5;
 
 /// ffmpeg's log level and flags: severity tags, no folding of repeated
 /// lines, and the info-level reconnection messages (see the module docs).
@@ -107,7 +133,9 @@ fn mp4_slave(path: &str, isolated: bool) -> String {
     format!("[f=mp4:{onfail}movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
 }
 
-/// The RTMP slave: FLV behind a dropping, self-recovering fifo.
+/// The RTMP slave: FLV behind a dropping, self-recovering fifo, whose
+/// connection gives up on a network that has gone silent (see the module
+/// docs for how `rw_timeout` reaches it).
 fn rtmp_slave(url: &str) -> String {
     // `\:` survives the quoting level and is unescaped by the option parser,
     // leaving `:`-separated options for the fifo muxer.
@@ -120,7 +148,8 @@ fn rtmp_slave(url: &str) -> String {
         format!("queue_size={FIFO_QUEUE_PACKETS}"),
     ]
     .join(r"\:");
-    format!("[f=flv:onfail=ignore:use_fifo=1:fifo_options={fifo}]{url}")
+    let io_timeout_us = u64::from(RTMP_IO_TIMEOUT_SECONDS) * 1_000_000;
+    format!("[f=flv:onfail=ignore:use_fifo=1:rw_timeout={io_timeout_us}:fifo_options={fifo}]{url}")
 }
 
 /// The index of the RTMP slave in the tee ([`tee_outputs`] puts the MP4
@@ -385,7 +414,16 @@ mod tests {
             "'[f=mp4:onfail=ignore:movflags=+frag_keyframe+empty_moov+default_base_moof]\
              file:/rec/program.mp4'"
         );
-        assert!(rtmp.starts_with("'[f=flv:onfail=ignore:use_fifo=1:fifo_options="));
+        // The I/O timeout is the slave's own option, in microseconds: the
+        // tee hands it on to the connection; the fifo would not know it.
+        assert!(
+            rtmp.starts_with(
+                "'[f=flv:onfail=ignore:use_fifo=1:rw_timeout=5000000:fifo_options=drop_pkts"
+            ),
+            "{rtmp}"
+        );
+        assert_eq!(rtmp.matches("rw_timeout").count(), 1);
+        assert!(!mp4.contains("rw_timeout"), "a file has no use for it");
         assert!(rtmp.contains(r"drop_pkts_on_overflow=1\:attempt_recovery=1\:"));
         assert!(rtmp.contains(r"\:restart_with_keyframe=1\:queue_size=60]"));
         assert!(rtmp.ends_with("]rtmp://live.example.com/app/key'"));
