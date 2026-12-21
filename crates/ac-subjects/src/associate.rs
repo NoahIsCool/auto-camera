@@ -40,11 +40,23 @@
 //!    Without one, the candidate *displaces* a tracking subject that is not
 //!    retained (nor admitted in this batch), if there is one it beats:
 //!    one of a query holding two or more subjects more than the
-//!    candidate's (its fair share), or one of a query holding at least as
-//!    many that the candidate outscores by `displace_margin`. Among those,
-//!    the victim comes from the query holding the most subjects, then has
-//!    the lowest latest detection score, then the highest id. Otherwise the
-//!    candidate is dropped.
+//!    candidate's (its fair share), or one of the candidate's own query
+//!    that it outscores by `displace_margin`. Among those, the victim comes
+//!    from the query holding the most subjects, then has the lowest latest
+//!    detection score, then the highest id. Otherwise the candidate is
+//!    dropped.
+//!
+//!    Scores are compared within one query only. A detector scores a named
+//!    object several times higher than any person (OWLv2: 0.6 to 0.75
+//!    against 0.15 to 0.3), so between queries the higher score says
+//!    nothing about which box is the better subject. When scores were
+//!    compared across queries, "a guitar" and "a person" sharing a full
+//!    store took a slot from each other on every pass: a guitar outscored a
+//!    person, the fair-share rule gave the slot back, and two subjects and
+//!    their shots were replaced once a second. Between queries only the
+//!    counts decide, and a fair-share displacement cannot be undone by
+//!    one: it leaves the victim's query holding at least as many as the
+//!    candidate's.
 //!
 //!    Capacity and every count above are in *slots*
 //!    ([`crate::store`], "Capacity"): subjects the operator set aside
@@ -418,7 +430,9 @@ impl SubjectStore {
             .filter_map(|r| {
                 let theirs = counts[&r.subject.query];
                 let fair_share = theirs > mine + 1;
-                let outscored = theirs >= mine && score >= r.subject.confidence + margin;
+                // Scores of different queries are on different scales.
+                let same_query = r.subject.query == *det.query;
+                let outscored = same_query && score >= r.subject.confidence + margin;
                 (fair_share || outscored).then_some((theirs, r.subject.confidence, r.id()))
             })
             // Most subjects, then the lowest score, then the newest.

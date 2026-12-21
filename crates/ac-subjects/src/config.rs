@@ -6,7 +6,8 @@
 //! detector confidence 0.35, association at IoU 0.3, cross-query aliasing
 //! above IoU 0.8, "lost" after one second without a confident observation and
 //! retirement after 30 seconds lost. At capacity a newcomer displaces a
-//! subject it outscores by 0.05 (see [`crate::associate`], admission).
+//! subject of its own query that it outscores by 0.05 (see
+//! [`crate::associate`], admission).
 //!
 //! A config is checked once, when a [`SubjectStore`](crate::SubjectStore) is
 //! built, so the hot paths never see NaN thresholds or a zero capacity.
@@ -54,10 +55,10 @@ pub struct StoreConfig {
     /// Track observations below this confidence are ignored, in `0.0..=1.0`.
     pub track_min_confidence: f32,
     /// At capacity, with no lost subject to evict, a newcomer displaces an
-    /// unretained tracking subject of a query with at least as many
-    /// subjects whose latest detection score it beats by at least this
-    /// much, in `0.0..=1.0`. The margin keeps two near-equal boxes from
-    /// taking turns.
+    /// unretained tracking subject of its own query whose latest detection
+    /// score it beats by at least this much, in `0.0..=1.0`. The margin
+    /// keeps two near-equal boxes from taking turns. Scores of different
+    /// queries are never compared: they are on different scales.
     pub displace_margin: f32,
 }
 

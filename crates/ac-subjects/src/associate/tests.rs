@@ -687,6 +687,75 @@ fn a_prompt_with_no_subject_takes_its_fair_share_from_one_holding_every_slot() {
     assert!(created(&ev).is_empty(), "{ev:?}");
 }
 
+/// OWLv2 scores a named object 0.6 to 0.75 and a person 0.15 to 0.3. Two
+/// guitars and two people hold the four slots, and every pass also finds a
+/// third guitar and a third person.
+#[test]
+fn prompts_on_different_score_scales_do_not_take_turns_at_capacity() {
+    let mut s = low_floor(4);
+    let held = [
+        scored("guitar", person(0.1, 0.3), 0.70),
+        scored("guitar", person(0.3, 0.3), 0.65),
+        scored("person", person(0.1, 0.8), 0.25),
+        scored("person", person(0.3, 0.8), 0.20),
+    ];
+    let ev = s.ingest_detections(t(0.0), &held);
+    // Round-robin, best first: guitar 0.70, person 0.25, guitar 0.65,
+    // person 0.20.
+    assert_eq!(created(&ev).len(), 4);
+    let weak_guitar = SubjectId(3);
+    assert_eq!(s.get(weak_guitar).unwrap().query, q("guitar"));
+    let mut pass = held.to_vec();
+    pass.push(scored("guitar", person(0.6, 0.3), 0.68));
+    pass.push(scored("person", person(0.6, 0.8), 0.24));
+    let mut now = 0.0;
+    for i in 0..10 {
+        now += 1.0;
+        let ev = s.ingest_detections(t(now), &pass);
+        assert!(
+            created(&ev).is_empty() && retired(&ev).is_empty(),
+            "pass {i}: {ev:?}"
+        );
+        s.tick(t(now));
+    }
+    assert_eq!(ids(&s), (1..=4).map(SubjectId).collect::<Vec<_>>());
+    // A clearly better guitar takes the weakest guitar's place, not a
+    // person's, and only once: the guitar it replaced beats no one.
+    pass[4] = scored("guitar", person(0.6, 0.3), 0.75);
+    now += 1.0;
+    let ev = s.ingest_detections(t(now), &pass);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced), vec![weak_guitar]);
+    assert_eq!(created(&ev), vec![SubjectId(5)]);
+    for i in 0..10 {
+        now += 1.0;
+        let ev = s.ingest_detections(t(now), &pass);
+        assert!(
+            created(&ev).is_empty() && retired(&ev).is_empty(),
+            "pass {i} after the swap: {ev:?}"
+        );
+        s.tick(t(now));
+    }
+    let people = s.subjects().filter(|x| x.query == q("person")).count();
+    assert_eq!((s.len(), people), (4, 2));
+}
+
+#[test]
+fn a_higher_score_on_another_prompt_displaces_no_one() {
+    // One slot each: a second guitar outscores the person many times over,
+    // but that says nothing across prompts, and one against one is fair.
+    let mut s = low_floor(2);
+    s.ingest_detections(
+        t(0.0),
+        &[
+            scored("guitar", person(0.1, 0.3), 0.70),
+            scored("person", person(0.1, 0.8), 0.20),
+        ],
+    );
+    let ev = s.ingest_detections(t(1.0), &[scored("guitar", person(0.6, 0.3), 0.74)]);
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(ids(&s), vec![SubjectId(1), SubjectId(2)]);
+}
+
 #[test]
 fn a_subject_admitted_in_this_batch_is_not_displaced_by_the_next_candidate() {
     let mut s = low_floor(1);
