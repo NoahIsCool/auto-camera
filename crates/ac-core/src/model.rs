@@ -18,12 +18,11 @@
 //! detector's box covers. Shots are cut at body lines only when both say
 //! person ([`Basis::framing_extent`], [`Query::framing_extent`]); a shot
 //! keeps the basis of the query that asked for it (the engine's catalog). An
-//! object prompt keeps the fill rule even when people-first matching answers
-//! it with the whole person holding the object ("guitar close-up" finds the
-//! guitarist): framing that person's head would frame the wrong thing, and
-//! framing the guitar itself needs its box attached to the subject, which is
-//! later work. Until then such a "Close" frames the player's whole box by
-//! the fill rule and is not flagged (ADR 0003 asks Noah about it).
+//! object prompt ("guitar close-up", "the lectern") gets the object's own
+//! box from the detector, held or not, so the fill rule frames the object.
+//! Should a person box still reach an object query (a detector that only
+//! returns people), the fill rule frames that whole box rather than the
+//! person's head, which would frame the wrong thing.
 //!
 //! # Invariants
 //!
@@ -309,8 +308,8 @@ mod tests {
         let person = query("guitarist close-up");
         assert_eq!(person.framing_extent(Extent::Person), Extent::Person);
         assert_eq!(person.framing_extent(Extent::Object), Extent::Object);
-        // People-first matching answers "guitar" with the player holding it;
-        // the shot keeps the fill rule rather than framing the player's head.
+        // Should an object query get a person box, the shot keeps the fill
+        // rule rather than framing the person's head.
         let object = query("guitar close-up");
         assert_eq!(object.framing_extent(Extent::Person), Extent::Object);
         assert_eq!(object.framing_extent(Extent::Object), Extent::Object);

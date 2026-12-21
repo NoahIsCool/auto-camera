@@ -14,6 +14,10 @@
 //!                                         Retired (id never reused)
 //! ```
 //!
+//! At capacity, with no lost subject to evict, an unretained tracking
+//! subject can also be retired directly, displaced by a newcomer that beats
+//! it ([`crate::associate`], admission).
+//!
 //! Time is the source's media clock: every call takes the PTS of the frame
 //! its inputs were computed on, and [`SubjectStore::tick`] applies the
 //! time-based transitions. Nothing reads a wall clock, so a recorded stream of
@@ -25,7 +29,7 @@
 //!   life of the store and never reused, and display order (ascending id) is
 //!   admission order, so a subject's number never changes.
 //! * At most [`StoreConfig::max_subjects`] subjects are live.
-//! * Expiry and eviction never touch a *retained* subject: protected (on
+//! * Expiry, eviction and displacement never touch a *retained* subject: protected (on
 //!   program or preview), pinned or hidden. Protected subjects are never
 //!   retired at all while protected, and never demoted as duplicates.
 //! * The fast tracker of a subject runs only while the subject is tracking,

@@ -124,9 +124,11 @@ kind = "owl"
 model = "../models/owlv2-split-onnx/detector.onnx"
 text_encoder = "../models/owlv2-split-onnx/text_encoder.onnx"
 tokenizer = "../models/owlv2-split-onnx/tokenizer.json"
-# Detections are whole people: each pass also looks for "a person" and for
-# the object each prompt names ("a guitar", "a lectern"), and a prompt picks
-# the people holding its object (crates/ac-vision/README.md, "Prompts").
+# People first: each pass also looks for "a person" and for
+# the object each prompt names ("a guitar", "a lectern"), and a prompt about
+# people picks the people holding its object (crates/ac-vision/README.md,
+# "Prompts"). A prompt about a thing ("a guitar", "the lectern") frames the
+# thing itself, with or without anyone at it.
 # Objects need this score. Prompts that only describe people ("a person",
 # "a woman", "a person speaking") use person_threshold (0.15) instead, and
 # the subject store's floor follows it unless [subjects] min_score is set.

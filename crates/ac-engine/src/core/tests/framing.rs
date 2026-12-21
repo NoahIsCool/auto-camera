@@ -2,10 +2,11 @@
 //! people are cut at body lines when the query asks for a person, shots the
 //! zoom ceiling holds back are flagged in the snapshot, a prompt's shot
 //! words reach the catalog while only its parsed phrase reaches the
-//! detector, every query a subject answers makes its shots, and an on-air
-//! shot keeps its basis whatever happens to its query.
+//! detector (with whether it frames a person or an object), every query a
+//! subject answers makes its shots, and an on-air shot keeps its basis
+//! whatever happens to its query.
 
-use ac_core::Extent;
+use ac_core::{Basis, Extent};
 
 use super::*;
 
@@ -294,4 +295,32 @@ fn a_promoted_alias_reframes_a_shot_only_once_it_is_off_air() {
         "{:?}",
         s.crop
     );
+}
+
+#[test]
+fn the_detector_is_told_whether_a_query_frames_a_person_or_an_object() {
+    let mut c = config(0);
+    c.queries = vec![
+        QuerySettings::new("Guitar", "guitar close-up"),
+        QuerySettings::new("Guitarist", "guitarist"),
+    ];
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let detector = ScriptedDetector::from_fn("basis", move |_, queries| {
+        let mut log = log.lock().unwrap();
+        log.extend(queries.iter().map(|q| (q.prompt.clone(), q.basis)));
+        Ok(Vec::new())
+    });
+    let mut rig = Rig::new(c).with_detector(detector);
+    rig.run_secs(3.0);
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.is_empty());
+    for (prompt, basis) in &asked {
+        let want = match prompt.as_str() {
+            "guitar" => Basis::Object,
+            "a person playing guitar" => Basis::Person,
+            other => panic!("unexpected phrase {other:?}"),
+        };
+        assert_eq!(*basis, Some(want), "{prompt}");
+    }
 }

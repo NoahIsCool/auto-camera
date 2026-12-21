@@ -27,7 +27,8 @@
 //! one detector serves every source, the studio keeps one request in
 //! flight in all and the due source that waited longest since its last
 //! turn goes next (see the parent module's docs for why). Every request
-//! asks for each query's parsed detector phrase, never its prompt.
+//! asks for each query's parsed detector phrase, never its prompt, with
+//! the query's basis (person or object).
 
 use ac_core::QueryId;
 use ac_vision::PromptQuery;
@@ -108,13 +109,16 @@ impl EngineCore {
         let timeout = self.discovery.timeout();
         let interval = self.discovery.interval();
         // The detector gets each query's parsed phrase, never the operator's
-        // prompt: "speaker upper body" asks for "a person speaking".
+        // prompt: "speaker upper body" asks for "a person speaking". Its
+        // basis tells a people-first detector whether to return people or
+        // the named object itself.
         let queries: Vec<PromptQuery> = self
             .queries
             .iter()
             .map(|q| PromptQuery {
                 id: q.id.clone(),
                 prompt: q.detector_phrase().to_string(),
+                basis: Some(q.basis()),
             })
             .collect();
         for s in &mut self.sources {
