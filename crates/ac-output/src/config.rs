@@ -16,7 +16,9 @@
 //!
 //! RTMP URLs carry the stream key, which is a credential. The [`fmt::Debug`]
 //! impl of [`OutputConfig`] and every ffmpeg log line surfaced by this crate
-//! pass through [`redact`], which replaces the key with `<redacted>`.
+//! pass through [`redact`], which replaces the key, and whatever else in
+//! the URL may be a secret, with `<redacted>`; the [`secrets`] module says
+//! what counts as one and how it is found in text.
 //!
 //! Encoder choice is a pure function of the request, the platform and the
 //! `ffmpeg -encoders` listing ([`choose_encoder`]), so it is unit-tested
@@ -31,8 +33,9 @@ use std::path::PathBuf;
 
 use crate::OutputError;
 
-/// Text substituted for secrets in logs and debug output.
-pub const REDACTED: &str = "<redacted>";
+pub mod secrets;
+
+pub use secrets::{REDACTED, redact, redact_url};
 
 /// Requested H.264 encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -267,74 +270,6 @@ pub fn validate_rtmp_url(url: &str) -> Result<(), String> {
         return Err("rtmp_url contains whitespace or control characters".into());
     }
     Ok(())
-}
-
-/// An RTMP URL split around its secrets: `scheme://[user@]host/dir/key`.
-struct UrlParts<'a> {
-    /// `rtmp` or `rtmps`.
-    scheme: &'a str,
-    /// User info before `@`, a secret.
-    user: Option<&'a str>,
-    /// Host and optional port.
-    host: &'a str,
-    /// Path up to (excluding) the final `/`, such as `/live2`.
-    dir: &'a str,
-    /// Last path segment with any query: the stream key, a secret. Present
-    /// only when the path has at least two segments.
-    key: Option<&'a str>,
-}
-
-impl<'a> UrlParts<'a> {
-    /// Splits `url`; `None` without a `://`.
-    fn parse(url: &'a str) -> Option<Self> {
-        let (scheme, rest) = url.split_once("://")?;
-        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        let (user, host) = match authority.rsplit_once('@') {
-            Some((user, host)) if !user.is_empty() => (Some(user), host),
-            _ => (None, authority),
-        };
-        let (dir, key) = match path.rsplit_once('/') {
-            Some((dir, key)) if !dir.is_empty() && !key.is_empty() => (dir, Some(key)),
-            _ => (path, None),
-        };
-        Some(Self {
-            scheme,
-            user,
-            host,
-            dir,
-            key,
-        })
-    }
-}
-
-/// `url` with its stream key and user info replaced by [`REDACTED`].
-pub fn redact_url(url: &str) -> String {
-    match UrlParts::parse(url) {
-        Some(p) => {
-            let user = p.user.map_or(String::new(), |_| format!("{REDACTED}@"));
-            let key = p.key.map_or(String::new(), |_| format!("/{REDACTED}"));
-            format!("{}://{user}{}{}{key}", p.scheme, p.host, p.dir)
-        }
-        None => url.to_owned(),
-    }
-}
-
-/// `text` with every secret of `url` (see [`redact_url`]) replaced.
-///
-/// The whole URL is replaced first, so short keys are redacted where they
-/// appear inside it; elsewhere only keys of four or more characters are
-/// replaced, which avoids mangling ordinary words with a one-letter "key".
-pub fn redact(text: &str, url: Option<&str>) -> String {
-    let Some((url, parts)) = url.and_then(|u| Some((u, UrlParts::parse(u)?))) else {
-        return text.to_owned();
-    };
-    let mut out = text.replace(url, &redact_url(url));
-    for secret in [parts.user, parts.key].into_iter().flatten() {
-        if secret.len() >= 4 {
-            out = out.replace(secret, REDACTED);
-        }
-    }
-    out
 }
 
 /// True when the `ffmpeg -encoders` listing contains a video encoder `name`.
