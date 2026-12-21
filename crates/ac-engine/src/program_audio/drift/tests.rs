@@ -618,3 +618,52 @@ fn a_stray_of_four_blocks_is_made_up_and_taken_back() {
         );
     }
 }
+
+#[test]
+fn a_blocks_pts_moves_by_the_frames_it_is_behind() {
+    let pts = Duration::from_secs(10);
+    // Half a millisecond held back at 48 kHz; a cut moves it on.
+    let half_ms = Duration::from_micros(500);
+    assert_eq!(moved(pts, 24.0, 48_000), pts - half_ms);
+    assert_eq!(moved(pts, -24.0, 48_000), pts + half_ms);
+    assert_eq!(moved(pts, 0.0, 48_000), pts);
+    assert_eq!(moved(pts, -0.0, 48_000), pts);
+    // It stops at the ends of time instead of wrapping.
+    assert_eq!(
+        moved(Duration::from_millis(1), 480.0, 48_000),
+        Duration::ZERO
+    );
+    let late = Duration::MAX - Duration::from_millis(1);
+    assert_eq!(moved(late, -480.0, 48_000), Duration::MAX);
+}
+
+#[test]
+fn a_shift_that_is_not_a_time_moves_nothing_and_does_not_panic() {
+    let pts = Duration::from_secs(10);
+    // What `Duration::from_secs_f64` panics on: not a number, without end,
+    // and more seconds than a duration counts.
+    let not_times = [
+        f64::NAN,
+        -f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        -f64::MAX,
+        1e30,
+        -1e30,
+    ];
+    for behind in not_times {
+        assert_eq!(moved(pts, behind, 48_000), pts, "{behind} frames");
+        assert_eq!(moved(pts, behind, 1), pts, "{behind} frames at 1 Hz");
+    }
+    // A rate of zero divides by zero (the corrector takes no such format,
+    // so this is belt and braces).
+    for behind in [24.0, -24.0, 0.0, f64::NAN] {
+        assert_eq!(moved(pts, behind, 0), pts, "{behind} frames at no rate");
+    }
+    // Huge but countable shifts are shifts: the PTS stops at an end.
+    let ages = Duration::from_secs(1_000_000_000_000_000);
+    assert_eq!(moved(pts, 1e15, 1), Duration::ZERO);
+    assert_eq!(moved(pts, -1e15, 1), pts + ages);
+    assert_eq!(moved(Duration::MAX - pts, -1e15, 1), Duration::MAX);
+}
