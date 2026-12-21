@@ -94,6 +94,14 @@ impl FakeFfmpeg {
         self.dir.join(name)
     }
 
+    /// Encoder runs started so far.
+    pub(in crate::output) fn runs(&self) -> u32 {
+        std::fs::read_to_string(self.dir.join("runs"))
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
     /// Makes every later run print `lines` on its stderr first.
     pub(in crate::output) fn say(&self, lines: &str) {
         std::fs::write(self.dir.join("stderr"), lines).unwrap();

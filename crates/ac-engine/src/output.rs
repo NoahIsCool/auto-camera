@@ -31,6 +31,13 @@
 //! count, so the encoded timeline stays on the master clock. Program audio,
 //! when configured, is paced against that frame count by an [`AudioPacer`].
 //!
+//! A recording never overwrites a file and an existing one never stops a
+//! start: the encoder takes the next free name beside it (`show-2.mp4`;
+//! see [`ac_output::record_path`]) and makes the folder if it is missing,
+//! on the helper thread, so the engine thread never asks the file system.
+//! The view names the path asked for while the session starts and the
+//! file really recorded to from then on.
+//!
 //! A session that records and streams can lose its recording and go on:
 //! ffmpeg gives the file up when a write fails (the disk is full, the drive
 //! is gone) and keeps streaming. The poll reads that from the encoder and
@@ -199,14 +206,6 @@ impl OutputController {
                 "no destination: give an RTMP URL or a recording path".into(),
             ));
         }
-        if let Some(p) = &record_path
-            && p.exists()
-        {
-            return Err(CommandError::Output(format!(
-                "{} already exists; recordings are never overwritten",
-                p.display()
-            )));
-        }
         let config = self
             .settings
             .to_output_config(rtmp_url.clone(), record_path.clone(), audio);
@@ -281,6 +280,9 @@ impl OutputController {
                     result: Ok(encoder),
                     ..
                 } => {
+                    // The file really recorded to: the name asked for, or
+                    // a numbered sibling when that one existed.
+                    self.record_path = encoder.config().record_path.clone();
                     self.encoder = Some(encoder);
                     if self.stop_after_start {
                         self.finish_in_background();

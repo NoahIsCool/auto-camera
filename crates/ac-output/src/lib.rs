@@ -47,6 +47,11 @@
 //! * **Broadcast-legal picture.** Full-range RGBA is converted to limited-range
 //!   BT.709 `yuv420p` and tagged as such in the container and the H.264 VUI;
 //!   no B-frames; a fixed GOP of `keyframe_seconds * fps` frames.
+//! * **A recording is never overwritten, and never a reason not to start.**
+//!   When the recording's name is taken, the encoder records to the next
+//!   free name beside it (`show.mp4`, `show-2.mp4`, …), creates the folder
+//!   if it is missing, and [`ProgramEncoder::config`] names the file really
+//!   used. See [`record_path`].
 //! * **No orphans.** [`ProgramEncoder::finish`] closes both inputs, waits with
 //!   a timeout and then kills; dropping an unfinished encoder kills ffmpeg.
 //!   Either way the child is reaped before the call returns.
@@ -76,6 +81,7 @@ pub mod encoder;
 pub mod keep_awake;
 pub mod logline;
 pub mod progress;
+pub mod record_path;
 pub mod recording;
 pub mod stream;
 mod transport;
@@ -144,6 +150,11 @@ pub enum OutputError {
         /// Supplied format.
         actual: AudioFormat,
     },
+    /// The recording's file could not be prepared: its path is a folder,
+    /// its folder cannot be created, or no file can be created there. The
+    /// message is in words for the operator (see [`record_path`]).
+    #[error("{0}")]
+    Recording(String),
     /// ffmpeg has exited or closed the input, so nothing more can be encoded.
     #[error("the encoder has stopped")]
     Stopped,

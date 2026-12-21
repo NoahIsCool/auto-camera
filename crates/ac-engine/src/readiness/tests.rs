@@ -509,20 +509,32 @@ fn a_recording_needs_a_new_name_in_a_folder_that_takes_files() {
             .any(|m| m == "output.record_path: folder /studio/recordings takes new files")
     );
 
+    // A recording that is already there is kept and is no problem: the
+    // next one goes beside it.
     let taken = Fake::default()
         .tool("/bin/ffmpeg")
         .dir("/studio/recordings")
         .file("/studio/recordings/show.mp4");
-    let p = only_problem(&check_build(&c, &taken, false)).to_owned();
+    let r = check_build(&c, &taken, false);
+    assert!(r.is_ready(), "{r:?}");
     assert!(
-        p.contains("already exists; recordings are never overwritten"),
-        "{p}"
+        r.at(Level::Ok).any(|m| m
+            == "output.record_path: /studio/recordings/show.mp4 exists and is kept; the \
+                recording takes the next free name beside it"),
+        "{r:?}"
     );
-    let missing = Fake::default().tool("/bin/ffmpeg");
-    let p = only_problem(&check_build(&c, &missing, false)).to_owned();
     assert!(
-        p.contains("folder /studio/recordings does not exist"),
-        "{p}"
+        r.at(Level::Ok)
+            .any(|m| m == "output.record_path: folder /studio/recordings takes new files")
+    );
+    let folder = Fake::default()
+        .tool("/bin/ffmpeg")
+        .dir("/studio/recordings")
+        .dir("/studio/recordings/show.mp4");
+    assert_eq!(
+        only_problem(&check_build(&c, &folder, false)),
+        "output.record_path: /studio/recordings/show.mp4 is a folder; it needs a file name \
+         too, such as show.mp4"
     );
     let mut locked = Fake::default()
         .tool("/bin/ffmpeg")
@@ -538,6 +550,75 @@ fn a_recording_needs_a_new_name_in_a_folder_that_takes_files() {
     assert!(
         r.is_ready(),
         "a bare name records in the working folder: {r:?}"
+    );
+}
+
+#[test]
+fn a_missing_recording_folder_is_fine_where_the_output_can_make_it() {
+    let c = synthetic("[output]\nrecord_path = \"/studio/recordings/2026/show.mp4\"\n");
+    // Made at start, below the nearest folder that exists.
+    let r = check_build(
+        &c,
+        &Fake::default().tool("/bin/ffmpeg").dir("/studio"),
+        false,
+    );
+    assert!(r.is_ready(), "{r:?}");
+    assert!(
+        r.at(Level::Ok).any(|m| m
+            == "output.record_path: folder /studio/recordings/2026 does not exist yet; \
+                starting the output makes it"),
+        "{r:?}"
+    );
+    // That folder refuses new entries: an unplugged drive below /Volumes.
+    let mut locked = Fake::default().tool("/bin/ffmpeg").dir("/studio");
+    locked.read_only.insert("/studio".into());
+    assert_eq!(
+        only_problem(&check_build(&c, &locked, false)),
+        "output.record_path: folder /studio/recordings/2026 does not exist and cannot be \
+         made: nothing can be made in /studio: Permission denied (os error 13)"
+    );
+    // Something that is not a folder is in the way.
+    let blocked = Fake::default()
+        .tool("/bin/ffmpeg")
+        .dir("/studio")
+        .file("/studio/recordings");
+    assert_eq!(
+        only_problem(&check_build(&c, &blocked, false)),
+        "output.record_path: folder /studio/recordings/2026 does not exist and cannot be \
+         made: /studio/recordings is not a folder"
+    );
+    let hidden = Fake::default().tool("/bin/ffmpeg").at(
+        "/studio/recordings",
+        Entry::Unknown("Permission denied".into()),
+    );
+    assert_eq!(
+        only_problem(&check_build(&c, &hidden, false)),
+        "output.record_path: folder /studio/recordings/2026 does not exist and cannot be \
+         made: cannot look at /studio/recordings: Permission denied"
+    );
+    // A machine with nothing at all above it.
+    assert_eq!(
+        only_problem(&check_build(
+            &c,
+            &Fake::default().tool("/bin/ffmpeg"),
+            false
+        )),
+        "output.record_path: folder /studio/recordings/2026 does not exist and cannot be \
+         made: no folder above it exists"
+    );
+    // A relative folder is made in the working folder.
+    let relative = synthetic("[output]\nrecord_path = \"recordings/show.mp4\"\n");
+    let r = check_build(
+        &relative,
+        &Fake::default().tool("/bin/ffmpeg").dir("."),
+        false,
+    );
+    assert!(r.is_ready(), "{r:?}");
+    assert!(
+        r.at(Level::Ok).any(|m| m
+            == "output.record_path: folder recordings (from the working folder) does not \
+                exist yet; starting the output makes it"),
+        "{r:?}"
     );
 }
 
@@ -563,7 +644,10 @@ fn every_problem_is_listed_bad_values_included() {
     let c = file_studio(
         "[output]\nkeyframe_seconds = 30\nrecord_path = \"/studio/recordings/show.mp4\"\n",
     );
-    let fake = Fake::default().tool("/bin/ffmpeg").tool("/bin/ffprobe");
+    let fake = Fake::default()
+        .tool("/bin/ffmpeg")
+        .tool("/bin/ffprobe")
+        .file("/studio/recordings");
     let r = check_build(&c, &fake, false);
     assert!(!r.is_ready());
     assert_eq!(
@@ -571,8 +655,7 @@ fn every_problem_is_listed_bad_values_included() {
         [
             "config: output: keyframe_seconds = 30 is outside 1..=10",
             "source \"cam-1\": /studio/media/show.mp4 does not exist",
-            "output.record_path: folder /studio/recordings does not exist (starting the \
-             output does not create it)",
+            "output.record_path: /studio/recordings is not a folder",
         ]
     );
     let mut two = synthetic("[output]\nfps = 0\n[discovery]\nrate_hz = 0.0\n");

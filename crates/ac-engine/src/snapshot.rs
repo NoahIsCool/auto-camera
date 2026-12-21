@@ -358,7 +358,9 @@ pub struct OutputView {
     pub state: OutputState,
     /// RTMP URL with the stream key redacted.
     pub rtmp_url: Option<String>,
-    /// Recording path.
+    /// The recording: the path asked for while the session starts, and
+    /// from then on the file really recorded to, which is a numbered
+    /// sibling (`show-2.mp4`) when the name asked for existed already.
     pub record_path: Option<PathBuf>,
     /// Why the recording stopped while the stream goes on, in the
     /// operator's words ("the disk is full"): ffmpeg gave the file up and

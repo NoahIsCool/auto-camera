@@ -8,7 +8,9 @@
 //! at once. Either way the stop flag is raised before anything is killed,
 //! so the broken pipes of the teardown are not recorded as errors; the
 //! child is reaped and every thread joined before the call returns, and a
-//! thread that panicked is reported in `last_error`.
+//! thread that panicked is reported in `last_error`. Last of all, a
+//! recording that is still the empty file which took its name is removed
+//! (ffmpeg never wrote to it; see [`crate::record_path`]).
 
 use std::process::ExitStatus;
 use std::sync::atomic::Ordering;
@@ -16,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{DEFAULT_FINISH_TIMEOUT, EXIT_POLL, EncoderStats, ProgramEncoder};
-use crate::OutputError;
+use crate::{OutputError, record_path};
 
 impl ProgramEncoder {
     /// Finishes with [`DEFAULT_FINISH_TIMEOUT`].
@@ -87,8 +89,9 @@ impl ProgramEncoder {
 }
 
 impl Drop for ProgramEncoder {
-    /// Kills ffmpeg (if still running), reaps it and joins the threads.
-    /// Idempotent after [`ProgramEncoder::finish`].
+    /// Kills ffmpeg (if still running), reaps it, joins the threads and
+    /// gives back the name of a recording that was never written to.
+    /// Idempotent after [`ProgramEncoder::finish`], which ends here too.
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         // Closing the queues lets idle writers exit; killing ffmpeg breaks
@@ -97,5 +100,8 @@ impl Drop for ProgramEncoder {
         self.audio_tx = None;
         self.kill_and_reap();
         self.join_threads();
+        if let Some(path) = &self.config.record_path {
+            record_path::discard_if_empty(path);
+        }
     }
 }

@@ -6,9 +6,9 @@
 //!
 //! `Engine::start` stops at the first problem it meets, and some problems
 //! show only later: a missing video file leaves its source offline, and a
-//! recording folder that does not exist fails Start Output, perhaps minutes
-//! into a show. The check asks about all of them before the show and lists
-//! every answer ([`check`]):
+//! recording folder that takes no new files fails Start Output, perhaps
+//! minutes into a show. The check asks about all of them before the show
+//! and lists every answer ([`check`]):
 //!
 //! * **the config**: its schema (a missing key is a warning) and the
 //!   problems in its values ([`StudioConfig::problems`]: every bad key of
@@ -29,11 +29,13 @@
 //!   program is found and executable (in a venv, a link that still points
 //!   somewhere and a base Python whose folder, `pyvenv.cfg`'s `home`, is
 //!   still there) and every path in its command exists and is readable;
-//! * **the recording**: `output.record_path` does not exist yet (recordings
-//!   are never overwritten) and its folder takes a new file. Like
-//!   `output.ffmpeg` and unlike the config's other paths, a relative
-//!   recording path is taken from the working folder, as it is when the
-//!   output starts, so it is checked there;
+//! * **the recording**: the folder of `output.record_path` takes a new
+//!   file, or is missing where starting the output can make it; a
+//!   recording that exists already is only noted, since it is kept and the
+//!   next one goes beside it (`recording`). Like `output.ffmpeg` and
+//!   unlike the config's other paths, a relative recording path is taken
+//!   from the working folder, as it is when the output starts, so it is
+//!   checked there;
 //! * **the RTMP URL**: shown, its stream key redacted, once its form passes
 //!   (a bad form is a config problem).
 //!
@@ -71,6 +73,7 @@ use crate::config::{DetectorSettings, SidecarSettings, StudioConfig};
 
 mod decoders;
 mod devices;
+mod recording;
 mod system;
 
 use decoders::DecoderUsers;
@@ -490,7 +493,7 @@ impl Checker<'_> {
         }
     }
 
-    /// The recording path and the RTMP URL.
+    /// The RTMP URL and the recording path ([`recording`]).
     fn output(&mut self, config: &StudioConfig) {
         if let Some(url) = config
             .output
@@ -512,38 +515,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        let what = "output.record_path";
-        match self.inspector.entry(path) {
-            Entry::Missing => {}
-            Entry::Unknown(why) => {
-                self.problem(format!("{what}: cannot look at {}: {why}", path.display()));
-            }
-            _ => self.problem(format!(
-                "{what}: {} already exists; recordings are never overwritten, so starting \
-                 the output would fail: move the file away or change the path",
-                path.display()
-            )),
-        }
-        let dir = path
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let shown = if dir.is_relative() {
-            format!("{} (from the working folder)", dir.display())
-        } else {
-            dir.display().to_string()
-        };
-        match self.inspector.entry(dir) {
-            Entry::Dir { .. } => match self.inspector.can_create_in(dir) {
-                Ok(()) => self.ok(format!("{what}: folder {shown} takes new files")),
-                Err(why) => self.problem(format!("{what}: cannot create a file in {shown}: {why}")),
-            },
-            Entry::Missing => self.problem(format!(
-                "{what}: folder {shown} does not exist (starting the output does not create it)"
-            )),
-            Entry::Unknown(why) => self.problem(format!("{what}: cannot look at {shown}: {why}")),
-            _ => self.problem(format!("{what}: {shown} is not a folder")),
-        }
+        self.recording(path);
     }
 }
 

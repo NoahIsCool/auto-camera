@@ -349,8 +349,55 @@ fn existing_recordings_are_never_overwritten() {
     let dir = common::scratch_dir("exists");
     let path = dir.join("program.mp4");
     std::fs::write(&path, b"yesterday's service").unwrap();
-    let err = common::start(&small(path.clone())).unwrap_err();
-    assert!(matches!(err, OutputError::InvalidConfig(_)), "{err:?}");
+    // The name is taken: no refusal, the recording goes beside it.
+    let enc = common::start(&small(path.clone())).unwrap();
+    let second = dir.join("program-2.mp4");
+    assert_eq!(enc.config().record_path.as_deref(), Some(second.as_path()));
+    for i in 0..15u32 {
+        enc.push_video(&common::frame(320, 180, i)).unwrap();
+    }
+    // A second encoder while the first still runs takes the next name.
+    let other = common::start(&small(path.clone())).unwrap();
+    let third = dir.join("program-3.mp4");
+    assert_eq!(other.config().record_path.as_deref(), Some(third.as_path()));
+    other.push_video(&common::frame(320, 180, 0)).unwrap();
+    other.finish().unwrap();
+    enc.finish().unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"yesterday's service");
+    let video = common::probe(
+        &second,
+        &[
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+        ],
+    );
+    assert_eq!(video["nb_read_frames"], "15");
+    assert!(std::fs::metadata(&third).unwrap().len() > 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_recording_folder_is_made_and_an_unusable_one_is_reported() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("folder");
+    let path = dir.join("shows/tonight/program.mp4");
+    let enc = common::start(&small(path.clone())).unwrap();
+    assert_eq!(enc.config().record_path.as_deref(), Some(path.as_path()));
+    enc.push_video(&common::frame(320, 180, 0)).unwrap();
+    enc.finish().unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+
+    // A file where the folder would be: said plainly, and ffmpeg never runs.
+    let blocked = dir.join("shows/tonight/program.mp4/inside.mp4");
+    let err = common::start(&small(blocked)).unwrap_err();
+    assert!(
+        matches!(&err, OutputError::Recording(m) if m.starts_with("cannot create the folder ")),
+        "{err:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

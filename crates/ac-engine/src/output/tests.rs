@@ -46,14 +46,52 @@ fn start_needs_a_destination() {
     assert_eq!(c.stop(), Err(CommandError::OutputIdle));
 }
 
+#[cfg(unix)]
 #[test]
-fn existing_recordings_are_never_overwritten() {
-    let mut c = OutputController::new(settings());
-    let existing = std::env::current_exe().unwrap();
-    assert!(matches!(
-        c.start(None, Some(existing), None),
-        Err(CommandError::Output(m)) if m.contains("never overwritten")
-    ));
+fn existing_recordings_are_never_overwritten_and_never_stop_a_start() {
+    let fake = fake::FakeFfmpeg::new("exists");
+    let wanted = fake.path("show.mp4");
+    std::fs::write(&wanted, b"yesterday's service").unwrap();
+    let mut c = OutputController::new(fake.settings());
+    assert_eq!(
+        c.start(None, Some(wanted.clone()), None),
+        Ok(CommandReply::OutputStarting)
+    );
+    // The path asked for until the encoder has taken a name.
+    assert_eq!(c.view().record_path, Some(wanted.clone()));
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    assert_eq!(c.state(), &OutputState::Running);
+    let second = fake.path("show-2.mp4");
+    assert_eq!(c.view().record_path, Some(second.clone()));
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.view().record_path, Some(second.clone()), "kept after");
+    assert_eq!(std::fs::read(&wanted).unwrap(), b"yesterday's service");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "run 1\n");
+    // The next show with the same settings records beside both.
+    c.start(None, Some(wanted.clone()), None).unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    assert_eq!(c.view().record_path, Some(fake.path("show-3.mp4")));
+    c.shutdown();
+    assert_eq!(std::fs::read(&wanted).unwrap(), b"yesterday's service");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "run 1\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_whose_folder_cannot_be_made_fails_the_start_in_plain_words() {
+    let fake = fake::FakeFfmpeg::new("no-folder");
+    let blocker = fake.path("blocker");
+    std::fs::write(&blocker, b"a file, not a folder").unwrap();
+    let mut c = OutputController::new(fake.settings());
+    c.start(None, Some(blocker.join("show.mp4")), None).unwrap();
+    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    let OutputState::Failed(why) = c.state() else {
+        panic!("{:?}", c.state());
+    };
+    assert!(why.starts_with("cannot create the folder "), "{why}");
+    assert_eq!(fake.runs(), 0, "ffmpeg was never run as an encoder");
+    c.shutdown();
 }
 
 #[test]

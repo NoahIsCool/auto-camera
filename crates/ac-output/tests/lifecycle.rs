@@ -96,10 +96,13 @@ fn drop_kills_a_hung_ffmpeg() {
     let pid = enc.pid();
     assert!(common::process_exists(pid));
     assert!(enc.stats().ffmpeg_alive);
+    // The recording's name is taken while the encoder lives.
+    assert!(dir.join("program.mp4").exists());
     let started = Instant::now();
     drop(enc);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!common::process_exists(pid), "fake ffmpeg {pid} survived");
+    assert!(!dir.join("program.mp4").exists(), "an empty file is left");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -166,6 +169,8 @@ fn an_encoder_that_dies_is_reported() {
         }
         other => panic!("expected Failed, got {other:?}"),
     }
+    // Nothing was recorded, so the name the encoder took is free again.
+    assert!(!dir.join("program.mp4").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -99,7 +99,10 @@ pub struct OutputConfig {
     pub encoder: Encoder,
     /// RTMP or RTMPS ingest URL including the stream key.
     pub rtmp_url: Option<String>,
-    /// Local recording path; never overwritten if it already exists.
+    /// Where the recording goes. An existing file is never overwritten:
+    /// when this name is taken the encoder records to the next free one
+    /// beside it (`show-2.mp4`; see [`crate::record_path`]), and the
+    /// running encoder's config names the file really used.
     pub record_path: Option<PathBuf>,
     /// Raw audio input format, or `None` for a silent (video-only) program.
     pub audio: Option<AudioFormat>,
@@ -162,8 +165,8 @@ impl OutputConfig {
     /// the module docs for the invariants.
     ///
     /// Pure: it does not touch the filesystem. `ProgramEncoder::start`
-    /// additionally refuses a recording path whose parent directory is
-    /// missing or which already exists.
+    /// then makes the recording's folder if it is missing and takes the
+    /// first free name for the file (see [`crate::record_path`]).
     pub fn validate(&self) -> Result<(), OutputError> {
         match self.problems().into_iter().next() {
             Some(problem) => Err(OutputError::InvalidConfig(problem)),

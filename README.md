@@ -227,7 +227,9 @@ what the newest applied detector pass of each source found for it, and on
 which frame. The exit status is 0 on success, 1 when the engine, the output
 or the trace failed or a source never delivered a picture during the run
 (`ok` is false and `error` says why), 2 for usage and configuration errors.
-Recordings are never overwritten: an existing `--record` path is an error.
+Recordings are never overwritten: when the `--record` path exists, the
+recording goes to the next free name beside it (`demo-2.mp4`), and its
+folder is made if it is missing.
 
 ### Per-tick trace
 
@@ -249,7 +251,7 @@ drew it), and the program, preview and running transition. The schema is
 `ac_eval::TraceRecord`; its docs show a full record. The line count equals
 the summary's `ticks`, which the summary's `trace` repeats (`records`, with
 `missing` for ticks a writer that fell over half a minute behind had to
-drop). The file must not exist, as for `--record`; a run whose engine does
+drop). The file must not exist (unlike `--record`'s); a run whose engine does
 not start (a setup no retry mends, such as a detector sidecar whose program
 is missing) removes its empty trace, so the same command works once the
 cause is fixed. A source that cannot be opened does not stop the engine (it
@@ -346,12 +348,15 @@ with, and of that ffmpeg when capture sources list and capture their
 cameras with it), the detector's model files (and
 that an OWL detector is in the build), the sidecar's program, its venv (a
 python link that points nowhere, a base Python that is gone) and the paths
-in its command, and that `output.record_path` does not exist yet, in a
-folder that takes new files. Whether a camera is connected is not checked,
+in its command, and that the folder of `output.record_path` takes new
+files, or is missing where starting the output can make it (a recording
+that is already there is kept: the next one goes beside it). Whether a
+camera is connected is not checked,
 since it can be plugged in later. It opens no camera, source or model,
 starts no sidecar and contacts no RTMP server: it runs nothing but the
 ffmpeg tools' `-version`, and writes nothing but an empty probe file in the
-recording folder, removed at once. Each finding starts a line of its own
+recording folder (while that is missing, in the nearest folder above it),
+removed at once. Each finding starts a line of its own
 (a longer message, such as a parse error's excerpt of the file, goes on
 indented under it):
 
@@ -364,8 +369,8 @@ Checking config/sam3-sidecar.example.toml
   problem  detector.command[0]: config/../models/sam3/.venv/bin/python does not exist; make the sidecar's venv as its README says
   ok       detector.command[1]: config/../sidecars/sam3-mlx/server.py is readable
   problem  detector.command[5]: config/../models/sam31-mlx does not exist
-  problem  output.record_path: folder recordings (from the working folder) does not exist (starting the output does not create it)
-4 problems found; fix them and check again.
+  ok       output.record_path: folder recordings (from the working folder) does not exist yet; starting the output makes it
+3 problems found; fix them and check again.
 ```
 
 The exit status is 0 when nothing was found that would stop the studio
