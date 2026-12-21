@@ -8,8 +8,9 @@
 //! encode streams; [`mux_stats_supported`]), binds the loopback audio
 //! listener (when audio is configured), spawns ffmpeg and starts four
 //! threads (video writer, audio writer, progress reader, stderr reader,
-//! which owns the stream monitor). The handle is assembled before the
-//! threads start, so a failure at any later step drops it and kills ffmpeg.
+//! which owns the stream monitor and watches for the recording being
+//! given up). The handle is assembled before the threads start, so a
+//! failure at any later step drops it and kills ffmpeg.
 //!
 //! The engine then calls [`ProgramEncoder::push_video`] exactly once per
 //! program tick and [`ProgramEncoder::push_audio`] with the matching audio;
@@ -43,7 +44,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::OutputError;
-use crate::args::{build_ffmpeg_args, rtmp_slave_index};
+use crate::args::{build_ffmpeg_args, isolated_recording_slave, rtmp_slave_index};
 use crate::config::{Encoder, EncoderChoice, OutputConfig, choose_working_encoder};
 use crate::progress::Progress;
 use crate::stream::{StreamHealth, StreamMonitor, settle_time};
@@ -316,9 +317,14 @@ impl ProgramEncoder {
         if let Some(m) = monitor {
             enc.shared.publish_stream(m);
         }
-        let (s, url) = (enc.shared.clone(), enc.config.rtmp_url.clone());
+        let watch = transport::Watch {
+            rtmp_url: enc.config.rtmp_url.clone(),
+            monitor,
+            recording_slave: isolated_recording_slave(&enc.config),
+        };
+        let s = enc.shared.clone();
         enc.threads.push(spawn("ac-output-stderr", move || {
-            transport::stderr_reader(stderr, s, url, monitor)
+            transport::stderr_reader(stderr, s, watch)
         })?);
         Ok(enc)
     }
@@ -336,6 +342,16 @@ impl ProgramEncoder {
     /// ffmpeg's process id, for diagnostics.
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Why ffmpeg gave the recording up while it goes on streaming, in
+    /// the operator's words ("the disk is full"); `None` while the
+    /// recording is written. Final for the encode: ffmpeg does not open a
+    /// recording again. Only an encode with both destinations can lose its
+    /// recording and go on; one that only records ends instead (see
+    /// [`crate::recording`]).
+    pub fn recording_failure(&self) -> Option<String> {
+        self.shared.recording_failure()
     }
 
     /// Locks the child handle.

@@ -101,6 +101,7 @@ pub(super) fn read(snap: &EngineSnapshot, session: &mut Option<Session>) -> Vec<
     let s = session.get_or_insert_with(|| Session::start(snap));
     encoder(snap, s, &mut out);
     stream(snap, &mut out);
+    recording(snap, &mut out);
     audio(snap, s, &mut out);
     unheard(snap, s, &mut out);
     out
@@ -252,10 +253,22 @@ fn stream(snap: &EngineSnapshot, out: &mut Vec<Read>) {
     }
 }
 
+/// The recording, once ffmpeg has given it up while the stream goes on:
+/// bad from then until the session ends, since ffmpeg does not open a
+/// recording again. A recording that is written is not read at all.
+fn recording(snap: &EngineSnapshot, out: &mut Vec<Read>) {
+    let Some(why) = &snap.output.recording_failed else {
+        return;
+    };
+    let message = format!("Recording stopped: {why}. The stream is still going out.");
+    push(out, AlarmCause::RecordingFailed, Reading::Bad, message);
+}
+
 /// Program audio, for a session that records: whether it has an audio
-/// track, and how long since source audio was last pushed.
+/// track, and how long since source audio was last pushed. A recording
+/// that was given up has its own alarm and needs no audio.
 fn audio(snap: &EngineSnapshot, s: &mut Session, out: &mut Vec<Read>) {
-    if snap.output.record_path.is_none() {
+    if snap.output.record_path.is_none() || snap.output.recording_failed.is_some() {
         return;
     }
     let now = snap.media_time;

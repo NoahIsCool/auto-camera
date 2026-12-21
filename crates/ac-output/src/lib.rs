@@ -30,6 +30,12 @@
 //!   stream that is isolated behind ffmpeg's `fifo` muxer with
 //!   `onfail=ignore`, so a slow, failing or unreachable ingest never stalls or
 //!   stops the recording. See [`args`].
+//! * **A lost recording does not end the stream.** Beside a stream the MP4
+//!   slave has `onfail=ignore` too: when the disk fills or the drive goes
+//!   away, ffmpeg gives the recording up, says so in its log and goes on
+//!   streaming, and [`ProgramEncoder::recording_failure`] has the reason in
+//!   plain words. An encode that only records ends instead. See
+//!   [`recording`].
 //! * **Stream health from the log.** ffmpeg's log lines say when the
 //!   stream's connection fails, is being reopened and is open again; the
 //!   [`stream`] monitor turns them into [`StreamState`]s (connecting,
@@ -70,6 +76,7 @@ pub mod encoder;
 pub mod keep_awake;
 pub mod logline;
 pub mod progress;
+pub mod recording;
 pub mod stream;
 mod transport;
 

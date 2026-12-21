@@ -39,6 +39,7 @@
 //! | output failed | the output failed to start or ffmpeg exited with an error | the output starts again |
 //! | stream reconnecting | the stream lost its connection and ffmpeg reopens it, or the ingest stopped taking packets (stalled: connected, it cannot keep up or went silent; connecting, it does not answer) | connected and taking packets for [`QUIET_AFTER`]; the stream is down or the session ends |
 //! | stream down | ffmpeg gave the stream up for the session while still running (the recording goes on) | the session ends |
+//! | recording failed | ffmpeg gave the recording up while the stream goes on: the disk is full, the drive is gone, the file reached the largest size the disk allows | the session ends |
 //! | recording without audio | the session records with no audio track, or no source audio was pushed for [`SILENT_AFTER`] | source audio for [`CLEAR_AFTER`], each piece within [`AUDIO_RECENT`] of the last; the session ends |
 //! | program audio unheard | the session (recording, streaming or both) dropped program audio since the previous observation for being in another format than the output was started with: its origin connected, or came back, at another rate | none dropped for [`CLEAR_AFTER`]; the session ends |
 //!
@@ -129,6 +130,9 @@ pub enum AlarmCause {
     StreamReconnecting,
     /// ffmpeg gave the stream up for the rest of the session.
     StreamDown,
+    /// ffmpeg gave the recording up for the rest of the session, while
+    /// the stream goes on.
+    RecordingFailed,
     /// The recording gets no audio.
     RecordingWithoutAudio,
     /// Program audio is dropped for being in another format than the
@@ -149,6 +153,7 @@ impl AlarmCause {
             AlarmCause::OutputFailed => "output_failed",
             AlarmCause::StreamReconnecting => "stream_reconnecting",
             AlarmCause::StreamDown => "stream_down",
+            AlarmCause::RecordingFailed => "recording_failed",
             AlarmCause::RecordingWithoutAudio => "recording_without_audio",
             AlarmCause::ProgramAudioUnheard => "program_audio_unheard",
         }

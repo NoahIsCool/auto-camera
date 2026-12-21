@@ -213,8 +213,9 @@ pub fn is_stream_line(line: &LogLine) -> bool {
     line.context.is_some_and(|c| STREAM_CONTEXTS.contains(&c))
 }
 
-/// The slave index a `Slave muxer #<k> failed` message names.
-fn failed_slave(message: &str) -> Option<usize> {
+/// The slave index a `Slave muxer #<k> failed` message names (the
+/// recording module reads the same line for the recording's slave).
+pub(crate) fn failed_slave(message: &str) -> Option<usize> {
     let rest = message.strip_prefix("Slave muxer #")?;
     let digits = rest
         .find(|c: char| !c.is_ascii_digit())

@@ -1,7 +1,7 @@
 //! The output's alarms on the fixture show of the parent module: encoder
 //! drops counted per session, a failed output, the stream reconnecting,
-//! stalled or down, a recording without audio, and program audio dropped
-//! for its format.
+//! stalled or down, a recording given up while the stream goes on, a
+//! recording without audio, and program audio dropped for its format.
 
 use super::*;
 use crate::program_audio::{AudioInputView, unheard};
@@ -149,6 +149,40 @@ fn a_stalled_stream_raises_the_stream_alarm_until_the_ingest_takes_packets_again
         "{raised:?}"
     );
     assert_eq!(fresh.over(3.2, 30.0, 0.2), []);
+}
+
+#[test]
+fn a_recording_given_up_raises_until_the_session_ends() {
+    let mut show = Show::new().program(wide("stage")).on_air();
+    assert_eq!(show.at(0.0), []);
+    assert_eq!(show.at(1.0), []);
+    show.snap.output.recording_failed = Some("the disk is full".into());
+    let raised = show.at(1.1);
+    assert!(
+        matches!(&raised[..], [AlarmChange::Raised(a)]
+            if a.cause == AlarmCause::RecordingFailed
+                && a.message == "Recording stopped: the disk is full. The stream is still going out."),
+        "{raised:?}"
+    );
+    assert_eq!(AlarmCause::RecordingFailed.to_string(), "recording failed");
+    // ffmpeg does not open a recording again: the alarm stays, and a
+    // recording that is gone is not also missing its audio.
+    show.audio_flows = false;
+    assert_eq!(show.over(1.2, 30.0, 0.1), []);
+    assert!(
+        show.alarms
+            .get(&AlarmCause::RecordingWithoutAudio)
+            .is_none()
+    );
+    // The session ending clears it at once.
+    show.snap.output.state = OutputState::Finished;
+    let cleared = show.at(30.1);
+    assert!(
+        matches!(&cleared[..], [AlarmChange::Cleared { alarm, .. }]
+            if alarm.cause == AlarmCause::RecordingFailed),
+        "{cleared:?}"
+    );
+    assert!(show.alarms.active().is_empty());
 }
 
 #[test]

@@ -31,6 +31,13 @@
 //! count, so the encoded timeline stays on the master clock. Program audio,
 //! when configured, is paced against that frame count by an [`AudioPacer`].
 //!
+//! A session that records and streams can lose its recording and go on:
+//! ffmpeg gives the file up when a write fails (the disk is full, the drive
+//! is gone) and keeps streaming. The poll reads that from the encoder and
+//! keeps the reason for the view
+//! ([`OutputView::recording_failed`](crate::snapshot::OutputView::recording_failed)),
+//! from which the alarms tell the operator.
+//!
 //! While a session is live (from its start until it is finished or failed)
 //! the controller also holds the machine awake (macOS `caffeinate`), when
 //! the engine asked it to ([`OutputController::with_keep_awake`]); the hold
@@ -109,6 +116,10 @@ pub struct OutputController {
     rtmp_url: Option<String>,
     /// Recording path of the current session.
     record_path: Option<PathBuf>,
+    /// Why ffmpeg gave the session's recording up while it streams on
+    /// ([`ProgramEncoder::recording_failure`]), kept from the first poll
+    /// that finds it until the next start.
+    recording_failed: Option<String>,
     /// Stats of the newest finished (or failed) session.
     last_stats: Option<EncoderStats>,
     /// Stop as soon as the starting encoder is up.
@@ -148,6 +159,7 @@ impl OutputController {
             frames_pushed: 0,
             rtmp_url: None,
             record_path: None,
+            recording_failed: None,
             last_stats: None,
             stop_after_start: false,
             events,
@@ -229,6 +241,7 @@ impl OutputController {
         self.state = OutputState::Starting;
         self.rtmp_url = rtmp_url;
         self.record_path = record_path;
+        self.recording_failed = None;
         self.frames_pushed = 0;
         self.stop_after_start = false;
         self.awake.hold();
@@ -300,6 +313,11 @@ impl OutputController {
                 }
             }
         }
+        if let Some(enc) = &self.encoder
+            && self.recording_failed.is_none()
+        {
+            self.recording_failed = enc.recording_failure();
+        }
         if self.state == OutputState::Running
             && let Some(enc) = &self.encoder
         {
@@ -319,153 +337,4 @@ impl OutputController {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Settings with an ffmpeg that does not exist.
-    fn settings() -> OutputSettings {
-        OutputSettings {
-            width: 64,
-            height: 36,
-            ffmpeg: "/nonexistent/ffmpeg-for-ac-engine-tests".into(),
-            ..OutputSettings::default()
-        }
-    }
-
-    /// Polls `c` until `done` holds for its state, for at most 20 s.
-    fn wait_for(c: &mut OutputController, done: impl Fn(&OutputState) -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !done(c.state()) && std::time::Instant::now() < deadline {
-            c.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn start_needs_a_destination() {
-        let mut c = OutputController::new(settings());
-        assert!(matches!(
-            c.start(None, None, None),
-            Err(CommandError::Output(_))
-        ));
-        assert!(matches!(
-            c.start(Some("  ".into()), None, None),
-            Err(CommandError::Output(_))
-        ));
-        assert_eq!(c.state(), &OutputState::Idle);
-        assert_eq!(c.stop(), Err(CommandError::OutputIdle));
-    }
-
-    #[test]
-    fn existing_recordings_are_never_overwritten() {
-        let mut c = OutputController::new(settings());
-        let existing = std::env::current_exe().unwrap();
-        assert!(matches!(
-            c.start(None, Some(existing), None),
-            Err(CommandError::Output(m)) if m.contains("never overwritten")
-        ));
-    }
-
-    #[test]
-    fn invalid_settings_are_reported() {
-        let mut s = settings();
-        s.width = 63;
-        let mut c = OutputController::new(s);
-        let path = std::env::temp_dir().join("ac-engine-never-written.mp4");
-        assert!(matches!(
-            c.start(None, Some(path), None),
-            Err(CommandError::Output(_))
-        ));
-    }
-
-    #[test]
-    fn a_missing_ffmpeg_fails_the_session_without_blocking() {
-        let mut c = OutputController::new(settings());
-        let path = std::env::temp_dir().join(format!("ac-engine-out-{}.mp4", std::process::id()));
-        assert_eq!(
-            c.start(None, Some(path.clone()), None),
-            Ok(CommandReply::OutputStarting)
-        );
-        assert_eq!(
-            c.start(None, Some(path.clone()), None),
-            Err(CommandError::OutputBusy("starting"))
-        );
-        wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
-        assert!(matches!(c.state(), OutputState::Failed(_)));
-        let view = c.view();
-        assert_eq!(view.record_path.as_deref(), Some(path.as_path()));
-        assert!(!path.exists());
-        assert!(c.shutdown() <= 1);
-    }
-
-    /// Final stats of a session that wrote `frames` frames.
-    pub(super) fn stats(frames: u64) -> EncoderStats {
-        EncoderStats {
-            encoder: ac_output::EncoderChoice::Libx264,
-            frames_in: frames,
-            frames_dropped: 0,
-            frames_repeated: 0,
-            frames_written: frames,
-            audio_samples_in: 0,
-            audio_samples_dropped: 0,
-            audio_silence_samples: 0,
-            audio_samples_written: 0,
-            audio_connected: false,
-            ffmpeg_alive: false,
-            exit_code: Some(0),
-            last_error: None,
-            progress: Default::default(),
-            stream: None,
-        }
-    }
-
-    #[test]
-    fn a_late_finish_of_an_old_session_leaves_the_new_one_alone() {
-        let mut c = OutputController::new(settings());
-        // Session 1 died and its finish is still pending while the operator
-        // already started session 2.
-        c.session = 2;
-        c.state = OutputState::Starting;
-        let send = |c: &OutputController, session, result| {
-            c.sender
-                .send(Event::Finished {
-                    session,
-                    result,
-                    before: Box::new(stats(7)),
-                })
-                .unwrap();
-        };
-        send(&c, 1, Ok(stats(42)));
-        c.poll();
-        assert_eq!(c.state(), &OutputState::Starting);
-        assert_eq!(c.view().stats.map(|s| s.frames_written), Some(42));
-        // The new session can still be cancelled.
-        assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
-        send(&c, 1, Err(OutputError::Stopped));
-        c.poll();
-        assert_eq!(c.state(), &OutputState::Stopping);
-        // Its own finish does count.
-        send(&c, 2, Ok(stats(9)));
-        c.poll();
-        assert_eq!(c.state(), &OutputState::Finished);
-        assert_eq!(c.view().stats.map(|s| s.frames_written), Some(9));
-    }
-
-    #[test]
-    fn stopping_while_starting_is_accepted() {
-        let mut c = OutputController::new(settings());
-        let path = std::env::temp_dir().join(format!("ac-engine-out2-{}.mp4", std::process::id()));
-        c.start(
-            Some("rtmp://example.invalid/live/secret".into()),
-            Some(path),
-            None,
-        )
-        .unwrap();
-        assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
-        assert_eq!(c.stop(), Err(CommandError::OutputBusy("stopping")));
-        let view = c.view();
-        assert!(!view.rtmp_url.unwrap().contains("secret"));
-        wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
-        c.shutdown();
-    }
-}
+mod tests;

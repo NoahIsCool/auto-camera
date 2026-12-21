@@ -1,31 +1,22 @@
 //! The stream against a real RTMP receiver on loopback, killed and started
 //! again mid-stream (spec M11, and M14: encoder status, visible errors).
 //!
-//! The receiver is a second ffmpeg (`-listen 1`) that accepts one
-//! publisher on `127.0.0.1` and throws away what it gets. Each test binds
-//! a port that was just free on the loopback interface, never any other
-//! address, and holds its receiver in a [`Receiver`] guard that kills and
-//! reaps it when dropped, so a failed assertion leaves no process behind
-//! (the encoder's own `Drop` does the same for the sender). Frames go in at
-//! the real 30 fps, because ffmpeg times its reconnection attempts by the
-//! wall clock. Every test that runs ffmpeg returns early (passing) with a
-//! note when it is missing, unless `AC_REQUIRE_FFMPEG` is set. Whether the
-//! stream's bitrate must be reported is read from `ffmpeg -version` (6.0
-//! and newer write mux statistics), not from the encoder's own probe, so
-//! that a probe which misses the option fails the tests.
+//! The receiver and the feed that pushes frames on time are the shared
+//! helpers' (`common`). Every test that runs ffmpeg returns early
+//! (passing) with a note when it is missing, unless `AC_REQUIRE_FFMPEG` is
+//! set. Whether the stream's bitrate must be reported is read from `ffmpeg
+//! -version` (6.0 and newer write mux statistics), not from the encoder's
+//! own probe, so that a probe which misses the option fails the tests.
 
 mod common;
 
-use std::fs::File;
-use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ac_output::{
-    EncoderStats, OutputConfig, ProgramEncoder, StreamHealth, StreamState, mux_stats_supported,
-};
+use ac_output::{EncoderStats, OutputConfig, StreamHealth, StreamState, mux_stats_supported};
+use common::{Feed, Receiver, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
 const KEY: &str = "test-stream-key";
@@ -35,49 +26,6 @@ const FPS: u32 = 30;
 
 /// Longest wait for a state the stream reaches by itself.
 const LIMIT: Duration = Duration::from_secs(15);
-
-/// A receiving ffmpeg; killed and reaped when dropped.
-struct Receiver {
-    /// The ffmpeg process.
-    child: Child,
-}
-
-impl Receiver {
-    /// Starts a receiver for `url`, logging to `log`.
-    fn start(url: &str, log: &Path) -> Self {
-        let child = Command::new("ffmpeg")
-            .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
-            .args(["-listen", "1", "-i", url, "-c", "copy", "-f", "null", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(File::create(log).unwrap())
-            .spawn()
-            .unwrap();
-        Self { child }
-    }
-
-    /// Kills the receiver (as a crash would) and reaps it.
-    fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for Receiver {
-    /// Kills and reaps the receiver, also when a test fails.
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
-/// A loopback port that was free a moment ago.
-fn free_port() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// A 30 fps program recorded to `path` and streamed to `url`.
 fn config(path: PathBuf, url: String) -> OutputConfig {
@@ -131,58 +79,6 @@ fn bitrate_expected() -> bool {
         eprintln!("note: ffmpeg older than 6.0 has no mux statistics; the bitrate is not checked");
     }
     expected
-}
-
-/// Pushes program frames to an encoder on time.
-struct Feed<'a> {
-    /// The encoder.
-    enc: &'a ProgramEncoder,
-    /// Frames pushed so far.
-    frames: u32,
-    /// When the first frame was due.
-    started: Instant,
-}
-
-impl<'a> Feed<'a> {
-    /// A feed whose first frame is due now.
-    fn new(enc: &'a ProgramEncoder) -> Self {
-        Self {
-            enc,
-            frames: 0,
-            started: Instant::now(),
-        }
-    }
-
-    /// Pushes frames on time until `done` holds for the encoder's stats,
-    /// or for `limit`; returns the stats that satisfied it.
-    fn until(
-        &mut self,
-        limit: Duration,
-        done: impl Fn(&EncoderStats) -> bool,
-    ) -> Option<EncoderStats> {
-        let deadline = Instant::now() + limit;
-        loop {
-            let due =
-                self.started + Duration::from_secs_f64(f64::from(self.frames) / f64::from(FPS));
-            thread::sleep(due.saturating_duration_since(Instant::now()));
-            self.enc
-                .push_video(&common::frame(320, 180, self.frames))
-                .unwrap_or_else(|e| panic!("ffmpeg stopped: {e}: {:?}", self.enc.stats()));
-            self.frames += 1;
-            let stats = self.enc.stats();
-            if done(&stats) {
-                return Some(stats);
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-        }
-    }
-
-    /// Pushes frames on time for `span`.
-    fn run(&mut self, span: Duration) {
-        self.until(span, |_| false);
-    }
 }
 
 /// Feeds until the stream is connected, which it must become.

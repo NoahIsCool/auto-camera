@@ -32,15 +32,29 @@
 //! 4. **Outputs.** One `tee` output so a single encode feeds every
 //!    destination. The MP4 slave comes first and is fragmented
 //!    (`+frag_keyframe+empty_moov+default_base_moof`): the file is playable
-//!    up to the last keyframe even if the process dies, and the tee closes
-//!    slaves in order, so the recording is finalised before a slow RTMP slave
-//!    is shut down. The RTMP slave is FLV wrapped in the `fifo` muxer with
-//!    `onfail=ignore`: the fifo runs the network I/O on its own thread with a
-//!    bounded queue that drops packets on overflow and reconnects with
-//!    `restart_with_keyframe`, so an unreachable, slow or dropped ingest never
-//!    blocks or ends the recording. Its queue length is set explicitly
-//!    ([`FIFO_QUEUE_PACKETS`], ffmpeg's default) because the stream monitor
-//!    infers a working connection from the queue not overflowing.
+//!    up to the last fragment written even if the process dies (ffmpeg's
+//!    file protocol writes in 256 KiB pieces, well under a second of a
+//!    program's bitrate), and the tee closes slaves in order, so the
+//!    recording is finalised before a slow RTMP slave is shut down. The RTMP
+//!    slave is FLV wrapped in the `fifo` muxer with `onfail=ignore`: the fifo
+//!    runs the network I/O on its own thread with a bounded queue that drops
+//!    packets on overflow and reconnects with `restart_with_keyframe`, so an
+//!    unreachable, slow or dropped ingest never blocks or ends the recording.
+//!    Its queue length is set explicitly ([`FIFO_QUEUE_PACKETS`], ffmpeg's
+//!    default) because the stream monitor infers a working connection from
+//!    the queue not overflowing.
+//!
+//! # Neither destination ends the other
+//!
+//! With both destinations the MP4 slave has `onfail=ignore` too: when the
+//! disk fills, the drive is unplugged or the file reaches the largest size
+//! its file system allows, the tee gives the recording up, says so in one
+//! log line (which the recording module reads) and goes on streaming.
+//! ffmpeg 6.1 and 7.1 happen to go on without the option as well (their
+//! tee applies its documented default, `abort`, only when `onfail` is
+//! given), but an encode that must survive a full disk does not rest on
+//! that. With the recording as the only destination nothing is left to go
+//! on with: the tee fails and ffmpeg exits, which ends the session.
 //!
 //! Tee slave strings are escaped for ffmpeg's two parsing levels: each slave
 //! is wrapped in single quotes for the `|`-separated list, and the `:` inside
@@ -85,9 +99,12 @@ pub fn quote_tee_token(token: &str) -> String {
     format!("'{}'", token.replace('\'', r"'\''"))
 }
 
-/// The MP4 recording slave: options plus `file:` target.
-fn mp4_slave(path: &str) -> String {
-    format!("[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
+/// The MP4 recording slave: options plus `file:` target. Beside a stream
+/// (`isolated`) the tee is told to go on without it should it fail; see
+/// the module docs.
+fn mp4_slave(path: &str, isolated: bool) -> String {
+    let onfail = if isolated { "onfail=ignore:" } else { "" };
+    format!("[f=mp4:{onfail}movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
 }
 
 /// The RTMP slave: FLV behind a dropping, self-recovering fifo.
@@ -112,13 +129,25 @@ pub fn rtmp_slave_index(config: &OutputConfig) -> usize {
     usize::from(config.record_path.is_some())
 }
 
+/// The index of the MP4 slave in the tee when the tee goes on without it
+/// should it fail, that is, when the encode also streams: the index ffmpeg
+/// names when it gives the recording up. `None` for an encode that only
+/// records (a failed recording ends it) or only streams.
+pub fn isolated_recording_slave(config: &OutputConfig) -> Option<usize> {
+    (config.record_path.is_some() && config.rtmp_url.is_some()).then_some(0)
+}
+
 /// The tee output string: MP4 first, then RTMP, each quoted.
 ///
 /// Empty when the config has no destination (which validation rejects).
 pub fn tee_outputs(config: &OutputConfig) -> String {
     let mut slaves = Vec::new();
     if let Some(path) = &config.record_path {
-        slaves.push(quote_tee_token(&mp4_slave(&path.to_string_lossy())));
+        let isolated = isolated_recording_slave(config).is_some();
+        slaves.push(quote_tee_token(&mp4_slave(
+            &path.to_string_lossy(),
+            isolated,
+        )));
     }
     if let Some(url) = &config.rtmp_url {
         slaves.push(quote_tee_token(&rtmp_slave(url)));
@@ -350,9 +379,10 @@ mod tests {
         assert_eq!(values(&args, "-f").last(), Some(&"tee"));
         let tee = args.last().unwrap();
         let (mp4, rtmp) = tee.split_once('|').unwrap();
+        // Beside a stream, a failed recording must not end the tee.
         assert_eq!(
             mp4,
-            "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]\
+            "'[f=mp4:onfail=ignore:movflags=+frag_keyframe+empty_moov+default_base_moof]\
              file:/rec/program.mp4'"
         );
         assert!(rtmp.starts_with("'[f=flv:onfail=ignore:use_fifo=1:fifo_options="));
@@ -398,6 +428,26 @@ mod tests {
         };
         assert_eq!(rtmp_slave_index(&stream_only), 0);
         assert!(tee_outputs(&stream_only).starts_with("'[f=flv"));
+    }
+
+    #[test]
+    fn only_a_recording_beside_a_stream_is_isolated() {
+        assert_eq!(isolated_recording_slave(&config()), Some(0));
+        let record_only = OutputConfig {
+            rtmp_url: None,
+            ..config()
+        };
+        assert_eq!(isolated_recording_slave(&record_only), None);
+        // Alone, its failure ends ffmpeg as before: no `onfail`.
+        assert_eq!(
+            tee_outputs(&record_only),
+            "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
+        );
+        let stream_only = OutputConfig {
+            record_path: None,
+            ..config()
+        };
+        assert_eq!(isolated_recording_slave(&stream_only), None);
     }
 
     #[test]

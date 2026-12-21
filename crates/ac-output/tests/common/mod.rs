@@ -1,17 +1,30 @@
 //! Helpers shared by the integration tests: scratch directories, process
-//! checks, synthetic media, ffprobe queries and a retrying `start`.
+//! checks, synthetic media, ffprobe queries, a retrying `start`, and for
+//! the tests that stream, a loopback RTMP receiver and a feed that pushes
+//! frames on time.
+//!
+//! The receiver is a second ffmpeg (`-listen 1`) that accepts one
+//! publisher on `127.0.0.1` and throws away what it gets. A test binds a
+//! port that was just free on the loopback interface, never any other
+//! address, and holds its receiver in a [`Receiver`] guard that kills and
+//! reaps it when dropped, so a failed assertion leaves no process behind
+//! (the encoder's own `Drop` does the same for the sender). Frames go in
+//! at the program's real rate, because ffmpeg times its reconnection
+//! attempts and its I/O timeout by the wall clock.
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ac_output::{OutputConfig, OutputError, ProgramEncoder};
+use ac_output::{EncoderStats, OutputConfig, OutputError, ProgramEncoder};
 
 /// A fresh, empty directory under Cargo's per-target scratch space.
 pub fn scratch_dir(name: &str) -> PathBuf {
@@ -58,6 +71,23 @@ pub fn frame(width: u32, height: u32, index: u32) -> Vec<u8> {
         for x in 0..width {
             data.extend_from_slice(&[(x + index * 4) as u8, (y * 2) as u8, (index * 8) as u8, 255]);
         }
+    }
+    data
+}
+
+/// Noise, different in every frame: a picture that does not compress, so
+/// the encoder really produces its target bitrate.
+pub fn noise(width: u32, height: u32, index: u32) -> Vec<u8> {
+    let pixels = width as usize * height as usize;
+    let mut state = (u64::from(index) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut data = Vec::with_capacity(pixels * 4);
+    for _ in 0..pixels {
+        // xorshift64: cheap, and random enough to defeat the encoder.
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let b = state.to_le_bytes();
+        data.extend_from_slice(&[b[0], b[1], b[2], 255]);
     }
     data
 }
@@ -116,4 +146,123 @@ pub fn num(map: &HashMap<String, String>, key: &str) -> f64 {
         .unwrap_or_else(|| panic!("ffprobe gave no {key}: {map:?}"))
         .parse()
         .unwrap_or_else(|_| panic!("{key} is not a number: {map:?}"))
+}
+
+/// A receiving ffmpeg; killed and reaped when dropped.
+pub struct Receiver {
+    /// The ffmpeg process.
+    child: Child,
+}
+
+impl Receiver {
+    /// Starts a receiver for `url`, logging to `log`.
+    pub fn start(url: &str, log: &Path) -> Self {
+        let child = Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+            .args(["-listen", "1", "-i", url, "-c", "copy", "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(File::create(log).unwrap())
+            .spawn()
+            .unwrap();
+        Self { child }
+    }
+
+    /// Kills the receiver (as a crash would) and reaps it.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// True while the receiver runs: it has not lost its publisher.
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Receiver {
+    /// Kills and reaps the receiver, also when a test fails.
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// A loopback port that was free a moment ago.
+pub fn free_port() -> u16 {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Pushes program frames to an encoder on time, at its configured rate
+/// and size.
+pub struct Feed<'a> {
+    /// The encoder.
+    pub enc: &'a ProgramEncoder,
+    /// Frames pushed so far.
+    pub frames: u32,
+    /// When the first frame was due.
+    started: Instant,
+    /// The picture of frame `index`: `(width, height, index)`.
+    picture: fn(u32, u32, u32) -> Vec<u8>,
+}
+
+impl<'a> Feed<'a> {
+    /// A feed of the moving gradient ([`frame`]) whose first frame is due
+    /// now.
+    pub fn new(enc: &'a ProgramEncoder) -> Self {
+        Self::of(enc, frame)
+    }
+
+    /// A feed of `picture` whose first frame is due now.
+    pub fn of(enc: &'a ProgramEncoder, picture: fn(u32, u32, u32) -> Vec<u8>) -> Self {
+        Self {
+            enc,
+            frames: 0,
+            started: Instant::now(),
+            picture,
+        }
+    }
+
+    /// Waits until the next frame is due and pushes it; an error when
+    /// ffmpeg takes no more frames.
+    pub fn push(&mut self) -> Result<(), OutputError> {
+        let config = self.enc.config();
+        let due =
+            self.started + Duration::from_secs_f64(f64::from(self.frames) / f64::from(config.fps));
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        let picture = (self.picture)(config.width, config.height, self.frames);
+        self.enc.push_video(&picture)?;
+        self.frames += 1;
+        Ok(())
+    }
+
+    /// Pushes frames on time until `done` holds for the encoder's stats,
+    /// or for `limit`; returns the stats that satisfied it. Panics when
+    /// ffmpeg stops taking frames.
+    pub fn until(
+        &mut self,
+        limit: Duration,
+        done: impl Fn(&EncoderStats) -> bool,
+    ) -> Option<EncoderStats> {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.push()
+                .unwrap_or_else(|e| panic!("ffmpeg stopped: {e}: {:?}", self.enc.stats()));
+            let stats = self.enc.stats();
+            if done(&stats) {
+                return Some(stats);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+        }
+    }
+
+    /// Pushes frames on time for `span`.
+    pub fn run(&mut self, span: Duration) {
+        self.until(span, |_| false);
+    }
 }

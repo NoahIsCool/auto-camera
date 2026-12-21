@@ -1,0 +1,195 @@
+//! The output session's state machine on its own: what a start accepts,
+//! how helper results move the session, and what the view shows.
+//!
+//! Most tests need no encoder: an ffmpeg that does not exist fails the
+//! start on the helper thread, and results are injected on the controller's
+//! own channel as a helper would send them. The ones that need a running
+//! encoder use a stand-in ffmpeg, a `/bin/sh` script (see [`fake`]), so
+//! they run on Unix only and need no media tooling.
+
+use super::*;
+
+#[cfg(unix)]
+mod fake;
+
+/// Settings with an ffmpeg that does not exist.
+fn settings() -> OutputSettings {
+    OutputSettings {
+        width: 64,
+        height: 36,
+        ffmpeg: "/nonexistent/ffmpeg-for-ac-engine-tests".into(),
+        ..OutputSettings::default()
+    }
+}
+
+/// Polls `c` until `done` holds for its state, for at most 20 s.
+fn wait_for(c: &mut OutputController, done: impl Fn(&OutputState) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !done(c.state()) && std::time::Instant::now() < deadline {
+        c.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn start_needs_a_destination() {
+    let mut c = OutputController::new(settings());
+    assert!(matches!(
+        c.start(None, None, None),
+        Err(CommandError::Output(_))
+    ));
+    assert!(matches!(
+        c.start(Some("  ".into()), None, None),
+        Err(CommandError::Output(_))
+    ));
+    assert_eq!(c.state(), &OutputState::Idle);
+    assert_eq!(c.stop(), Err(CommandError::OutputIdle));
+}
+
+#[test]
+fn existing_recordings_are_never_overwritten() {
+    let mut c = OutputController::new(settings());
+    let existing = std::env::current_exe().unwrap();
+    assert!(matches!(
+        c.start(None, Some(existing), None),
+        Err(CommandError::Output(m)) if m.contains("never overwritten")
+    ));
+}
+
+#[test]
+fn invalid_settings_are_reported() {
+    let mut s = settings();
+    s.width = 63;
+    let mut c = OutputController::new(s);
+    let path = std::env::temp_dir().join("ac-engine-never-written.mp4");
+    assert!(matches!(
+        c.start(None, Some(path), None),
+        Err(CommandError::Output(_))
+    ));
+}
+
+#[test]
+fn a_missing_ffmpeg_fails_the_session_without_blocking() {
+    let mut c = OutputController::new(settings());
+    let path = std::env::temp_dir().join(format!("ac-engine-out-{}.mp4", std::process::id()));
+    assert_eq!(
+        c.start(None, Some(path.clone()), None),
+        Ok(CommandReply::OutputStarting)
+    );
+    assert_eq!(
+        c.start(None, Some(path.clone()), None),
+        Err(CommandError::OutputBusy("starting"))
+    );
+    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    assert!(matches!(c.state(), OutputState::Failed(_)));
+    let view = c.view();
+    assert_eq!(view.record_path.as_deref(), Some(path.as_path()));
+    assert!(!path.exists());
+    assert!(c.shutdown() <= 1);
+}
+
+/// Final stats of a session that wrote `frames` frames.
+pub(super) fn stats(frames: u64) -> EncoderStats {
+    EncoderStats {
+        encoder: ac_output::EncoderChoice::Libx264,
+        frames_in: frames,
+        frames_dropped: 0,
+        frames_repeated: 0,
+        frames_written: frames,
+        audio_samples_in: 0,
+        audio_samples_dropped: 0,
+        audio_silence_samples: 0,
+        audio_samples_written: 0,
+        audio_connected: false,
+        ffmpeg_alive: false,
+        exit_code: Some(0),
+        last_error: None,
+        progress: Default::default(),
+        stream: None,
+    }
+}
+
+#[test]
+fn a_late_finish_of_an_old_session_leaves_the_new_one_alone() {
+    let mut c = OutputController::new(settings());
+    // Session 1 died and its finish is still pending while the operator
+    // already started session 2.
+    c.session = 2;
+    c.state = OutputState::Starting;
+    let send = |c: &OutputController, session, result| {
+        c.sender
+            .send(Event::Finished {
+                session,
+                result,
+                before: Box::new(stats(7)),
+            })
+            .unwrap();
+    };
+    send(&c, 1, Ok(stats(42)));
+    c.poll();
+    assert_eq!(c.state(), &OutputState::Starting);
+    assert_eq!(c.view().stats.map(|s| s.frames_written), Some(42));
+    // The new session can still be cancelled.
+    assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
+    send(&c, 1, Err(OutputError::Stopped));
+    c.poll();
+    assert_eq!(c.state(), &OutputState::Stopping);
+    // Its own finish does count.
+    send(&c, 2, Ok(stats(9)));
+    c.poll();
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(c.view().stats.map(|s| s.frames_written), Some(9));
+}
+
+#[test]
+fn stopping_while_starting_is_accepted() {
+    let mut c = OutputController::new(settings());
+    let path = std::env::temp_dir().join(format!("ac-engine-out2-{}.mp4", std::process::id()));
+    c.start(
+        Some("rtmp://example.invalid/live/secret".into()),
+        Some(path),
+        None,
+    )
+    .unwrap();
+    assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
+    assert_eq!(c.stop(), Err(CommandError::OutputBusy("stopping")));
+    let view = c.view();
+    assert!(!view.rtmp_url.unwrap().contains("secret"));
+    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    c.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_given_up_mid_session_shows_in_the_view_and_the_session_goes_on() {
+    let fake = fake::FakeFfmpeg::new("recording-lost");
+    fake.say(
+        "[tee @ 0x1] [error] Slave muxer #0 failed: No space left on device, \
+         continuing with 1/2 slaves.\n",
+    );
+    let mut c = OutputController::new(fake.settings());
+    let url = Some("rtmp://127.0.0.1:9/live/secret".to_owned());
+    c.start(url, Some(fake.path("show.mp4")), None).unwrap();
+    assert_eq!(c.view().recording_failed, None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while c.view().recording_failed.is_none() && std::time::Instant::now() < deadline {
+        c.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let view = c.view();
+    assert_eq!(view.recording_failed.as_deref(), Some("the disk is full"));
+    assert_eq!(view.state, OutputState::Running, "the stream goes on");
+    assert_eq!(view.record_path, Some(fake.path("show.mp4")));
+    // The reason outlives the session, until the next start.
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(
+        c.view().recording_failed.as_deref(),
+        Some("the disk is full")
+    );
+    fake.say("");
+    c.start(None, Some(fake.path("next.mp4")), None).unwrap();
+    assert_eq!(c.view().recording_failed, None);
+    c.shutdown();
+}

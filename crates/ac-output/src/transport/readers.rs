@@ -9,7 +9,9 @@
 //! marked as the stream's when an object of the stream logged them), feeds
 //! the monitor with the media time of the newest progress report and
 //! publishes a copy after each event. A reconnection clears the stream's
-//! error. Neither holds a lock across a read.
+//! error. It also watches for the tee giving the recording up beside a
+//! stream ([`crate::recording`]) and keeps the reason. Neither holds a
+//! lock across a read.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -23,6 +25,7 @@ use crate::logline::LogLine;
 use crate::progress::{
     BitrateWindow, ProgressParser, STREAM_BITRATE_WINDOW, average_kbps, parse_mux_line,
 };
+use crate::recording;
 use crate::stream::{StreamEvent, StreamMonitor, is_stream_line};
 
 /// Calls `f` with each line of `input` (lossily decoded) until end of file.
@@ -73,15 +76,28 @@ fn line_text(line: &LogLine, rtmp_url: Option<&str>) -> String {
     redact(&text, rtmp_url)
 }
 
+/// What the stderr reader watches the log for, besides errors.
+#[derive(Debug, Clone, Default)]
+pub struct Watch {
+    /// The stream's URL, whose key is kept out of every line.
+    pub rtmp_url: Option<String>,
+    /// The stream's monitor, when the encode streams.
+    pub monitor: Option<StreamMonitor>,
+    /// The recording's tee slave, when the tee goes on without it
+    /// ([`isolated_recording_slave`](crate::args::isolated_recording_slave)).
+    pub recording_slave: Option<usize>,
+}
+
 /// Sends every line of stderr to the log, keeps the newest error line, and
-/// runs `monitor` (the encode streams) over every line; see the module
-/// docs.
-pub fn stderr_reader(
-    stderr: impl Read,
-    shared: Arc<Shared>,
-    rtmp_url: Option<String>,
-    mut monitor: Option<StreamMonitor>,
-) {
+/// watches every line for what `watch` names: the stream's monitor runs
+/// over it, and the tee giving the recording up is kept with its reason;
+/// see the module docs.
+pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
+    let Watch {
+        rtmp_url,
+        mut monitor,
+        recording_slave,
+    } = watch;
     for_each_line(stderr, |line| {
         for piece in line.split('\r').map(str::trim).filter(|p| !p.is_empty()) {
             let parsed = LogLine::parse(piece);
@@ -93,6 +109,11 @@ pub fn stderr_reader(
                 } else {
                     shared.record_error(&text);
                 }
+            }
+            if let Some(slave) = recording_slave
+                && let Some(why) = recording::failure(&parsed, slave)
+            {
+                shared.record_recording_failure(why);
             }
             let Some(monitor) = &mut monitor else {
                 continue;
@@ -143,7 +164,11 @@ mod tests {
             [fifo @ 0x55629163f840] [error] Error opening rtmp://host/live/super-secret: refused\n\
             [fifo @ 0x55629163f840] [info] Recovery failed: refused\n\
             [flv @ 0x556291640380] [warning] Failed to update header with correct duration.\n\n";
-        stderr_reader(&stderr[..], shared.clone(), Some(url.into()), None);
+        let watch = Watch {
+            rtmp_url: Some(url.into()),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watch);
         // Info and warning lines are not errors.
         assert_eq!(
             shared.last_error().as_deref(),
@@ -155,8 +180,7 @@ mod tests {
         stderr_reader(
             &b"fake ffmpeg failed on purpose\n"[..],
             shared.clone(),
-            None,
-            None,
+            Watch::default(),
         );
         assert_eq!(
             shared.last_error().as_deref(),
@@ -172,7 +196,11 @@ mod tests {
         let stderr = b"[tcp @ 0x1] [error] Connection to tcp://h:1935 failed: refused\n\
             [fifo @ 0x2] [error] Error opening rtmp://h/app/key-1234: refused\n\
             [fifo @ 0x2] [info] Recovery failed: refused\n";
-        stderr_reader(&stderr[..], shared.clone(), None, Some(monitor));
+        let watching = |monitor| Watch {
+            monitor: Some(monitor),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watching(monitor));
         let health = shared.stream().unwrap().health(None, true, None);
         assert_eq!(health.state, StreamState::Reconnecting { attempt: 2 });
         assert!(
@@ -184,10 +212,42 @@ mod tests {
 
         let monitor = shared.stream().unwrap();
         let stderr = b"[fifo @ 0x2] [info] Recovery successful\n";
-        stderr_reader(&stderr[..], shared.clone(), None, Some(monitor));
+        stderr_reader(&stderr[..], shared.clone(), watching(monitor));
         let health = shared.stream().unwrap().health(None, true, None);
         assert_eq!(health.state, StreamState::Connected);
         assert_eq!((health.outages, health.reconnects), (1, 1));
         assert_eq!(shared.last_error().as_deref(), Some("aac: an older error"));
+    }
+
+    #[test]
+    fn a_recording_given_up_beside_a_stream_is_kept_with_its_first_reason() {
+        let stderr = b"[tee @ 0x1] [error] Slave muxer #0 failed: No space left on device, \
+            continuing with 1/2 slaves.\n\
+            [fifo @ 0x2] [info] Recovery successful\n\
+            [tee @ 0x1] [error] Slave muxer #0 failed: Input/output error, continuing with 1/2 slaves.\n";
+        let shared = Arc::new(Shared::default());
+        let monitor = StreamMonitor::new(Duration::from_secs(3), 1);
+        let watch = Watch {
+            monitor: Some(monitor),
+            recording_slave: Some(0),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watch);
+        assert_eq!(
+            shared.recording_failure().as_deref(),
+            Some("the disk is full")
+        );
+        // The stream is not the recording: it goes on, and its
+        // reconnection does not clear the recording's fate.
+        let health = shared.stream().unwrap().health(None, true, None);
+        assert_eq!(health.state, StreamState::Connected);
+        assert!(shared.last_error().unwrap().starts_with("tee: Slave muxer"));
+
+        // An encode that only records has no slave to go on without: the
+        // same line is only an error (ffmpeg exits right after it).
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&stderr[..], shared.clone(), Watch::default());
+        assert_eq!(shared.recording_failure(), None);
+        assert!(shared.last_error().is_some());
     }
 }

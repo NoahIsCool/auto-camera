@@ -74,6 +74,7 @@ impl OutputController {
             state: self.state.clone(),
             rtmp_url: self.rtmp_url.as_deref().map(ac_output::config::redact_url),
             record_path: self.record_path.clone(),
+            recording_failed: self.recording_failed.clone(),
             stats: self
                 .encoder
                 .as_ref()

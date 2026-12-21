@@ -360,6 +360,13 @@ pub struct OutputView {
     pub rtmp_url: Option<String>,
     /// Recording path.
     pub record_path: Option<PathBuf>,
+    /// Why the recording stopped while the stream goes on, in the
+    /// operator's words ("the disk is full"): ffmpeg gave the file up and
+    /// writes it no more this session, so [`Self::record_path`] holds only
+    /// what was recorded until then. `None` while the recording is written
+    /// and for a session that does not record; kept after the session ends,
+    /// until the next start.
+    pub recording_failed: Option<String>,
     /// Encoder statistics (final once finished).
     pub stats: Option<EncoderStats>,
     /// Program audio pacing, when the output carries audio.

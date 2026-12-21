@@ -14,7 +14,10 @@
 //! [`Shared`] keeps the newest error line, and apart from it the newest one
 //! that was not the stream's ([`ErrorLog`]). A reconnection of the stream
 //! drops the stream's error, so a stream that recovered shows no error and
-//! an older error of something else shows again.
+//! an older error of something else shows again. Why the tee gave the
+//! recording up, if it did while the stream goes on, is kept apart from
+//! both ([`Shared::recording_failure`]): it is final for the encode, and no
+//! later error or reconnection may hide it.
 //!
 //! # Drops keep the clock
 //!
@@ -55,7 +58,7 @@ use crate::stream::StreamMonitor;
 mod forward;
 mod readers;
 
-pub use readers::{progress_reader, stderr_reader};
+pub use readers::{Watch, progress_reader, stderr_reader};
 
 /// Frames the engine may queue ahead of the video writer.
 pub const VIDEO_QUEUE_FRAMES: usize = 4;
@@ -137,6 +140,10 @@ pub struct Shared {
     pub muxed_kbps: Mutex<Option<f64>>,
     /// Copy of the stderr reader's stream monitor; `None` without a stream.
     pub stream: Mutex<Option<StreamMonitor>>,
+    /// Why the tee gave the recording up while the encode goes on, in the
+    /// operator's words (see [`crate::recording`]); `None` while it is
+    /// written, and for an encode without both destinations.
+    pub recording_failed: Mutex<Option<String>>,
     /// Spare frame buffers.
     pub pool: Mutex<Vec<Vec<u8>>>,
 }
@@ -203,6 +210,17 @@ impl Shared {
     /// Publishes a copy of the stream monitor.
     pub fn publish_stream(&self, monitor: StreamMonitor) {
         *lock(&self.stream) = Some(monitor);
+    }
+
+    /// Notes that the tee gave the recording up because of `why`. The
+    /// first reason stays: the tee gives a slave up once.
+    pub fn record_recording_failure(&self, why: String) {
+        lock(&self.recording_failed).get_or_insert(why);
+    }
+
+    /// Why the tee gave the recording up, if it has.
+    pub fn recording_failure(&self) -> Option<String> {
+        lock(&self.recording_failed).clone()
     }
 
     /// The newest progress report.
