@@ -34,8 +34,11 @@
 //!
 //! [`OutputController::shutdown`] has a running encoder finished and waits
 //! for every helper thread, so no ffmpeg process or thread outlives the
-//! engine; only a helper that is stuck beyond the shutdown's limit is left
-//! behind, so that quitting cannot hang (`finish`).
+//! engine; only a helper that is stuck beyond the shutdown's limit
+//! ([`SHUTDOWN_LIMIT`]) is left behind, so that quitting cannot hang
+//! (`finish`). The engine shuts the output down before every other part,
+//! so that this time is the recording's whatever else hangs
+//! ([`crate::runtime`]).
 //!
 //! Each start opens a new *session*, numbered, and every helper result
 //! carries the number of the session it belongs to. A result for an older
@@ -97,6 +100,7 @@ pub mod restart;
 mod tick;
 
 use awake::SessionAwake;
+pub use finish::SHUTDOWN_LIMIT;
 use restart::{Recovery, Wanted};
 
 /// Audio may lag video by this much before silence is inserted.
@@ -488,4 +492,4 @@ impl OutputController {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

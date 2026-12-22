@@ -6,14 +6,16 @@
 //! own channel as a helper would send them. The ones that need a running
 //! encoder use a stand-in ffmpeg, a `/bin/sh` script (see [`fake`]), so
 //! they run on Unix only and need no media tooling; those of an encoder
-//! that stops by itself and is started again are in [`restart`].
+//! that stops by itself and is started again are in [`restart`]. The
+//! stand-in is open to the crate's other tests: the runtime's use it to
+//! see a recording finished when the engine stops.
 
 use std::path::Path;
 
 use super::*;
 
 #[cfg(unix)]
-pub(in crate::output) mod fake;
+pub(crate) mod fake;
 #[cfg(unix)]
 mod restart;
 

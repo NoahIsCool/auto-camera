@@ -50,16 +50,16 @@
 //!
 //! No lock is shared between threads except inside these mailboxes, and none
 //! is held across I/O. [`Engine::shutdown`] (or dropping the [`Engine`])
-//! sends [`EngineCommand::Shutdown`]; the engine thread then stops the
-//! sidecar (interrupting a pass or a load in progress, so the workers end
-//! at once; see [`crate::detectors`]; its final status stays readable for
-//! the final snapshot), stops and joins the workers (each for at most
-//! [`crate::discovery::STOP_TIMEOUT`]: a pass that hangs is left behind),
-//! finishes the encoder (the recording is finalized), stops every source
-//! and audio input,
-//! publishes a final snapshot with `running == false` and exits, and
-//! `shutdown` joins it. No thread or child process outlives an engine that
-//! stops.
+//! sends [`EngineCommand::Shutdown`]; the engine thread then, in this
+//! order, finishes the encoder (the recording is finalized; at most
+//! [`crate::output::SHUTDOWN_LIMIT`]), stops the sidecar (interrupting a
+//! pass or a load in progress, so the workers end at once; see
+//! [`crate::detectors`]; its final status stays readable for the final
+//! snapshot), stops and joins the workers (one after the other, each for
+//! at most [`crate::discovery::STOP_TIMEOUT`]: a pass that hangs is left
+//! behind), stops every source and audio input, publishes a final
+//! snapshot with `running == false` and exits, and `shutdown` joins it.
+//! No thread or child process outlives an engine that stops.
 //!
 //! Stopping must end even when a part of the engine does not: quitting the
 //! app runs through `shutdown`, and an app that cannot be quit is worse
@@ -74,9 +74,21 @@
 //! snapshots then still say `running`, since only the engine thread
 //! publishes them; the error is how the caller learns of it.
 //!
+//! That limit is why the encoder is finished first. The steps add up: a
+//! studio whose detectors all hang in a pass waits five seconds for each,
+//! and with enough sources the sum passes any fixed limit. Whatever the
+//! limit cuts short must therefore not be the one step the operator cannot
+//! get back, the end of the recording: a file that was not finished may
+//! not play. Finished first, the encoder has its whole time
+//! ([`crate::output::SHUTDOWN_LIMIT`], at most half of
+//! [`SHUTDOWN_TIMEOUT`], which the build checks) before any step that can
+//! hang begins, however many sources there are; what the limit can still
+//! cut short is only the wait for parts that hang.
+//!
 //! The engine thread can also die: a bug that panics anywhere in a tick or
-//! a command unwinds it. Unwinding drops what the thread owned (sources
-//! stop, the encoder is finished), and the thread then publishes a last
+//! a command unwinds it. Unwinding drops what the thread owned, the output
+//! first for the same reason (the encoder is finished, then sources stop
+//! and the workers are joined), and the thread then publishes a last
 //! snapshot with `running == false` and [`EngineSnapshot::fatal`] saying
 //! why, before the panic continues to [`Engine::shutdown`] (which reports
 //! [`EngineError::Panicked`]). Every reader therefore learns that the engine
@@ -131,11 +143,28 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long [`Engine::shutdown`] (and dropping an [`Engine`]) waits for the
 /// engine thread to stop before it gives the thread up; see the module
-/// docs. A healthy studio stops within a few seconds: about two for the
-/// sidecar, five for the encoder to flush. Thirty leaves room for four
-/// detector passes that hang (five seconds each) before the recording is
-/// finalized, so a limit reached means a hang, not a slow stop.
+/// docs. A healthy studio stops within a few seconds: the encoder flushes
+/// in well under one, the sidecar ends in about two.
+///
+/// The encoder is finished first and may take up to
+/// [`SHUTDOWN_LIMIT`](crate::output::SHUTDOWN_LIMIT) (twelve seconds: an
+/// ffmpeg that does not end is killed after eight, and four are for a
+/// start that was under way and for the kill). That is at most half of
+/// this limit (the build checks it, just below), so the recording always
+/// has its whole time, and the tick that was running when the stop was
+/// asked for has room before it. What is left covers the sidecar and three
+/// detector passes that hang (each is waited for five seconds, one after
+/// the other); a studio with more hung detectors than that is given up at
+/// the limit, with its recording final long before. So a limit reached
+/// means a hang, not a slow stop, and the recording has had its whole
+/// time by then.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Checked when the crate is built: finishing the output, the first step
+/// of a shutdown, takes at most half of [`SHUTDOWN_TIMEOUT`], so no limit
+/// of the shutdown can cut the recording short (see the module docs).
+const _: () =
+    assert!(2 * crate::output::SHUTDOWN_LIMIT.as_millis() <= SHUTDOWN_TIMEOUT.as_millis());
 
 /// Errors from starting or stopping an engine.
 #[derive(Debug, Error)]
@@ -266,6 +295,11 @@ impl std::fmt::Debug for Engine {
 
 /// Everything the engine thread owns.
 struct Runtime {
+    /// Program output. Declared first so that, when a panic unwinds the
+    /// thread, it is dropped first, as [`Runtime::shutdown`] stops it
+    /// first: the recording is finished before any part that can hang is
+    /// waited for.
+    output: OutputController,
     /// The deterministic core.
     core: EngineCore,
     /// Sources, in config order, each under its supervisor.
@@ -285,8 +319,6 @@ struct Runtime {
     commands: Receiver<Envelope>,
     /// Snapshot mailbox.
     snapshots: Arc<Latest<Arc<EngineSnapshot>>>,
-    /// Program output.
-    output: OutputController,
     /// Program audio's origin and the audio inputs; its format is read
     /// when an output starts ([`ProgramAudio::format`]).
     audio: ProgramAudio,
@@ -316,6 +348,18 @@ impl Engine {
 
     /// Starts an engine for `config` with `options`.
     pub fn start_with(config: StudioConfig, options: EngineOptions) -> Result<Self, EngineError> {
+        Self::start_built(config, options, Detectors::build)
+    }
+
+    /// [`Engine::start_with`], with the studio's detectors made by `build`
+    /// once the sources and the audio inputs are open: [`Detectors::build`]
+    /// for every engine but a test's, which gives detectors of its own
+    /// (ones that hang, to see what stopping the engine does then).
+    fn start_built(
+        config: StudioConfig,
+        options: EngineOptions,
+        build: impl FnOnce(&StudioConfig) -> Result<Detectors, EngineError>,
+    ) -> Result<Self, EngineError> {
         config.validate()?;
         let mut sources: Vec<Box<dyn VideoSource>> = Vec::new();
         let program_size = (config.output.width, config.output.height);
@@ -335,7 +379,7 @@ impl Engine {
         let Detectors {
             loaders: detectors,
             sidecar,
-        } = Detectors::build(&config)?;
+        } = build(&config)?;
         let infos: Vec<SourceInfo> = sources.iter().map(|s| s.info().clone()).collect();
         let enabled: Vec<bool> = detectors.iter().map(Option::is_some).collect();
         let mut core = EngineCore::new(&config, infos, &enabled).map_err(EngineError::Setup)?;
@@ -395,9 +439,9 @@ impl Engine {
                 move || match catch_unwind(AssertUnwindSafe(|| runtime.run())) {
                     Ok(report) => report,
                     Err(payload) => {
-                        // `runtime` was dropped while unwinding: sources are
-                        // stopped and the encoder finished. Say so, then let the
-                        // panic reach `join`.
+                        // `runtime` was dropped while unwinding: the encoder
+                        // is finished and sources are stopped. Say so, then
+                        // let the panic reach `join`.
                         publish_fatal(&last_words, &panic_message(payload.as_ref()));
                         resume_unwind(payload)
                     }

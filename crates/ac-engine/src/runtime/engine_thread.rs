@@ -280,13 +280,26 @@ impl Runtime {
         snapshot
     }
 
-    /// Stops the sidecar, the workers, the output and the sources, and
-    /// publishes the final snapshot. The sidecar goes first: stopping its
-    /// service interrupts a pass or a load in progress, so the workers can
-    /// be joined at once instead of after a request deadline. The stopped
+    /// Stops the output, the sidecar, the workers and the sources, in that
+    /// order, and publishes the final snapshot.
+    ///
+    /// The output goes first, because its stop is the one whose time
+    /// nothing else may take: finishing the encoder is what makes the
+    /// recording a file that plays, it can take up to
+    /// [`SHUTDOWN_LIMIT`](crate::output::SHUTDOWN_LIMIT), and whoever
+    /// stops the engine waits for this thread for
+    /// [`SHUTDOWN_TIMEOUT`](super::SHUTDOWN_TIMEOUT) only. Every stop after
+    /// it can take seconds when its part hangs (each worker stuck in a
+    /// detector pass is waited for on its own, one after the other), so
+    /// any of them ahead of the output could use up the recording's time.
+    ///
+    /// The sidecar goes before the workers: stopping its service
+    /// interrupts a pass or a load in progress, so the workers can be
+    /// joined at once instead of after a request deadline. The stopped
     /// service is kept, so the final snapshot carries its final status.
     fn shutdown(mut self) -> EngineReport {
-        let mut joined = 0;
+        // Before anything that can hang: the recording is finished.
+        let mut joined = self.output.shutdown();
         if let Some(service) = &mut self.sidecar {
             // Ends the process (stdin closed, 2 s grace, kill, reap) and
             // joins the service thread.
@@ -296,7 +309,6 @@ impl Runtime {
         for w in self.workers.iter_mut().flatten() {
             joined += usize::from(w.stop());
         }
-        joined += self.output.shutdown();
         for s in &mut self.sources {
             s.stop();
         }
