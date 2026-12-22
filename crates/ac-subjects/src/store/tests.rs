@@ -130,19 +130,73 @@ fn a_late_tick_reports_lost_and_retired_together() {
 }
 
 #[test]
-fn protected_pinned_and_hidden_subjects_are_never_expired() {
-    for flag in 0..3 {
+fn protected_and_pinned_subjects_are_never_expired() {
+    for flag in 0..4 {
         let (mut s, id) = one();
         match flag {
             0 => s.set_protected(&HashSet::from([id])),
             1 => s.set_pinned(id, true).unwrap(),
-            _ => s.set_hidden(id, true).unwrap(),
+            // Hiding one of them changes nothing.
+            2 => {
+                s.set_hidden(id, true).unwrap();
+                s.set_protected(&HashSet::from([id]));
+            }
+            _ => {
+                s.set_hidden(id, true).unwrap();
+                s.set_pinned(id, true).unwrap();
+            }
         }
         let ev = s.tick(t(1000.0));
         assert_eq!(ev[0], StoreEvent::Lost { id });
         assert!(retired(&ev).is_empty(), "flag {flag}");
         assert!(s.record(id).unwrap().is_retained());
     }
+}
+
+/// A hidden subject whose entity left would otherwise sit frozen where it
+/// was lost for the rest of the show, and take over, hidden, whoever is
+/// next detected there.
+#[test]
+fn a_hidden_subject_that_stays_lost_expires_like_a_visible_one() {
+    let (mut s, id) = one();
+    s.set_hidden(id, true).unwrap();
+    let retire_after = s.config().retire_after.as_secs_f64();
+    let lost_after = s.config().lost_after.as_secs_f64();
+    // Lost, but not for long enough yet: still there, still hidden.
+    let ev = s.tick(t(lost_after + retire_after - 0.1));
+    assert_eq!(
+        ev,
+        vec![StoreEvent::Lost { id }, StoreEvent::NeedsTrackerStop { id }]
+    );
+    assert!(s.record(id).unwrap().hidden);
+    // Then it goes, as an expired subject.
+    let ev = s.tick(t(lost_after + retire_after));
+    assert_eq!(
+        ev,
+        vec![StoreEvent::Retired {
+            id,
+            reason: RetireReason::Expired
+        }]
+    );
+    // Whoever is detected at that spot afterwards is a new, visible subject.
+    let ev = s.ingest_detections(t(100.0), &[det("person", person(0.3, 0.5))]);
+    let newcomer = created(&ev)[0];
+    assert_ne!(newcomer, id);
+    assert!(!s.record(newcomer).unwrap().hidden);
+}
+
+/// While its entity is in the picture, a hidden subject stays for good.
+#[test]
+fn a_hidden_subject_that_is_still_detected_never_expires() {
+    let (mut s, id) = one();
+    s.set_hidden(id, true).unwrap();
+    for pass in 1..200 {
+        let now = t(f64::from(pass));
+        let ev = s.ingest_detections(now, &[det("person", person(0.3, 0.5))]);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty());
+        assert!(retired(&s.tick(now)).is_empty());
+    }
+    assert!(s.record(id).unwrap().hidden);
 }
 
 #[test]

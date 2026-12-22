@@ -54,6 +54,15 @@
 //! with subjects that nothing may evict, and nobody who then walked on stage
 //! was ever admitted.
 //!
+//! That reason holds only while the entity is in the picture. A hidden
+//! subject that is *lost* is a frozen box where a stagehand or a sound-check
+//! musician once stood, and overlap matching would hand it whoever is next
+//! detected there: a performer recovered as a hidden subject gets no shots
+//! at all, and the operator sees nobody found. So a set-aside subject that
+//! has been lost for `retire_after` expires like any visible one. If its
+//! entity does come back later it is admitted as a new visible subject, to
+//! be hidden again, which costs a click instead of a performer.
+//!
 //! Set-aside subjects are bounded on their own, by the same number, so that
 //! memory and the fast tracker's work stay bounded however much is hidden.
 //! When more than `max_subjects` are set aside, [`SubjectStore::tick`] and
@@ -80,8 +89,10 @@
 //! * So at most twice `max_subjects` subjects are ever live (32 at the hard
 //!   cap): the live count only grows by an admission, which needs a free
 //!   slot and happens in a batch that trimmed the set-aside subjects first.
-//! * Expiry, eviction and displacement never touch a *retained* subject:
-//!   protected (on program or preview), pinned or hidden. Protected subjects
+//! * Eviction and displacement never touch a *retained* subject: protected
+//!   (on program or preview), pinned or hidden. Expiry never touches a
+//!   protected or pinned one; a hidden subject that is neither expires once
+//!   it has been lost for `retire_after` ("Capacity"). Protected subjects
 //!   are never retired at all while protected, and never demoted as
 //!   duplicates. Pinned subjects are retired only by the operator removing
 //!   their query.
@@ -246,8 +257,11 @@ impl SubjectStore {
                 self.lose(id, lost_at, &mut events);
             }
             let rec = &self.subjects[&id];
+            // A hidden subject is spared eviction, not expiry: lost for this
+            // long, its entity has left (module docs, "Capacity").
+            let kept = rec.protected || rec.subject.pinned;
             if let Some(since) = rec.lost_since
-                && !rec.is_retained()
+                && !kept
                 && pts >= since.saturating_add(self.config.retire_after)
             {
                 self.retire(id, RetireReason::Expired, &mut events);
@@ -265,8 +279,10 @@ impl SubjectStore {
     }
 
     /// Hides or shows a subject. A hidden subject stays tracked (so the same
-    /// entity is not re-admitted as a new subject), never expires and, unless
-    /// it is pinned or on air, gives up its slot (module docs, "Capacity").
+    /// entity is not re-admitted as a new subject), is never evicted or
+    /// displaced and, unless it is pinned or on air, gives up its slot and
+    /// expires once its entity has been gone for `retire_after` (module
+    /// docs, "Capacity").
     /// Hiding one more than the store keeps aside retires another hidden
     /// subject at the next [`Self::tick`] or detection batch, which report
     /// it; showing a subject never retires anyone.

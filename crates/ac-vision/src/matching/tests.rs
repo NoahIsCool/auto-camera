@@ -638,15 +638,23 @@ fn an_object_query_keeps_its_object_box_when_someone_holds_it() {
 fn object_queries_use_the_object_threshold_best_first_and_capped() {
     let p = plan_with_basis(&[("a microphone stand", Basis::Object)]);
     let stand = model_id(&p, "a microphone stand");
-    let mut dets: Vec<Detection> = (0..20)
+    // Four more stands than the cap lets through, side by side.
+    let cap = MatchParams::default().max_per_query;
+    let count = u32::try_from(cap).unwrap() + 4;
+    let step = 0.9 / f64::from(count);
+    let mut dets: Vec<Detection> = (0..count)
         .map(|i| {
-            let x = 0.04 * f64::from(i);
-            det(&stand, r(x, 0.5, x + 0.03, 0.9), 0.31 + 0.01 * i as f32)
+            let x = step * f64::from(i);
+            det(
+                &stand,
+                r(x, 0.5, x + 0.7 * step, 0.9),
+                0.31 + 0.01 * i as f32,
+            )
         })
         .collect();
     dets.push(det(&stand, r(0.9, 0.1, 0.95, 0.2), 0.29)); // below 0.3
     let out = p.assign(&dets);
-    assert_eq!(out.len(), MatchParams::default().max_per_query);
+    assert_eq!(out.len(), cap);
     assert!(out.windows(2).all(|w| w[0].score >= w[1].score));
     assert!(out.iter().all(|d| d.score >= 0.3));
 }

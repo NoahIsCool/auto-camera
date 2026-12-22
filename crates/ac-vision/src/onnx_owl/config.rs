@@ -85,7 +85,11 @@ pub struct OwlConfig {
     pub query_thresholds: HashMap<QueryId, f32>,
     /// IoU above which a lower-scored box of the same query is suppressed.
     pub nms_iou: f64,
-    /// Largest number of detections kept per query.
+    /// Largest number of detections kept per query. The default, 48, is
+    /// above the most subjects a store can hold of one query (32: sixteen
+    /// slots and as many set aside), so that a store full of hidden
+    /// audience heads and screen photos never pushes the performer who
+    /// scores below them out of the pass before the store sees them.
     pub max_per_query: usize,
     /// Try the CoreML execution provider on macOS.
     pub use_coreml: bool,
@@ -123,7 +127,7 @@ impl Default for OwlConfig {
             score_threshold: matching.object_threshold,
             query_thresholds: HashMap::new(),
             nms_iou: 0.3,
-            max_per_query: 16,
+            max_per_query: 48,
             use_coreml: true,
             intra_threads: None,
             max_cached_prompts: 256,

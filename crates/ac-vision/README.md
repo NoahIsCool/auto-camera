@@ -357,7 +357,7 @@ Postprocessing applies a sigmoid per (patch, query), keeps scores at or above
 the query's threshold (`OwlConfig::score_threshold`, default 0.3, or
 `query_thresholds`; with `people_first`, see the thresholds above), maps boxes back to the source by undoing the padding
 (and, for a tile, by placing the tile in the frame), clips them, and runs
-class-aware NMS over the boxes of every view (IoU 0.3, at most 16 per query). OWL-ViT
+class-aware NMS over the boxes of every view (IoU 0.3, at most 48 per query). OWL-ViT
 v1 exports (`google/owlvit-base-patch32`, S = 768, P = 576) use the same
 graph interface; v1 was trained on stretched rather than padded images, so
 expect slightly lower scores.

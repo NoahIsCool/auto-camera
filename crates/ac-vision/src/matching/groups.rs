@@ -34,10 +34,14 @@
 //!   people is no taller than its people, while parts, distant people,
 //!   heads and photos are much shorter than the performer in front of them,
 //!   and
-//! * side by side ([`SIDE_BY_SIDE`]): their horizontal extents hardly
-//!   overlap. A person's parts are stacked above each other, however tall
-//!   each is (an upper body and a pair of legs are each half the height),
-//!   and so are two boxes drawn on the same person.
+//! * side by side ([`SIDE_BY_SIDE`]): their centres are at least half the
+//!   wider one's width apart. Two singers sharing a microphone overlap by
+//!   up to half a body and are still two people next to each other, while
+//!   a person's parts are stacked above each other, however tall each is
+//!   (an upper body and a pair of legs are each half the height): a box
+//!   that lies within another's horizontal extent, as a leg, an arm or a
+//!   second box on the same person does, has its centre less than half
+//!   that box's width from the other's, whatever its own width.
 //!
 //! All three compare a length with a length along the same axis, so the
 //! rule does not depend on the frame's aspect ratio, although coordinates
@@ -59,7 +63,13 @@
 //! * two people who stand right in front of or behind a third, both at
 //!   least half that person's height, side by side and mostly inside that
 //!   person's box, still make the third a "group". Their boxes would have
-//!   to lie almost entirely within the performer's.
+//!   to lie almost entirely within the performer's. The same goes for two
+//!   narrow parts of one body, each at least half its height, boxed as
+//!   people on opposite sides of it (an arm and a leg), which no model
+//!   output seen so far contained;
+//! * two people who overlap by more than half a body (an embrace, one
+//!   right behind the other) are not side by side, and a box around both
+//!   is kept.
 //!
 //! # Invariants
 //!
@@ -80,11 +90,12 @@ const GROUP_CONTAINS: f64 = 0.8;
 /// people standing in a line are about as tall as the box around them.
 const MEMBER_HEIGHT: f64 = 0.5;
 
-/// Two members stand side by side when the horizontal extent they share is
-/// at most this fraction of the narrower one's width. Neighbours in a line
-/// overlap at the shoulders, if at all; the parts of one person share
-/// nearly all of the narrower part's width.
-const SIDE_BY_SIDE: f64 = 0.25;
+/// Two members stand side by side when their centres are at least this
+/// fraction of the wider one's width apart, sideways. Neighbours in a line
+/// are a whole width apart and two people at one microphone about half;
+/// a box inside another's horizontal extent (a part, a duplicate) is
+/// always nearer than half.
+const SIDE_BY_SIDE: f64 = 0.5;
 
 /// Removes the group boxes from `people`; see the module docs.
 pub(super) fn drop_groups(people: &mut Vec<(Rect, f32)>) {
@@ -117,8 +128,8 @@ fn is_group(outer: &Rect, people: &[(Rect, f32)]) -> bool {
 /// True when `a` and `b` stand next to each other rather than above or on
 /// top of each other; see [`SIDE_BY_SIDE`].
 fn side_by_side(a: &Rect, b: &Rect) -> bool {
-    let shared = (a.right().min(b.right()) - a.x.max(b.x)).max(0.0);
-    shared <= SIDE_BY_SIDE * a.w.min(b.w)
+    let apart = (a.center().x - b.center().x).abs();
+    apart >= SIDE_BY_SIDE * a.w.max(b.w)
 }
 
 #[cfg(test)]

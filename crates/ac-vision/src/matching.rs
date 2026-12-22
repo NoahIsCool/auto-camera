@@ -265,7 +265,8 @@ pub struct MatchParams {
     /// Fraction of the smaller of an object's and a person's box that must
     /// lie inside the other for the object to be the person's.
     pub min_overlap: f64,
-    /// Largest number of people returned per query.
+    /// Largest number of people returned per query; like the detector's
+    /// own `max_per_query`, above what a store can hold of one query.
     pub max_per_query: usize,
 }
 
@@ -276,7 +277,7 @@ impl Default for MatchParams {
             person_threshold: 0.15,
             object_threshold: 0.3,
             min_overlap: 0.45,
-            max_per_query: 16,
+            max_per_query: 48,
         }
     }
 }

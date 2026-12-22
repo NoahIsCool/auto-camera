@@ -71,12 +71,16 @@ pub struct SubjectRecord {
     /// creating a new one.
     pub aliases: BTreeSet<QueryId>,
     /// Operator hid the subject from the shot list. It is still tracked, so
-    /// the same entity is not re-admitted as a new visible subject, and it
-    /// never expires; only the bound on set-aside subjects can retire it
-    /// ([`Self::is_set_aside`]).
+    /// the same entity is not re-admitted as a new visible subject. It is
+    /// never evicted or displaced; unless it is also pinned or on air it is
+    /// retired by the bound on set-aside subjects ([`Self::is_set_aside`])
+    /// or, once lost, by expiry like a visible subject.
     pub hidden: bool,
-    /// On program or preview (from the switcher): never retired, evicted or
-    /// handed to another entity.
+    /// On program or preview (from the switcher): never retired or evicted.
+    /// Lost, it is found again only by overlap or within a box width of
+    /// where it was ([`crate::associate`], re-identification), never by the
+    /// wider reach a walker gets, so the shot on air does not jump to
+    /// someone else.
     pub protected: bool,
     /// The primary query was removed while the subject was protected. It
     /// keeps tracking for the on-air shot and is retired as soon as it is no
@@ -157,8 +161,9 @@ impl SubjectRecord {
         self.subject.state == TrackState::Tracking
     }
 
-    /// True when expiry, eviction and displacement must skip the subject:
-    /// it is protected, pinned or hidden.
+    /// True when eviction and displacement must skip the subject: it is
+    /// protected, pinned or hidden. (Expiry spares only the protected and
+    /// the pinned: see [`crate::store`], "Capacity".)
     pub fn is_retained(&self) -> bool {
         self.protected || self.subject.pinned || self.hidden
     }

@@ -5,9 +5,10 @@
 //! returned events. After every step the model checks that:
 //!
 //! * every created id is new and larger than all earlier ones;
-//! * no protected subject is ever retired, pinned or hidden subjects are
-//!   never expired, evicted or displaced, and the bound on set-aside
-//!   subjects retires only subjects that were set aside;
+//! * no protected subject is ever retired, pinned subjects are never
+//!   expired, evicted or displaced, hidden subjects are never evicted or
+//!   displaced, and the bound on set-aside subjects retires only subjects
+//!   that were set aside;
 //! * the store never exceeds its capacity: a detection batch never takes
 //!   the slots in use above `max_subjects` (nor above what the operator
 //!   left them at), at most `max_subjects` subjects are set aside after a
@@ -198,7 +199,11 @@ fn check(
                 prop_assert!(!model.protected.contains(&id), "protected {id:?} retired");
                 let rec = before.record(id).expect("retired subject was live");
                 match reason {
-                    RetireReason::Expired | RetireReason::Evicted | RetireReason::Displaced => {
+                    // A hidden subject that stayed lost expires like any other.
+                    RetireReason::Expired => {
+                        prop_assert!(!rec.subject.pinned, "pinned {id:?} expired");
+                    }
+                    RetireReason::Evicted | RetireReason::Displaced => {
                         prop_assert!(
                             !rec.subject.pinned && !rec.hidden,
                             "retained {id:?} retired"

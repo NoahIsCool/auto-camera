@@ -137,20 +137,45 @@ fn a_member_is_at_least_half_the_height_and_mostly_inside() {
 }
 
 #[test]
-fn members_share_at_most_a_quarter_of_the_narrower_width() {
+fn members_are_at_least_half_the_wider_width_apart() {
     let outer = r(0.0, 0.0, 0.5, 0.5);
     let a = r(0.0, 0.0, 0.25, 0.5);
-    // The narrower box is 0.125 wide and shares a quarter of that with `a`.
-    let b = r(0.21875, 0.0, 0.34375, 0.5);
+    // Centres exactly half of the wider box's width apart.
+    let b = r(0.1875, 0.0, 0.3125, 0.5);
     assert_eq!(kept(&[outer, a, b]), [a, b]);
-    // One step further in and they overlap too much to be neighbours.
-    let b = r(0.2109375, 0.0, 0.3359375, 0.5);
+    // One step further in, they are one on top of the other.
+    let b = r(0.1796875, 0.0, 0.3046875, 0.5);
     assert_eq!(kept(&[outer, a, b]).len(), 3);
     // Touching and apart both count as side by side.
     let b = r(0.25, 0.0, 0.375, 0.5);
     assert_eq!(kept(&[outer, a, b]), [a, b]);
     let b = r(0.375, 0.0, 0.5, 0.5);
     assert_eq!(kept(&[outer, a, b]), [a, b]);
+}
+
+/// Two singers at one microphone overlap by almost half a body; the box
+/// around the pair is still not a person.
+#[test]
+fn a_duet_at_one_microphone_is_a_group() {
+    let left = r(0.40, 0.30, 0.50, 0.90);
+    let right = r(0.46, 0.31, 0.56, 0.90);
+    let pair = r(0.40, 0.30, 0.56, 0.90);
+    assert_eq!(kept(&[pair, left, right]), [left, right]);
+}
+
+/// A narrow tall part at the side of a body (a leg, an arm holding a
+/// stand) lies inside the upper body's width, so the two are not
+/// neighbours, however narrow the part is.
+#[test]
+fn a_narrow_part_at_the_side_of_a_body_is_not_a_neighbour() {
+    let body = r(0.40, 0.20, 0.52, 0.92);
+    let upper = r(0.40, 0.20, 0.52, 0.60);
+    let leg = r(0.47, 0.52, 0.52, 0.92);
+    let arm = r(0.40, 0.25, 0.43, 0.62);
+    for part in [leg, arm] {
+        let all = [body, upper, part];
+        assert_eq!(kept(&all), all);
+    }
 }
 
 #[test]

@@ -307,12 +307,33 @@ fn a_hidden_or_orphaned_subject_is_left_alone() {
     assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
 }
 
+/// A wrong answer for a subject on air moves the program shot onto another
+/// person, so such a subject gets no walking allowance: a box further than
+/// one width from where it was lost is a new subject.
 #[test]
-fn a_pinned_or_on_air_subject_is_found_again() {
+fn a_pinned_or_on_air_subject_is_not_given_a_walk() {
+    for flag in 0..2 {
+        let (mut s, id) = lost_at(0.3);
+        if flag == 0 {
+            s.set_pinned(id, true).unwrap();
+        } else {
+            s.set_protected(&HashSet::from([id]));
+        }
+        // 1.2 widths away: within a walk for an ordinary subject (see
+        // `a_walk_on_keeps_one_id_across_passes`), too far for this one.
+        let ev = s.ingest_detections(t(1.5), &[det("person", person(0.42, 0.5))]);
+        assert_eq!(created(&ev), vec![SubjectId(2)], "flag {flag}");
+        assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
+    }
+}
+
+#[test]
+fn a_pinned_or_on_air_subject_is_found_again_beside_where_it_was() {
     let (mut s, id) = lost_at(0.3);
     s.set_pinned(id, true).unwrap();
     s.set_protected(&HashSet::from([id]));
-    let bbox = person(0.42, 0.5);
+    // 0.9 widths away, with too little overlap to match by it.
+    let bbox = person(0.39, 0.5);
     let ev = s.ingest_detections(t(1.5), &[det("person", bbox)]);
     assert_eq!(
         ev,

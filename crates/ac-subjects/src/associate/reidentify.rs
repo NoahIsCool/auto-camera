@@ -48,6 +48,11 @@
 //!   detected on the way, so a box further off is somebody else. Without
 //!   that limit a speaker who walks off on one side could hand their
 //!   subject to whoever walks on from the other side a few seconds later.
+//!   A subject that is on air or pinned gets the one width at once and no
+//!   more: a wrong answer there moves the program shot, or the operator's
+//!   pin, onto another person in front of the audience, so only a
+//!   detection right beside where it was lost brings it back; anything
+//!   further away is admitted as a new subject for the operator to choose.
 //!
 //! Detections and subjects are then paired like in matching, with the
 //! gated optimal assignment of [`crate::assignment`]: as many pairs as the
@@ -202,7 +207,13 @@ fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
         return None;
     }
     let elapsed = pts.saturating_sub(rec.last_seen).as_secs_f64();
-    let reach = REST + WALK * elapsed.min(WALK_CREDIT);
+    // No walk for a subject on air or pinned (module docs, "Within a walk").
+    let walk = if rec.protected || rec.subject.pinned {
+        0.0
+    } else {
+        WALK * elapsed.min(WALK_CREDIT)
+    };
+    let reach = REST + walk;
     let widths = (now.center().x - was.center().x).abs() / wide;
     (widths <= reach).then_some(widths)
 }
