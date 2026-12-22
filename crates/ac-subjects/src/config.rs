@@ -9,9 +9,10 @@
 //! observe, about once a second, has three seconds before it is lost (see
 //! [`crate::store`], "Two clocks"). For four seconds after it was lost, a
 //! subject can be re-identified by a detection within a walk of it. At
-//! capacity a newcomer displaces a subject of its own query that it
-//! outscores by 0.05 (see [`crate::associate`], re-identification and
-//! admission).
+//! capacity a newcomer displaces a subject of its own query when it beats
+//! the best score that query gave the subject in the last ten seconds by
+//! 0.05 (see [`crate::associate`], re-identification and admission, and
+//! [`crate::scores`]).
 //!
 //! The soft cap is 12, not the 8 the store started with. A real stage
 //! holds more than its performers: audience heads, photos on a projection
@@ -83,11 +84,16 @@ pub struct StoreConfig {
     pub track_min_confidence: f32,
     /// At capacity, with no lost subject to evict, a newcomer displaces an
     /// unretained tracking subject of its own query when it beats the
-    /// score that query last gave the subject by at least this much, in
-    /// `0.0..=1.0`. The margin keeps two near-equal boxes from taking
-    /// turns. Scores of different queries are never compared, a subject's
-    /// alias queries included: they are on different scales.
+    /// score that subject defends by at least this much, in `0.0..=1.0`.
+    /// The margin keeps two near-equal boxes from taking turns. Scores of
+    /// different queries are never compared, a subject's alias queries
+    /// included: they are on different scales.
     pub displace_margin: f32,
+    /// A subject defends the best score its primary query gave it within
+    /// this long, so that one poor look (someone walked in front of it)
+    /// does not cost it its slot ([`crate::scores`]). Zero leaves only the
+    /// newest score.
+    pub score_memory: Duration,
 }
 
 impl Default for StoreConfig {
@@ -104,6 +110,7 @@ impl Default for StoreConfig {
             reidentify_within: Duration::from_secs(4),
             track_min_confidence: 0.5,
             displace_margin: 0.05,
+            score_memory: Duration::from_secs(10),
         }
     }
 }

@@ -53,12 +53,14 @@ pub mod config;
 pub mod event;
 pub mod observation;
 pub mod record;
+pub mod scores;
 pub mod store;
 
 pub use config::{HARD_CAP, StoreConfig};
 pub use event::{RetireReason, StoreError, StoreEvent};
 pub use observation::{Detection, TrackObservation};
 pub use record::SubjectRecord;
+pub use scores::OwnScores;
 pub use store::SubjectStore;
 
 #[cfg(test)]

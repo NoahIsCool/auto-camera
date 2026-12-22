@@ -129,7 +129,7 @@ fn a_subject_lost_too_long_ago_is_not_revived() {
 }
 
 #[test]
-fn a_tracking_subject_is_never_taken_over() {
+fn a_subject_something_vouches_for_is_never_taken_over() {
     // The tracker holds subject 1 where it is; a box 1.5 widths away is
     // somebody else.
     let mut s = store();
@@ -140,17 +140,64 @@ fn a_tracking_subject_is_never_taken_over() {
     let ev = s.ingest_detections(t(1.0), &[det("person", person(0.45, 0.5))]);
     assert_eq!(created(&ev), vec![SubjectId(2)]);
     assert!((cx(&s, id) - 0.3).abs() < 1e-9);
-    // Nor is one without a tracker, which only looks frozen: it is still
-    // tracking until its own, longer window runs out.
+    // Nor is one without a tracker that the same batch found where it
+    // was: only the detector observes it, and the detector has just said
+    // where it is. The order of the two boxes does not matter.
+    for other_first in [true, false] {
+        let mut s = store();
+        s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+        s.tracker_failed(id);
+        s.tick(t(2.0));
+        assert!(s.record(id).unwrap().is_untracked());
+        let mut pass = vec![
+            det("person", person(0.3, 0.5)),
+            det("person", person(0.45, 0.5)),
+        ];
+        if other_first {
+            pass.reverse();
+        }
+        let ev = s.ingest_detections(t(2.0), &pass);
+        assert_eq!(created(&ev), vec![SubjectId(2)]);
+        assert!(recovered(&ev).is_empty());
+        assert!((cx(&s, id) - 0.3).abs() < 1e-9);
+        assert!((cx(&s, SubjectId(2)) - 0.45).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_subject_nothing_follows_goes_with_the_box_that_turned_up_near_by() {
+    // The same subject without a tracker, and a batch that finds nothing
+    // where it was: the box 1.5 widths away is where it went. Until the
+    // store took such a subject along, this was a second subject, and the
+    // first one framed an empty spot until it was lost.
     let mut s = store();
     s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = SubjectId(1);
     s.tracker_failed(id);
     s.tick(t(2.0));
-    assert!(s.record(id).unwrap().is_tracking());
     let ev = s.ingest_detections(t(2.0), &[det("person", person(0.45, 0.5))]);
-    assert_eq!(created(&ev), vec![SubjectId(2)]);
+    assert!(created(&ev).is_empty(), "{ev:?}");
+    // It never was lost, so it is not reported as found again; its
+    // tracker gets another try at the new place.
     assert!(recovered(&ev).is_empty());
-    assert!((cx(&s, id) - 0.3).abs() < 1e-9);
+    assert!(ev.contains(&StoreEvent::NeedsTrackerStart {
+        id,
+        bbox: person(0.45, 0.5),
+        pts: t(2.0)
+    }));
+    assert!((cx(&s, id) - 0.45).abs() < 1e-9);
+    assert_eq!(s.record(id).unwrap().last_detected, t(2.0));
+    // A result about the frame of its last look, or an older one, says
+    // nothing about where it went: a box right beside it, within the one
+    // width given at once, is somebody else.
+    for late in [1.0, 0.5] {
+        let mut s = store();
+        s.ingest_detections(t(1.0), &[det("person", person(0.3, 0.5))]);
+        s.tracker_failed(id);
+        let ev = s.ingest_detections(t(late), &[det("person", person(0.38, 0.5))]);
+        assert_eq!(created(&ev), vec![SubjectId(2)], "{late}");
+        assert!((cx(&s, id) - 0.3).abs() < 1e-9);
+    }
 }
 
 /// A store with two subjects of "person" at `person(0.2, 0.5)` (id 1) and
@@ -297,12 +344,13 @@ fn a_hidden_or_orphaned_subject_is_left_alone() {
     assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
     assert!(!s.record(SubjectId(2)).unwrap().hidden);
     // An orphan (its query was removed while it was on air) matches
-    // nothing any more.
+    // nothing any more, not even a box right beside where it was lost,
+    // which would bring back any other subject on air.
     let (mut s, id) = lost_at(0.3);
     s.set_protected(&HashSet::from([id]));
     s.remove_query(&q("person"));
     assert!(s.record(id).unwrap().orphaned);
-    let ev = s.ingest_detections(t(1.5), &[det("person", person(0.42, 0.5))]);
+    let ev = s.ingest_detections(t(1.5), &[det("person", person(0.38, 0.5))]);
     assert_eq!(created(&ev), vec![SubjectId(2)]);
     assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
 }
@@ -439,6 +487,103 @@ fn travel_is_measured_in_widths_of_the_wider_box() {
     };
     let widths = travel(&rec, &clean, t(0.1)).expect("within 1.3 widths");
     assert!((widths - 1.25).abs() < 1e-9, "{widths}");
+}
+
+/// `det` as the association phases see it.
+fn cleaned(det: &crate::Detection) -> Clean<'_> {
+    Clean {
+        query: &det.query,
+        bbox: det.bbox,
+        extent: det.extent,
+        score: det.score,
+    }
+}
+
+#[test]
+fn a_box_narrower_than_a_bearer_travels_at_the_bearers_width() {
+    // A microphone 0.008 of the frame wide.
+    let mic = |x: f64| Rect::new(x, 0.5, 0.008, 0.05);
+    let rec = record_at(mic(0.3));
+    // Found 0.05 further along a second later: 6.25 of its own widths,
+    // more than anything walks in a second, but 2.5 widths of the
+    // narrowest bearer.
+    let moved = det("person", mic(0.35));
+    let widths = travel(&rec, &cleaned(&moved), t(1.0)).expect("a bearer's walk");
+    assert!((widths - 0.05 / BEARER_WIDTH).abs() < 1e-9, "{widths}");
+    // The reach is that bearer's too: four of its widths after a second,
+    // seven after two or more, one at once.
+    for (elapsed, dx, found) in [
+        (1.0, 0.079, true),
+        (1.0, 0.081, false),
+        (2.0, 0.139, true),
+        (2.0, 0.141, false),
+        (9.0, 0.139, true),
+        (9.0, 0.141, false),
+        (0.0, 0.019, true),
+        (0.0, 0.021, false),
+    ] {
+        let moved = det("person", mic(0.3 + dx));
+        let widths = travel(&rec, &cleaned(&moved), t(elapsed));
+        assert_eq!(widths.is_some(), found, "{elapsed} s, {dx}");
+    }
+    // To the left as well as to the right.
+    let moved = det("person", mic(0.25));
+    assert!(travel(&rec, &cleaned(&moved), t(1.0)).is_some());
+    // A box wider than the bearer is measured in its own width, as ever.
+    let wide = |x: f64| Rect::new(x, 0.5, 0.05, 0.05);
+    let rec = record_at(wide(0.3));
+    let moved = det("person", wide(0.4));
+    let widths = travel(&rec, &cleaned(&moved), t(1.0)).expect("two widths");
+    assert!((widths - 2.0).abs() < 1e-9, "{widths}");
+    // And the wider of the two still counts when only one is that small.
+    let rec = record_at(mic(0.3));
+    let moved = det("person", Rect::new(0.36, 0.5, 0.022, 0.05));
+    let widths = travel(&rec, &cleaned(&moved), t(1.0)).expect("three widths");
+    assert!((widths - 0.067 / 0.022).abs() < 1e-9, "{widths}");
+}
+
+#[test]
+fn a_bearers_walk_is_not_given_to_a_subject_on_air_or_pinned() {
+    let mic = |x: f64| Rect::new(x, 0.5, 0.008, 0.05);
+    for on_air in [true, false] {
+        let mut rec = record_at(mic(0.3));
+        rec.protected = on_air;
+        rec.subject.pinned = !on_air;
+        // One bearer's width at once and no more, however long ago.
+        let near = det("person", mic(0.319));
+        assert!(travel(&rec, &cleaned(&near), t(2.0)).is_some());
+        let far = det("person", mic(0.321));
+        assert!(travel(&rec, &cleaned(&far), t(2.0)).is_none());
+    }
+}
+
+#[test]
+fn small_things_pass_the_level_gate_within_a_hands_lift() {
+    // A box `h` high centred at `cy`.
+    let boxed = |cy: f64, h: f64| Rect::new(0.5, cy - h / 2.0, 0.01, h);
+    // Overlap decides for boxes of any size, as it always did.
+    assert!(same_level(&boxed(0.5, 0.3), &boxed(0.55, 0.3)));
+    assert!(!same_level(&boxed(0.5, 0.3), &boxed(0.7, 0.3)));
+    assert!(same_level(&boxed(0.5, 0.05), &boxed(0.51, 0.05)));
+    // Two boxes no taller than the lift need not overlap: their centres
+    // are within it.
+    assert!(same_level(&boxed(0.5, 0.05), &boxed(0.57, 0.05)));
+    assert!(same_level(&boxed(0.57, 0.05), &boxed(0.5, 0.05)));
+    assert!(!same_level(&boxed(0.5, 0.05), &boxed(0.59, 0.05)));
+    assert!(!same_level(&boxed(0.59, 0.05), &boxed(0.5, 0.05)));
+    // A box taller than the lift is not something in a hand, whichever
+    // of the two it is.
+    assert!(!same_level(&boxed(0.5, 0.05), &boxed(0.57, 0.1)));
+    assert!(!same_level(&boxed(0.57, 0.1), &boxed(0.5, 0.05)));
+    assert!(!same_level(&boxed(0.5, 0.1), &boxed(0.62, 0.1)));
+    // One more than twice as high as the other is another thing.
+    assert!(same_level(&boxed(0.5, 0.04), &boxed(0.56, 0.07)));
+    assert!(!same_level(&boxed(0.5, 0.03), &boxed(0.56, 0.07)));
+    assert!(!same_level(&boxed(0.56, 0.07), &boxed(0.5, 0.03)));
+    // A NaN anywhere fails the gate.
+    assert!(!same_level(&boxed(f64::NAN, 0.05), &boxed(0.5, 0.05)));
+    assert!(!same_level(&boxed(0.5, 0.05), &boxed(0.5, f64::NAN)));
+    assert!(!same_level(&boxed(0.5, f64::NAN), &boxed(0.5, f64::NAN)));
 }
 
 #[test]

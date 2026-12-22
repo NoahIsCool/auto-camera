@@ -11,10 +11,14 @@ use ac_core::{Extent, Rect, SubjectId, TrackState};
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 
+mod bystanders;
+mod crowded;
 mod extents;
+mod held;
 mod own_score;
 mod same_pass;
 mod set_aside;
+mod slots;
 
 /// A store with room for `max` subjects.
 fn capped(max: usize) -> SubjectStore {

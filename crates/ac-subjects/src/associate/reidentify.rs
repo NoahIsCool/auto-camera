@@ -16,26 +16,36 @@
 //! trail of lost subjects, each with its shots.
 //!
 //! So before admission, a detection that matched nothing may re-identify a
-//! recently lost subject by where it is instead of by overlap. This is
+//! subject that is *adrift* by where it is instead of by overlap. This is
 //! weaker evidence than overlap, and a wrong answer hands a subject (its
 //! number, its pin, a shot that may be on air) to someone else. Every gate
 //! below must therefore hold, and they are chosen so that the pair is
-//! plausibly one entity that kept walking:
+//! plausibly one entity that kept moving:
 //!
 //! * **The query.** The subject answers the detection's query, as primary
 //!   query or alias.
 //! * **The extent.** Both boxes cover the same thing (a whole person, or an
 //!   object): an instrument is not its player.
-//! * **Recently lost.** At the detection's PTS the subject has been lost
-//!   for at most `reidentify_within`. Someone who left a while ago is not
-//!   whoever comes on next.
+//! * **Adrift.** Nothing holds the subject where its entity is. Either it
+//!   is lost, and at the detection's PTS has been for at most
+//!   `reidentify_within` (someone who left a while ago is not whoever
+//!   comes on next), or it has no fast tracker and this batch, newer than
+//!   its last look, did not find it where it was ("Too small to follow",
+//!   below).
 //! * **Not hidden.** A hidden subject is left alone. A wrong answer there
 //!   would hide a performer from the operator, which costs far more than
 //!   hiding a stagehand twice.
+//! * **Not a bystander.** The detection is not of something that already
+//!   stood there, without a subject, when the subject was last seen
+//!   ([`super::bystanders`]): the microphone stand next to the one the
+//!   detector just missed is not that microphone.
 //! * **Same level** ([`LEVEL_IOU`]). The vertical extents of the two boxes
 //!   overlap by at least half of their union. That keeps the pair at the
 //!   same depth of the stage and, as a consequence, within a factor of two
-//!   in height: a head is not a body.
+//!   in height: a head is not a body. Two boxes that are both shorter than
+//!   a hand's lift ([`LIFT`]) may instead have their centres within that
+//!   lift of each other, one at most twice as high as the other ("Too
+//!   small to follow").
 //! * **Comparable width** ([`WIDTH_RATIO`]). Loose, because a walker's box
 //!   swings with the stride and an entrant's first box is cut off by the
 //!   frame edge or the wings; tight enough that a box around a whole group
@@ -48,11 +58,13 @@
 //!   detected on the way, so a box further off is somebody else. Without
 //!   that limit a speaker who walks off on one side could hand their
 //!   subject to whoever walks on from the other side a few seconds later.
-//!   A subject that is on air or pinned gets the one width at once and no
-//!   more: a wrong answer there moves the program shot, or the operator's
-//!   pin, onto another person in front of the audience, so only a
-//!   detection right beside where it was lost brings it back; anything
-//!   further away is admitted as a new subject for the operator to choose.
+//!   A box narrower than the narrowest bearer ([`BEARER_WIDTH`]) is
+//!   measured in that width instead of its own. A subject that is on air
+//!   or pinned gets the one width at once and no more: a wrong answer
+//!   there moves the program shot, or the operator's pin, onto another
+//!   person in front of the audience, so only a detection right beside
+//!   where it was lost brings it back; anything further away is admitted
+//!   as a new subject for the operator to choose.
 //!
 //! Detections and subjects are then paired like in matching, with the
 //! gated optimal assignment of [`crate::assignment`]: as many pairs as the
@@ -61,6 +73,39 @@
 //! re-identified subject recovers exactly as one matched by overlap does:
 //! it jumps to the detection, becomes tracking and its tracker is
 //! restarted there.
+//!
+//! # Too small to follow
+//!
+//! The fast tracker cannot start on a box a few pixels wide at its working
+//! size: a hand-held microphone, a far-away person at the back of a deep
+//! stage. Such a subject is observed by the detector alone, about once a
+//! second ([`crate::store`], "Two clocks"). Overlap then fails as soon as
+//! the entity moves at all, because a box ten pixels wide no longer
+//! overlaps itself five pixels on, and the subject is not lost for several
+//! passes, because a detector misses small things now and then. In
+//! between it was neither matched nor re-identified. A speaker's hand-held
+//! microphone, found at a new place on nearly every pass, was admitted as
+//! a new subject each time, in the slot of a microphone on a stand that
+//! scored a little less, and each one left a box on nothing behind: about
+//! one subject a second on a real stage, every one a shot that never
+//! moved.
+//!
+//! So a tracking subject without a tracker that the batch did not find is
+//! adrift too, from the first pass that misses it, and the detection that
+//! turned up near by takes it along. Nothing else could have followed it.
+//!
+//! Its own width is no measure of how far it goes, though. A thing that
+//! small does not walk: somebody carries it, and it moves as far as its
+//! bearer does. The store does not know the bearer, so it assumes the
+//! smallest one worth framing, someone [`BEARER_WIDTH`] of the frame wide
+//! (26 px of a 1280 px picture, a person about 90 px tall). A box narrower
+//! than that is given that bearer's walk. And a hand raises and lowers
+//! what it holds, which a walker's body does not do: two boxes both
+//! shorter than [`LIFT`] of the frame's height pass the level gate when
+//! their centres are within that lift. Both allowances are fractions of
+//! the frame, which is the one yardstick left when the box itself is not
+//! one; they are set for a stage seen whole, and in a closer shot they
+//! are merely stricter than they need be.
 //!
 //! # Units
 //!
@@ -93,16 +138,24 @@
 //!   once a second. Behind a detector that needs three seconds or more
 //!   between passes, a brisk walker is out of reach and still leaves a
 //!   lost subject per pass.
-//! * A subject without a running tracker is not lost for
-//!   `lost_after_untracked`, so it cannot be re-identified during that
-//!   time: an entity too small to track that walks out of its box is
-//!   admitted again, as before.
+//! * A thing too small to follow that moves further between two passes
+//!   than the gates allow (a hand-held microphone whose bearer strides
+//!   across a close shot) is still admitted again. If its subject was
+//!   seen only once it is dropped by that pass ([`super`], phase 7).
+//!   Otherwise the old box stays until the store loses it, or, in a full
+//!   store, gives its slot to the thing itself ([`super::admit`], "A box
+//!   on nothing goes first").
+//! * Hiding does not stick to such a thing: its hidden subject is left
+//!   alone here, so the entity is admitted again where it turns up next.
 //!
 //! # Invariants
 //!
-//! * Only a lost subject is re-identified. A tracking subject has a live
-//!   box; a detection that does not overlap it is someone else, and never
-//!   takes it over.
+//! * Only a subject adrift is re-identified. A tracking subject whose
+//!   tracker runs has a live box; a detection that does not overlap it is
+//!   someone else, and never takes it over. Nor does one take over a
+//!   subject without a tracker that the same batch found where it was.
+//! * A detection of a bystander that stood there when the subject was
+//!   last seen never re-identifies it.
 //! * A detection re-identifies at most one subject and a subject is
 //!   re-identified by at most one detection per batch.
 //! * With `reidentify_within` zero the phase does nothing.
@@ -112,7 +165,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ac_core::{QueryId, SubjectId};
+use ac_core::{QueryId, Rect, SubjectId};
 
 use super::{Batch, Clean};
 use crate::assignment::match_pairs;
@@ -131,11 +184,21 @@ const WALK: f64 = 3.0;
 /// Most seconds since the subject was last seen that count as walking:
 /// two passes of a detector running once a second.
 const WALK_CREDIT: f64 = 2.0;
+/// The width of the narrowest bearer, as a fraction of the frame's width:
+/// a box narrower than this is carried, and its travel is measured in
+/// this width instead of its own (module docs, "Too small to follow").
+const BEARER_WIDTH: f64 = 0.02;
+/// How far a hand raises or lowers what it holds between two looks, as a
+/// fraction of the frame's height; also the height below which a box
+/// counts as something held (module docs, "Too small to follow").
+const LIFT: f64 = 0.08;
+/// Largest ratio of the heights of two boxes that pass the level gate by
+/// their centres: the factor the overlap rule implies.
+const HELD_HEIGHT_RATIO: f64 = 2.0;
 
 impl SubjectStore {
-    /// Phase 6: lets the `fresh` detections re-identify recently lost
-    /// subjects, and returns those left over for admission. See the module
-    /// docs.
+    /// Phase 6: lets the `fresh` detections re-identify subjects adrift,
+    /// and returns those left over for admission. See the module docs.
     pub(super) fn reidentify(
         &mut self,
         pts: Duration,
@@ -163,11 +226,15 @@ impl SubjectStore {
                             r.aliases.contains(*query)
                         }
                     })
-                    .filter(|r| self.recently_lost(r, pts, batch))
+                    .filter(|r| self.adrift(r, pts))
                     .map(SubjectRecord::id)
                     .collect();
                 let pairs = match_pairs(rows.len(), subjects.len(), |r, c| {
-                    travel(&self.subjects[&subjects[c]], &clean[rows[r]], pts)
+                    let (rec, det) = (&self.subjects[&subjects[c]], &clean[rows[r]]);
+                    if self.stood_by(det, rec) {
+                        return None;
+                    }
+                    travel(rec, det, pts)
                 });
                 for (r, c) in pairs {
                     batch.used[rows[r]] = true;
@@ -179,31 +246,32 @@ impl SubjectStore {
     }
 
     /// True when `rec` may be re-identified by a detection made at `pts`:
-    /// it is lost, and has been for at most `reidentify_within`, it was not
-    /// observed in this batch, and it is neither hidden nor an orphan.
-    fn recently_lost(&self, rec: &SubjectRecord, pts: Duration, batch: &Batch) -> bool {
+    /// it is neither hidden nor an orphan, and nothing holds it where its
+    /// entity is. Either it is lost, and has been for at most
+    /// `reidentify_within`, or the batch missed it and it has no fast
+    /// tracker ([`SubjectRecord::missed_at`]). A subject the batch found
+    /// is neither: finding it recovers it, and is its newest look.
+    fn adrift(&self, rec: &SubjectRecord, pts: Duration) -> bool {
         let within = self.config.reidentify_within;
-        !rec.hidden
-            && !rec.orphaned
-            && !batch.observed.contains(&rec.id())
-            && rec
-                .lost_since
-                .is_some_and(|since| pts.saturating_sub(since) <= within)
+        let recently_lost = rec
+            .lost_since
+            .is_some_and(|since| pts.saturating_sub(since) <= within);
+        !rec.hidden && !rec.orphaned && (recently_lost || rec.missed_at(pts))
     }
 }
 
-/// The sideways travel from the lost subject `rec` to `det`, in widths of
-/// the wider of the two boxes, when the pair passes the geometric gates of
-/// the module docs (extent, level, width, walk); `None` when it does not.
+/// The sideways travel from the subject adrift `rec` to `det`, in widths
+/// of the wider of the two boxes or of the narrowest bearer, whichever is
+/// more, when the pair passes the geometric gates of the module docs
+/// (extent, level, width, walk); `None` when it does not.
 fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
     let (was, now) = (&rec.subject.bbox, &det.bbox);
     if rec.subject.extent != det.extent {
         return None;
     }
-    let level = span_iou((was.y, was.bottom()), (now.y, now.bottom()));
     let (narrow, wide) = (was.w.min(now.w), was.w.max(now.w));
     // Written so that a NaN fails every test.
-    if !(level >= LEVEL_IOU && wide <= WIDTH_RATIO * narrow) {
+    if !(same_level(was, now) && wide <= WIDTH_RATIO * narrow) {
         return None;
     }
     let elapsed = pts.saturating_sub(rec.last_seen).as_secs_f64();
@@ -214,8 +282,22 @@ fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
         WALK * elapsed.min(WALK_CREDIT)
     };
     let reach = REST + walk;
-    let widths = (now.center().x - was.center().x).abs() / wide;
+    let widths = (now.center().x - was.center().x).abs() / wide.max(BEARER_WIDTH);
     (widths <= reach).then_some(widths)
+}
+
+/// The level gate: the vertical extents of `was` and `now` overlap by at
+/// least [`LEVEL_IOU`] of their union, or both boxes are short enough to
+/// be something held and their centres are within a hand's [`LIFT`], one
+/// at most [`HELD_HEIGHT_RATIO`] times as high as the other. False for a
+/// NaN.
+fn same_level(was: &Rect, now: &Rect) -> bool {
+    if span_iou((was.y, was.bottom()), (now.y, now.bottom())) >= LEVEL_IOU {
+        return true;
+    }
+    let (short, tall) = (was.h.min(now.h), was.h.max(now.h));
+    let lift = (now.center().y - was.center().y).abs();
+    tall <= LIFT && lift <= LIFT && tall <= HELD_HEIGHT_RATIO * short
 }
 
 /// Intersection over union of two spans `(start, end)` on one axis; 0 when

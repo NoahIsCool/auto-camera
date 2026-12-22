@@ -20,9 +20,11 @@
 //!
 //! At capacity, with no lost subject to evict, an unretained tracking
 //! subject can also be retired directly, displaced by a newcomer that beats
-//! it ([`crate::associate`], admission). A subject the operator set aside
+//! it ([`crate::associate::admit`]). A subject the operator set aside
 //! leaves by neither road; only the bound on set-aside subjects retires it
-//! (below).
+//! (below). And a subject that one look of the detector admitted, that has
+//! no fast tracker, and that the next look does not find again is retired
+//! by that look ([`crate::associate`], phase 7).
 //!
 //! Time is the source's media clock: every call takes the PTS of the frame
 //! its inputs were computed on, and [`SubjectStore::tick`] applies the
@@ -40,7 +42,9 @@
 //! to `lost_after` it was lost for that latency on every pass and recovered
 //! by the next result, so its shots dropped out once a second. Such a
 //! subject is measured against `lost_after_untracked` instead, which spans
-//! a few detector passes.
+//! a few detector passes. When a pass does not find it where it was but
+//! finds its kind near by, it moves there
+//! ([`crate::associate`], re-identification): nothing else follows it.
 //!
 //! # Capacity
 //!
@@ -112,6 +116,7 @@ use std::time::Duration;
 
 use ac_core::{QueryId, Rect, SourceId, Subject, SubjectId, TrackState};
 
+use crate::associate::bystanders::Bystander;
 use crate::config::StoreConfig;
 use crate::event::{RetireReason, StoreError, StoreEvent};
 use crate::observation::{TrackObservation, sanitize};
@@ -128,6 +133,9 @@ pub struct SubjectStore {
     pub(crate) subjects: BTreeMap<SubjectId, SubjectRecord>,
     /// Next id to hand out; ids above `u32::MAX` are exhausted.
     pub(crate) next_id: u64,
+    /// What the detector keeps finding that has no subject
+    /// ([`crate::associate::bystanders`]), in the order first left over.
+    pub(crate) bystanders: Vec<Bystander>,
 }
 
 impl SubjectStore {
@@ -139,6 +147,7 @@ impl SubjectStore {
             config,
             subjects: BTreeMap::new(),
             next_id: 1,
+            bystanders: Vec::new(),
         })
     }
 
@@ -324,6 +333,8 @@ impl SubjectStore {
         rec.shadowed_since = None;
         rec.last_seen = rec.last_seen.max(pts);
         rec.tracker_running = true;
+        // The operator says it is there: no later pass need confirm it.
+        rec.confirmed = true;
         events.push(if was_lost {
             StoreEvent::Recovered { id }
         } else {
@@ -357,9 +368,11 @@ impl SubjectStore {
     /// orphan while it is protected, and retired otherwise (pinned and hidden
     /// subjects included: this is an operator action, not automatic). A
     /// promoted subject has no score of its new primary query until that
-    /// query matches it ([`SubjectRecord::primary_score`]): the score it
-    /// held was the removed query's.
+    /// query matches it ([`SubjectRecord::primary_score`]): the scores it
+    /// held were the removed query's. What the query found without giving
+    /// it a subject is forgotten with it.
     pub fn remove_query(&mut self, query: &QueryId) -> Vec<StoreEvent> {
+        self.bystanders.retain(|b| b.query != *query);
         let mut events = Vec::new();
         let ids: Vec<SubjectId> = self.subjects.keys().copied().collect();
         for id in ids {
@@ -370,7 +383,7 @@ impl SubjectStore {
             if rec.subject.query == *query && !rec.orphaned {
                 if let Some(first) = rec.aliases.pop_first() {
                     rec.subject.query = first;
-                    rec.primary_score = None;
+                    rec.scores.clear();
                     changed = true;
                 } else if rec.protected {
                     rec.orphaned = true;

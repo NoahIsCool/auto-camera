@@ -7,11 +7,16 @@ information has been absorbed into the normal project records.
 
 ## Production pass, 2026-12-21 and 22
 
-Branch `claude/project-thread-ihvhfg`, one pull request against `main`. It
-contains the source picker (PR #37) and the stage detection fixes (PR #38)
-and builds on them. Everything below was built and tested in the cloud on
-Linux with ffmpeg 6.1 and stand-in detectors. **None of it has run on a
-Mac, with model weights, with a camera or against a real ingest.**
+Branch `claude/project-thread-ihvhfg`, one pull request against `main`
+([#39](https://github.com/NoahIsCool/auto-camera/pull/39)). It contains the
+source picker (PR #37) and the stage detection fixes (PR #38) and builds on
+them. Everything below was built and tested in the cloud on Linux with
+ffmpeg 6.1 and stand-in detectors. On 2026-12-22 the head of that morning
+(`e2c2df7`) was also built, tested and run on Noah's Mac with OWLv2 on
+CoreML and the two stage clips; see "Mac run" below for what that found and
+what was changed since. **Still not run anywhere: a camera, the window (the
+Mac's screen was locked), a real ingest, and footage of someone walking
+onto the empty real stage.**
 
 What it changes, by what the operator sees:
 
@@ -45,16 +50,71 @@ What it changes, by what the operator sees:
   during a show, and the window says "Closing Auto Camera…" while it
   waits.
 
-To check on the Mac before a show (nothing here could be checked in the
-cloud):
+### Mac run, 2026-12-22
 
-1. The manual gates below, with the Mac's ffmpeg 7.1.
+Run headless on `e2c2df7` in a worktree under `scratch/pr39` of the Mac
+checkout, with `.runtime/showcase/{sermon,band}/wide.mp4` read from the old
+prototype folder. The report and the per-run traces are on the Mac in
+`scratch/mac-checks-pr39.md` and `scratch/pr39-run/`.
+
+- The manual gates pass with the Mac's ffmpeg 7.1, apart from two tests in
+  `ac-output/tests/recording.rs` that assumed `ulimit -f` counts 512-byte
+  blocks in every shell (bash counts 1024). The tests now measure the
+  block (2,535 of 2,537 tests passed before that fix).
+- OWLv2 on CoreML takes about 0.19 s a look, and no frame was late.
+  "a guitar" and "a microphone" get boxes of their own.
+- **Found: subjects were replaced about once a second.** On the sermon clip
+  58 detector passes created 63 subjects and retired 51 (the band clip: 25
+  and 13). Four prompts shared the twelve slots, three each, and the stage
+  has more guitars and microphones than that. The scores were steady (a
+  median change of under 0.01 from pass to pass), so it was not noise. The
+  chain, read from the store's events:
+  1. The speaker's hand-held microphone is about 10 px wide, too small for
+     the fast tracker to start on, so nothing moved its subject. Each pass
+     found it somewhere new, admitted it again in the slot of the weakest
+     microphone on a stand, and left the old box on nothing until it was
+     lost five seconds later.
+  2. When such a box was lost, its slot went to the first prompt in name
+     order with something waiting, the fourth guitar. "A microphone" then
+     took a slot back by fair share from a guitar that had done nothing,
+     and that guitar took it back a second later: two guitar subjects per
+     lost microphone.
+
+Changed since, all in `ac-subjects` (the reasons are in the module docs of
+`associate`, `associate/admit`, `associate/reidentify`,
+`associate/bystanders` and `scores`):
+
+- A subject without a tracker that a pass did not find goes with the
+  detection that turned up near by, as far as someone carrying it walks.
+- A subject seen by one look, without a tracker, is dropped by the next
+  pass that does not find it (`RetireReason::Unconfirmed`).
+- A lost subject's slot goes back to its own prompt first.
+- A newcomer must beat the best score a subject had in the last ten
+  seconds (`score_memory`), not its newest: one poor look costs nothing.
+- A newcomer entitled to a slot takes the one of a box on nothing first.
+- A thing that already stood there without a subject (the eighth
+  microphone stand) is never taken for a subject that moved.
+
+On the measured stage rebuilt as a test (`associate/tests/crowded.rs`) the
+hand-held microphone keeps one subject for a minute and no other subject
+is replaced. **The rerun on the Mac with this build is the proof that
+counts and is still to come.** Reasoned, not tuned on footage: the
+narrowest bearer (2% of the frame's width) and a hand's lift (8% of its
+height) in `associate/reidentify.rs`. Seen once and not looked into: "a
+person playing drums" matched nobody in one pass of the band clip with
+Look closer on.
+
+To check on the Mac before a show:
+
+1. Done on `e2c2df7` (above); run again on the head: the manual gates
+   below, with the Mac's ffmpeg 7.1.
 2. The real-stage footage with OWLv2: a person walking onto an empty stage
-   is framed and followed; "a guitar" and "the lectern" get boxes; with
-   "Look closer" ticked, read the time per look in the source's status
-   line (`detect 850 ms`). A look of 2.25 s or more raises the
-   slow-detector warning, and a result older than 3 s is dropped (`too
-   old` in the same line): untick the switch then.
+   is framed and followed (no such footage was at hand on 2026-12-22);
+   "a guitar" and "the lectern" get boxes; with "Look closer" ticked, read
+   the time per look in the source's status line (`detect 850 ms`). A look
+   of 2.25 s or more raises the slow-detector warning, and a result older
+   than 3 s is dropped (`too old` in the same line): untick the switch
+   then.
 3. Settings…: the audio inputs macOS lists, the detector choice, the
    output form. Sources…: cameras. Each restart keeps the prompts.
 4. Output to the real ingest: kill the encoder during a show
@@ -85,8 +145,9 @@ Not done in this pass:
   Never modify the old prototype at `/Users/nover/Documents/ChatGPT/Auto camera`.
 - The external specification is `research/lay-of-the-land.md`; architecture
   decisions are in `docs/adr/`. The [README](README.md) describes the product.
-- GitHub Actions is unavailable because of billing. Do not rerun Actions,
-  set up a runner, or repeatedly comment about CI.
+- GitHub Actions was unavailable for weeks because of billing and ran
+  again on PR #39 (2026-12-22). A green run is welcome and not the gate:
+  do not rerun Actions, set up a runner, or repeatedly comment about CI.
 - Run the manual gates below on the exact PR head before merging, with a
   merge commit. Never force-push or rewrite branch history.
 - Leave no app, ffmpeg, sidecar or test processes running.

@@ -7,14 +7,16 @@
 //! * every created id is new and larger than all earlier ones;
 //! * no protected subject is ever retired, pinned subjects are never
 //!   expired, evicted or displaced, hidden subjects are never evicted or
-//!   displaced, and the bound on set-aside subjects retires only subjects
-//!   that were set aside;
+//!   displaced, the bound on set-aside subjects retires only subjects
+//!   that were set aside, and only a subject seen once, without a tracker
+//!   and not retained, is retired as unconfirmed;
 //! * the store never exceeds its capacity: a detection batch never takes
 //!   the slots in use above `max_subjects` (nor above what the operator
 //!   left them at), at most `max_subjects` subjects are set aside after a
 //!   batch or a tick, and never more than twice `max_subjects` are live;
 //! * tracker start/stop events follow the protocol and agree with the
-//!   records (a tracker runs exactly while its subject is tracking);
+//!   records (a tracker runs only while its subject is tracking, and
+//!   whenever it is unless its last start was reported as failed);
 //! * the live set and display order match the events;
 //!
 //! and finally that replaying the same calls yields the same events.
@@ -73,6 +75,8 @@ enum Op {
     Reacquire(u32, u8, u8),
     /// Remove a query.
     RemoveQuery(usize),
+    /// The engine could not start a subject's tracker.
+    TrackerFailed(u32),
 }
 
 /// A box on a coarse grid so that random boxes often overlap.
@@ -97,6 +101,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (1u32..12, any::<bool>()).prop_map(|(id, on)| Op::Hide(id, on)),
         1 => (1u32..12, 0u8..12, 0u8..5).prop_map(|(id, c, j)| Op::Reacquire(id, c, j)),
         1 => (0..QUERIES.len()).prop_map(Op::RemoveQuery),
+        2 => (1u32..12).prop_map(Op::TrackerFailed),
     ]
 }
 
@@ -111,6 +116,8 @@ struct Model {
     live: BTreeSet<SubjectId>,
     /// Ids whose tracker runs.
     running: BTreeSet<SubjectId>,
+    /// Tracking ids whose last tracker start was reported as failed.
+    failed: BTreeSet<SubjectId>,
     /// Current protected set.
     protected: HashSet<SubjectId>,
 }
@@ -174,6 +181,16 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
             .reacquire(SubjectId(*id), cell(*c, *j), ms(model.now))
             .unwrap_or_default(),
         Op::RemoveQuery(q) => store.remove_query(&QueryId(QUERIES[*q].into())),
+        Op::TrackerFailed(id) => {
+            let id = SubjectId(*id);
+            store.tracker_failed(id);
+            // The store emits nothing: no tracker runs that could be
+            // stopped. An id that is not live is ignored.
+            if model.running.remove(&id) {
+                model.failed.insert(id);
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -212,13 +229,29 @@ fn check(
                     RetireReason::HiddenOverflow => {
                         prop_assert!(rec.is_set_aside(), "{id:?} was not set aside");
                     }
+                    RetireReason::Unconfirmed => {
+                        prop_assert!(
+                            !rec.subject.pinned && !rec.hidden,
+                            "retained {id:?} retired"
+                        );
+                        prop_assert!(
+                            rec.is_untracked() && !rec.confirmed,
+                            "{id:?} was tracked or seen twice"
+                        );
+                    }
                     RetireReason::QueryRemoved => {}
                 }
                 prop_assert!(!model.running.contains(&id), "tracker left running");
                 prop_assert!(model.live.remove(&id));
+                model.failed.remove(&id);
+            }
+            StoreEvent::Lost { .. } => {
+                prop_assert!(model.live.contains(&id), "event for dead {id:?}");
+                model.failed.remove(&id);
             }
             StoreEvent::NeedsTrackerStart { .. } => {
                 model.running.insert(id);
+                model.failed.remove(&id);
             }
             StoreEvent::NeedsTrackerStop { .. } => {
                 prop_assert!(model.running.remove(&id), "stop without start");
@@ -248,8 +281,9 @@ fn check(
         model.live.clone()
     );
     for rec in store.records() {
+        let failed = model.failed.contains(&rec.id());
         prop_assert_eq!(rec.tracker_running, model.running.contains(&rec.id()));
-        prop_assert_eq!(rec.tracker_running, rec.is_tracking());
+        prop_assert_eq!(rec.is_tracking(), rec.tracker_running || failed);
     }
     Ok(())
 }

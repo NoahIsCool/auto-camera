@@ -27,8 +27,12 @@ pub enum RetireReason {
     /// Lost and evicted to admit a new subject at capacity.
     Evicted,
     /// Tracking, but displaced at capacity by a newcomer that beat it
-    /// (`crate::associate`, admission).
+    /// (`crate::associate::admit`).
     Displaced,
+    /// Seen by one detector pass, by nothing since (it has no fast
+    /// tracker), and not found again by the next pass
+    /// (`crate::associate`, phase 7).
+    Unconfirmed,
     /// Hidden, and one more than the store keeps set aside: the operator
     /// hid more subjects than `max_subjects` (`crate::store`, "Capacity").
     HiddenOverflow,

@@ -49,72 +49,31 @@
 //!    thing, as in phase 4: the kit is not its drummer's twin on a pass
 //!    that misses the kit.
 //! 6. **Re-identification.** A detection still unmatched may be a subject
-//!    the fast tracker lost while its entity walked on: the frozen box no
-//!    longer overlaps it. It re-identifies a recently lost subject of its
-//!    query that is at the same level, of comparable size and within a
-//!    walk of it, and that subject recovers as if matched. The gates and
-//!    their reasons are in the `reidentify` submodule.
-//! 7. **Admission.** The remaining detections may create subjects. Each slot
-//!    goes to the query with the fewest subjects so far (ties by query id),
-//!    which takes its best-scoring candidate: round-robin across prompts in
-//!    score order, so one prompt cannot take every slot. At capacity, the
-//!    longest-lost subject that is not retained is evicted to make room.
-//!    Without one, the candidate *displaces* a tracking subject that is not
-//!    retained (nor admitted in this batch), if there is one it beats:
-//!    one of a query holding two or more subjects more than the
-//!    candidate's (its fair share), or one of the candidate's own query
-//!    that it outscores by `displace_margin`. Among those, the victim comes
-//!    from the query holding the most subjects, then has the lowest score
-//!    of its own primary query, then the highest id. Otherwise the
-//!    candidate is dropped.
-//!
-//!    Scores are compared within one query only. A detector scores a named
-//!    object several times higher than any person (OWLv2: 0.6 to 0.75
-//!    against 0.15 to 0.3), so between queries the higher score says
-//!    nothing about which box is the better subject. When scores were
-//!    compared across queries, "a guitar" and "a person" sharing a full
-//!    store took a slot from each other on every pass: a guitar outscored a
-//!    person, the fair-share rule gave the slot back, and two subjects and
-//!    their shots were replaced once a second. Between queries only the
-//!    counts decide, and a fair-share displacement cannot be undone by
-//!    one: it leaves the victim's query holding at least as many as the
-//!    candidate's.
-//!
-//!    The same holds inside one subject. A subject that answers two
-//!    prompts is scored by both, each on its own scale, and its newest
-//!    score ([`ac_core::Subject::confidence`]) is that of whichever
-//!    prompt found it last: on a pass where "a guitarist" misses the
-//!    guitarist and "a person" finds them, it is the alias's 0.2 and not
-//!    the guitarist's 0.7. Held against that, a subject looked weaker or
-//!    stronger than it is for its own query: a second guitarist scoring
-//!    0.4 took the first one's place, and with the prompts the other way
-//!    round a performer at 0.3 was refused by a false person whose last
-//!    score, 0.7, was an alias's. So a candidate is compared with the
-//!    score the subject's primary query gave it last
-//!    ([`SubjectRecord::primary_score`]), which a detection of an alias
-//!    never changes. A subject whose primary query has not scored it yet
-//!    (the query was an alias until the operator removed the one before
-//!    it) has nothing to be compared with: it is not displaced on score
-//!    until that query matches it, and its fair share still counts.
-//!
-//!    Capacity and every count above are in *slots*
-//!    ([`crate::store`], "Capacity"): subjects the operator set aside
-//!    (hidden, and neither pinned nor on air) hold none, so hiding a
-//!    subject frees its slot for a newcomer and a prompt is not held to
-//!    account for what the operator hid. They still take part in phases 2
-//!    to 5, which is what keeps their entity from being admitted again.
-//!    Before anything else a batch retires set-aside subjects beyond their
-//!    own bound, as [`SubjectStore::tick`] does.
-//!
-//!    Displacement exists because evicting only lost subjects let a full
-//!    store refuse every newcomer for good: on a real stage, before anyone
-//!    walks on, "a person" finds audience members, photos on the
-//!    projection screen and shadows, and the detector keeps finding them,
-//!    so they never become lost. The performer who then walks on scores
-//!    higher than any of them (a whole, lit body against a head or a
-//!    photo) and now takes the weakest one's place. The margin keeps two
-//!    near-equal boxes from taking turns, and the fair-share rule lets a
-//!    prompt with no subject in when another holds every slot.
+//!    whose entity moved on while nothing held it: the fast tracker lost
+//!    it, or the entity is too small for a tracker and this pass did not
+//!    find it where it was. It re-identifies such a subject of its query
+//!    that is at the same level, of comparable size and within a walk of
+//!    it, and that subject continues there as if matched. A detection of
+//!    something that already stood there without a subject never does.
+//!    The gates and their reasons are in the `reidentify` submodule.
+//! 7. **One look is not a subject.** A subject that only its admitting
+//!    look ever saw, that has no fast tracker to hold it since, and that
+//!    this batch (a later one) neither matched nor re-identified, is
+//!    retired at once ([`RetireReason::Unconfirmed`]), unless it is
+//!    retained. Its only observer has just looked again and not found it:
+//!    the thing moved further than the gates allow, or it never was
+//!    there. Kept, it would be a box on nothing for as long as a subject
+//!    without a tracker may go unseen, holding a slot that the same thing
+//!    needs at the place where it now is. A subject seen twice is spared:
+//!    a real thing is missed now and then, and has
+//!    `lost_after_untracked` to be found again.
+//! 8. **Admission.** The remaining detections may create subjects, fairly
+//!    across queries; at capacity one takes the slot of a lost subject, or
+//!    of a tracking one that it beats. The rules and their reasons are in
+//!    the `admit` submodule.
+//! 9. **Bystanders.** What is still left has no subject, and is
+//!    remembered as standing where it is (the `bystanders` submodule), so
+//!    that a later pass does not take it for a subject that moved there.
 //!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to
@@ -125,7 +84,7 @@
 //! object), since that is what its box now stands for; a detection older
 //! than the anchor changes nothing.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use ac_core::{Extent, QueryId, Rect, SubjectId, TrackState};
@@ -136,6 +95,8 @@ use crate::observation::{Detection, sanitize};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
 
+pub mod admit;
+pub mod bystanders;
 mod reidentify;
 
 /// Extra matching cost for a lost subject, in IoU units.
@@ -178,9 +139,12 @@ struct Batch {
 
 impl SubjectStore {
     /// Associates the detections made on the frame at `pts` with subjects,
-    /// re-identifying recently lost subjects and admitting new ones for
-    /// detections still unmatched while there is room, after retiring
-    /// set-aside subjects beyond their bound.
+    /// re-identifying subjects whose entity moved on and admitting new
+    /// ones for detections still unmatched while there is room, after
+    /// retiring set-aside subjects beyond their bound.
+    ///
+    /// `dets` is everything one detector pass found: a subject of a query
+    /// that the pass looked for and did not find counts as missed by it.
     ///
     /// See the [module documentation](crate::associate) for the phases.
     pub fn ingest_detections(&mut self, pts: Duration, dets: &[Detection]) -> Vec<StoreEvent> {
@@ -227,7 +191,9 @@ impl SubjectStore {
         }
         self.update_shadows(pts, &mut batch);
         let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
-        self.admit(pts, &clean, fresh, &mut batch);
+        self.drop_unconfirmed(pts, &mut batch);
+        let left = self.admit(pts, &clean, fresh, &mut batch);
+        self.remember(pts, &clean, &left);
         batch.events
     }
 
@@ -311,12 +277,16 @@ impl SubjectStore {
         batch.observed.insert(id);
         batch.applied.insert(id, det.bbox);
         let reseed_iou = self.config.reseed_iou;
+        let memory = self.config.score_memory;
         let rec = self.subjects.get_mut(&id).expect("matched ids are live");
         rec.subject.confidence = f64::from(det.score);
         if rec.subject.query == *det.query {
-            // An alias's score is on another scale: phase 7 compares this.
-            rec.primary_score = Some(f64::from(det.score));
+            // An alias's score is on another scale: admission compares
+            // these.
+            rec.scores.record(pts, f64::from(det.score), memory);
         }
+        // Seen again, by a look other than the one that admitted it.
+        rec.confirmed |= pts > rec.created_at;
         rec.last_seen = rec.last_seen.max(pts);
         rec.last_detected = rec.last_detected.max(pts);
         rec.shadowed_since = None;
@@ -398,146 +368,19 @@ impl SubjectStore {
         }
     }
 
-    /// Phase 7: admits the `fresh` detections fairly across queries.
-    fn admit(&mut self, pts: Duration, clean: &[Clean<'_>], fresh: Vec<usize>, batch: &mut Batch) {
-        let mut queues: BTreeMap<&QueryId, VecDeque<usize>> = BTreeMap::new();
-        for i in fresh {
-            queues.entry(clean[i].query).or_default().push_back(i);
-        }
-        for queue in queues.values_mut() {
-            // Best score first; ties keep detector order (stable sort).
-            queue
-                .make_contiguous()
-                .sort_by(|&a, &b| clean[b].score.total_cmp(&clean[a].score));
-        }
-        let mut counts: BTreeMap<&QueryId, usize> = queues
-            .keys()
-            .map(|&q| {
-                let held = |r: &&SubjectRecord| !r.is_set_aside() && r.subject.query == *q;
-                (q, self.subjects.values().filter(held).count())
-            })
+    /// Phase 7: retires the subjects that only their admitting look ever
+    /// saw, that have no fast tracker, and that the batch at `pts`, a
+    /// later one, did not find again. See the module docs.
+    fn drop_unconfirmed(&mut self, pts: Duration, batch: &mut Batch) {
+        let gone: Vec<SubjectId> = self
+            .subjects
+            .values()
+            .filter(|r| !r.confirmed && r.missed_at(pts) && !r.is_retained() && !r.orphaned)
+            .map(SubjectRecord::id)
             .collect();
-        loop {
-            let next = queues
-                .iter()
-                .filter(|(_, queue)| !queue.is_empty())
-                .map(|(&q, _)| q)
-                .min_by_key(|&q| (counts[q], q));
-            let Some(query) = next else {
-                break;
-            };
-            let i = queues
-                .get_mut(query)
-                .and_then(VecDeque::pop_front)
-                .expect("queue is non-empty");
-            let det = &clean[i];
-            if let Some(id) = self.overlapping(det, pts, batch) {
-                self.alias(id, det, pts, batch);
-                continue;
-            }
-            let exhausted = self.next_id > u64::from(u32::MAX);
-            let full = self.slots_used() >= self.config.max_subjects;
-            if exhausted || (full && !self.evict(batch) && !self.displace(det, batch)) {
-                continue;
-            }
-            if self.create(det, pts, batch) {
-                *counts.entry(query).or_default() += 1;
-            }
+        for id in gone {
+            self.retire(id, RetireReason::Unconfirmed, &mut batch.events);
         }
-    }
-
-    /// Retires the longest-lost subject that is not retained; false when
-    /// there is none.
-    fn evict(&mut self, batch: &mut Batch) -> bool {
-        let victim = self
-            .subjects
-            .values()
-            .filter(|r| !r.is_tracking() && !r.is_retained() && !r.orphaned)
-            .min_by_key(|r| (r.lost_since, r.id()))
-            .map(SubjectRecord::id);
-        match victim {
-            Some(id) => {
-                self.retire(id, RetireReason::Evicted, &mut batch.events);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Retires a tracking subject that `det` beats, to make room for it;
-    /// false when there is none. See the module docs, phase 7.
-    fn displace(&mut self, det: &Clean<'_>, batch: &mut Batch) -> bool {
-        let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
-        for r in self.subjects.values().filter(|r| !r.is_set_aside()) {
-            *counts.entry(&r.subject.query).or_default() += 1;
-        }
-        let mine = counts.get(det.query).copied().unwrap_or(0);
-        let margin = f64::from(self.config.displace_margin);
-        let score = f64::from(det.score);
-        let victim = self
-            .subjects
-            .values()
-            .filter(|r| {
-                r.is_tracking()
-                    && !r.is_retained()
-                    && !r.orphaned
-                    && !batch.created.contains(&r.id())
-            })
-            .filter_map(|r| {
-                let theirs = counts[&r.subject.query];
-                let fair_share = theirs > mine + 1;
-                // Scores of different queries are on different scales, so
-                // the candidate is held against what its own query gave
-                // the subject, not against the subject's newest score,
-                // which may be an alias's.
-                let same_query = r.subject.query == *det.query;
-                let outscored =
-                    same_query && r.primary_score.is_some_and(|own| score >= own + margin);
-                // A subject its own query has not scored is the last to go.
-                let own = r.primary_score.unwrap_or(f64::INFINITY);
-                (fair_share || outscored).then_some((theirs, own, r.id()))
-            })
-            // Most subjects, then the lowest score, then the newest.
-            .min_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)))
-            .map(|(_, _, id)| id);
-        match victim {
-            Some(id) => {
-                self.retire(id, RetireReason::Displaced, &mut batch.events);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Admits a new subject for `det`; false once ids are exhausted.
-    fn create(&mut self, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
-        let Ok(raw) = u32::try_from(self.next_id) else {
-            return false;
-        };
-        self.next_id += 1;
-        let id = SubjectId(raw);
-        let rec = SubjectRecord::new(
-            id,
-            self.source.clone(),
-            det.query.clone(),
-            det.bbox,
-            det.extent,
-            det.score,
-            pts,
-        );
-        self.subjects.insert(id, rec);
-        batch.created.insert(id);
-        batch.observed.insert(id);
-        batch.applied.insert(id, det.bbox);
-        batch
-            .events
-            .push(StoreEvent::Created { id, bbox: det.bbox });
-        batch.events.push(StoreEvent::NeedsTrackerStart {
-            id,
-            bbox: det.bbox,
-            pts,
-        });
-        true
     }
 }
 

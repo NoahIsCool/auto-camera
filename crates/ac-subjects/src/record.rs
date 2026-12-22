@@ -21,10 +21,21 @@
 //! times higher than any person), so this value jumps between scales from
 //! one pass to the next, depending on which prompt found the subject.
 //! Nothing may be decided by comparing it with another score. The record
-//! therefore also keeps [`SubjectRecord::primary_score`], the newest score
-//! the subject's *primary* query gave it, which is the one value that can
+//! therefore also keeps the scores the subject's *primary* query gave it
+//! lately ([`SubjectRecord::scores`], with
+//! [`SubjectRecord::primary_score`] the newest), the only values that can
 //! be compared with a new detection of that query
-//! ([`crate::associate`], admission).
+//! ([`crate::associate`], admission; [`crate::scores`] for why it is the
+//! best of them, not the newest, that a newcomer must beat).
+//!
+//! # Confirmed
+//!
+//! A subject starts as one look of the detector. It is *confirmed* once
+//! something saw it a second time: a later detection matched or
+//! re-identified it, or the operator placed it. Until then, a subject that
+//! nothing but the detector observes (its fast tracker could not start) is
+//! dropped by the first pass that does not find it again
+//! ([`crate::associate`], phase 7).
 //!
 //! # Motion model
 //!
@@ -51,6 +62,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ac_core::{Extent, Point, QueryId, Rect, SourceId, Subject, SubjectId, TrackState};
+
+use crate::scores::OwnScores;
 
 /// Time constant of the velocity filter, in seconds.
 const VELOCITY_TIME_CONSTANT: f64 = 0.3;
@@ -111,14 +124,16 @@ pub struct SubjectRecord {
     pub last_detected: Duration,
     /// PTS at which the subject became lost, while it is lost.
     pub lost_since: Option<Duration>,
-    /// The score the subject's primary query gave it: that of the newest
-    /// detection of that query applied to the subject. Detections of its
-    /// alias queries never change it (module docs, "Two scores"). `None`
-    /// while the primary query has not scored the subject: that query was
-    /// an alias until the one before it was removed
+    /// The scores the subject's primary query gave it lately. Detections
+    /// of its alias queries never change them (module docs, "Two scores").
+    /// Empty while the primary query has not scored the subject: that
+    /// query was an alias until the one before it was removed
     /// ([`SubjectStore::remove_query`](crate::SubjectStore::remove_query)),
     /// and has not matched the subject since.
-    pub primary_score: Option<f64>,
+    pub scores: OwnScores,
+    /// Something saw the subject again after the look that admitted it
+    /// (module docs, "Confirmed").
+    pub confirmed: bool,
     /// Motion model.
     pub(crate) motion: Motion,
     /// First detection batch at which the subject was unmatched while sitting
@@ -163,7 +178,8 @@ impl SubjectRecord {
             last_seen: pts,
             last_detected: pts,
             lost_since: None,
-            primary_score: Some(f64::from(score)),
+            scores: OwnScores::of(pts, f64::from(score)),
+            confirmed: false,
             motion: Motion {
                 box_pts: pts,
                 anchor: bbox,
@@ -182,6 +198,32 @@ impl SubjectRecord {
     /// True while the subject is tracking (not lost).
     pub fn is_tracking(&self) -> bool {
         self.subject.state == TrackState::Tracking
+    }
+
+    /// The newest score the subject's primary query gave it, if that query
+    /// has scored it (module docs, "Two scores").
+    pub fn primary_score(&self) -> Option<f64> {
+        self.scores.newest()
+    }
+
+    /// True when nothing but the detector observes the subject: it is
+    /// tracking and its fast tracker is not running (its start failed,
+    /// usually because the box is too small to follow).
+    pub fn is_untracked(&self) -> bool {
+        self.is_tracking() && !self.tracker_running
+    }
+
+    /// True when a detection batch computed on the frame at `pts` missed
+    /// the subject and nothing else observes it: its fast tracker is not
+    /// running, and the frame is later than its last look. Its box may be
+    /// on nothing by now.
+    ///
+    /// Meaningful once the batch's matching has run, which makes `pts` the
+    /// last look of every subject the batch found. A batch about an older
+    /// frame, or the same one, says nothing about where the subject is
+    /// now, so it misses no one.
+    pub fn missed_at(&self, pts: Duration) -> bool {
+        self.is_untracked() && pts > self.last_seen
     }
 
     /// True when eviction and displacement must skip the subject: it is
@@ -299,6 +341,25 @@ mod tests {
 
     fn at(s: f64) -> Duration {
         Duration::from_secs_f64(s)
+    }
+
+    #[test]
+    fn a_batch_misses_only_a_subject_nothing_else_observes() {
+        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
+        // Its tracker runs: no batch misses it.
+        assert!(!r.is_untracked() && !r.missed_at(at(1.0)));
+        r.tracker_running = false;
+        assert!(r.is_untracked());
+        // Without one, a batch later than its last look does; one about
+        // that frame or an older one does not.
+        assert!(r.missed_at(at(1.0)) && !r.missed_at(Duration::ZERO));
+        r.last_seen = at(2.0);
+        assert!(!r.missed_at(at(1.0)) && !r.missed_at(at(2.0)));
+        assert!(r.missed_at(at(2.5)));
+        // A lost subject is not observed by anything any more: there is
+        // nothing to miss.
+        r.subject.state = TrackState::Lost;
+        assert!(!r.is_untracked() && !r.missed_at(at(9.0)));
     }
 
     #[test]

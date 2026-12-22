@@ -33,7 +33,7 @@ fn found_by_two(primary: &str, score: f32, alias: &str, alias_score: f32) -> Sub
     assert!(rec.aliases.contains(&q(alias)), "{rec:?}");
     // Found by both prompts in one pass, it is scored by its own.
     assert_eq!(rec.subject.confidence, f64::from(score));
-    assert_eq!(rec.primary_score, Some(f64::from(score)));
+    assert_eq!(rec.primary_score(), Some(f64::from(score)));
     s
 }
 
@@ -54,7 +54,7 @@ fn a_subject_last_found_by_a_lower_scoring_alias_keeps_its_own_score() {
         f64::from(0.20_f32),
         "the newest score is the alias's"
     );
-    assert_eq!(rec.primary_score, Some(f64::from(0.70_f32)));
+    assert_eq!(rec.primary_score(), Some(f64::from(0.70_f32)));
     assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
     // A guitarist who beats that own score by the margin does take the
     // slot, whatever "person" said last.
@@ -126,7 +126,7 @@ fn a_promoted_subject_is_not_displaced_on_score_until_its_new_query_scores_it() 
     s.remove_query(&q("person"));
     let rec = s.record(SubjectId(1)).expect("promoted, not retired");
     assert_eq!(rec.subject.query, q("guitarist"));
-    assert_eq!(rec.primary_score, None);
+    assert_eq!(rec.primary_score(), None);
     // A pass that misses it and finds another guitarist: with nothing to
     // compare, nobody is displaced.
     let ev = s.ingest_detections(t(2.0), &[scored("guitarist", there(), 0.50)]);
@@ -140,7 +140,7 @@ fn a_promoted_subject_is_not_displaced_on_score_until_its_new_query_scores_it() 
     let ev = s.ingest_detections(t(3.0), &pass);
     assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
     assert_eq!(
-        s.record(SubjectId(1)).unwrap().primary_score,
+        s.record(SubjectId(1)).unwrap().primary_score(),
         Some(f64::from(0.70_f32))
     );
     let pass = [
