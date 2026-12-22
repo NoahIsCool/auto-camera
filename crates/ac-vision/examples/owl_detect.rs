@@ -21,6 +21,11 @@
 //! normalized source coordinates. Set `AC_OWL_CPU=1` to skip CoreML and
 //! `AC_OWL_THRESHOLD` to change the object score threshold (default 0.3;
 //! prompts that only describe people use the person threshold, 0.15).
+//!
+//! A pass over a wide frame also looks at its tiles (`ac_vision::owl::tiles`),
+//! one more inference each; the number per pass is printed. Set
+//! `AC_OWL_TILES=off` to look at the whole frame only, and run both ways on
+//! the same frames to see what the tiles find and what they cost.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use ac_core::SourceId;
 use ac_media::VideoFrame;
+use ac_vision::owl::tiles::{Tiling, tile_count};
 use ac_vision::{Detector, OnnxOwlDetector, OwlConfig, OwlModel, PromptQuery};
 
 /// Prints usage and exits with status 2.
@@ -85,6 +91,10 @@ fn main() {
     {
         config.score_threshold = t;
     }
+    if std::env::var("AC_OWL_TILES").is_ok_and(|t| t == "off") {
+        config.tiles = Tiling::Off;
+    }
+    let inferences = 1 + tile_count(width, height, config.input_size, config.tiles);
     let started = Instant::now();
     let mut detector = OnnxOwlDetector::load(model_in(&dir), &dir.join("tokenizer.json"), config)
         .unwrap_or_else(|e| {
@@ -97,6 +107,7 @@ fn main() {
         detector.provider(),
         ms(started.elapsed())
     );
+    println!("{inferences} inference(s) per pass over a {width}x{height} frame");
     for q in &queries {
         println!("{} = {:?}", q.id.0, q.prompt);
     }
