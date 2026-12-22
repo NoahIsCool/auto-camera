@@ -40,7 +40,8 @@
 //!   applied to one.
 //! * At most one form is open: a press that comes while one is open is
 //!   dropped.
-//! * A form that holds unsaved changes is closed only by its own buttons.
+//! * A click beside a form or Escape never closes a form that holds
+//!   unsaved changes: its own buttons do.
 
 use eframe::egui;
 

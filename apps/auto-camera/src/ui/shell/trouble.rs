@@ -81,8 +81,11 @@ pub const STOPPED: &str = "The studio did not start with the change, and it did 
                            again as it was before either. No studio is running now.";
 /// What that card says of the studio file when it was put back.
 pub const FILE_AS_BEFORE: &str = "The studio file is as it was before the change.";
-/// What that card says of what the stopped engine held.
-pub const SHOW_NOT_KEPT: &str = "The prompts and choices made in the window were not kept.";
+/// What that card says of what the stopped engine held: it is gone with
+/// the engine, and a studio started from the card opens as a launch does,
+/// with the show Save show wrote, if any.
+pub const SHOW_NOT_KEPT: &str = "The prompts and choices made in the window were not kept, \
+                                 except what Save show had saved.";
 
 /// What stands in the way; it decides the exit status of a window closed
 /// on the card.
