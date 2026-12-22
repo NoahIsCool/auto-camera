@@ -329,7 +329,11 @@ is missing) removes its empty trace, so the same command works once the
 cause is fixed. A source that cannot be opened does not stop the engine (it
 starts offline and is retried, see "Studio configuration"), so a run with a
 missing file ticks and, like every run that ticked, keeps its trace: move
-or remove it before running the same command again.
+or remove it before running the same command again. Quitting never waits
+on a trace: an engine that hangs is given up after half a minute, and its
+trace (and detection log) is closed a few seconds later with every line
+written before the hang; the app says that the file was cut short and
+exits with status 1.
 
 ### Recorded detections and the eval runner
 

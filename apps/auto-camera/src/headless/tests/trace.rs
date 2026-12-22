@@ -1,8 +1,10 @@
 //! Headless runs with `--trace`: a line for every tick, a trace file that
-//! cannot be created failing the run before the engine starts, and no
-//! empty trace left behind by an engine that does not start.
+//! cannot be created failing the run before the engine starts, no empty
+//! trace left behind by an engine that does not start, and a trace whose
+//! engine was left behind closed without holding the run.
 
 use super::*;
+use ac_engine::TraceRecord;
 
 /// Run options with a trace at `trace`.
 fn traced(seconds: f64, trace: &Path) -> HeadlessOptions {
@@ -103,4 +105,43 @@ fn a_run_whose_engine_does_not_start_leaves_no_trace_behind() {
         assert!(!leftover, "attempt {attempt} left its empty trace");
         assert!(s.trace.is_none());
     }
+}
+
+/// What a cut trace adds to a run's failures.
+const CUT: &str = "the trace failed: the trace was cut short: the engine writing it did not stop";
+
+#[test]
+fn the_summary_names_the_first_failure_and_the_log_gets_the_rest() {
+    let mut said = Vec::new();
+    let mut log = |note: &str| said.push(note.to_owned());
+    // Nothing failed, or one thing did: nothing more to say.
+    assert_eq!(first(None, None, &mut log), None);
+    assert_eq!(first(Some("a".into()), None, &mut log), Some("a".into()));
+    assert_eq!(first(None, Some("b".into()), &mut log), Some("b".into()));
+    // Two things failed: the summary keeps the first, the log gets the
+    // second.
+    assert_eq!(
+        first(Some("a".into()), Some("b".into()), &mut log),
+        Some("a".into())
+    );
+    assert_eq!(said, ["b"]);
+}
+
+#[test]
+fn a_trace_whose_engine_was_left_behind_is_closed_and_fails_the_run() {
+    let path = temp_path("left-behind.jsonl");
+    // A sender that never goes, as the one a hung engine thread keeps.
+    let (file, tx) = TraceFile::<TraceRecord>::create(&path).unwrap();
+    let mut said = Vec::new();
+    let mut log = |note: &str| said.push(note.to_owned());
+    let started = Instant::now();
+    let (summary, error) = finish_trace(Some(file), 0, None, &mut log);
+    let limit = crate::trace::LEFT_OPEN + Duration::from_secs(20);
+    assert!(started.elapsed() < limit, "the run goes on");
+    let _ = std::fs::remove_file(&path);
+    let summary = summary.expect("the summary reports the trace");
+    assert_eq!((summary.records, summary.missing), (0, 0));
+    assert_eq!(error.as_deref(), Some(CUT));
+    assert!(said.is_empty(), "{said:?}");
+    drop(tx);
 }

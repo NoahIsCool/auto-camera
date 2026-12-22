@@ -68,6 +68,14 @@
 //! `--record-detections PATH` writes every detector pass the engine
 //! applied the same way ([`detections`]), for the eval runner to replay.
 //!
+//! Quitting does not wait for an engine that will not stop. The engine's
+//! own shutdown gives a hung engine thread up after half a minute and
+//! says so on stderr and in the log; the thread keeps the trace's and the
+//! detection log's channels open, so the wait for their last lines is
+//! bounded too ([`trace::LEFT_OPEN`]): each file is closed with what the
+//! engine wrote before it hung, the app says that it was cut short, and
+//! the run ends with status 1.
+//!
 //! On macOS the system is kept awake while output runs in the window, and
 //! for the whole of a headless run ([`awake`]); elsewhere a note on stderr
 //! and in the log says it is not.
@@ -284,9 +292,10 @@ fn run_window(
     };
     let unloaded = matches!(start, ui::Start::Unloaded(_));
     let result = ui::run(start, setup, quit.clone());
-    // The window's engine has stopped, and its senders with it. A window
-    // in which no engine started (it did not open, or stayed on its
-    // trouble card) leaves no empty trace or log behind.
+    // The window's engine has stopped, and its senders with it; an engine
+    // that would not stop was left behind, and the writers do not wait on
+    // it for long. A window in which no engine started (it did not open,
+    // or stayed on its trouble card) leaves no empty trace or log behind.
     let ticked = result.as_ref().is_ok_and(|ended| ended.started);
     let report = trace.map(|t| match ticked {
         true => t.finish(),

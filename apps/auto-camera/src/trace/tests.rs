@@ -1,9 +1,10 @@
 //! The trace writer: one line per record, never over an existing file, a
-//! write error that ends the trace, an empty trace discarded, and an engine
-//! traced through [`attach`].
+//! write error that ends the trace, an empty trace discarded, a channel
+//! that stays open (an engine left behind) cutting the trace short instead
+//! of holding the app, and an engine traced through [`attach`].
 
 use std::io;
-use std::time::Duration;
+use std::sync::mpsc::TrySendError;
 
 use ac_engine::{Engine, MonitorSettings, StudioConfig};
 use ac_eval::trace::SwitcherTrace;
@@ -150,6 +151,7 @@ fn a_write_error_stops_the_writer() {
             room: line + 1,
             bad_flush: false,
         },
+        &AtomicBool::new(false),
     );
     assert_eq!(report.lines, 1);
     assert_eq!(
@@ -163,6 +165,7 @@ fn a_write_error_stops_the_writer() {
             room: usize::MAX,
             bad_flush: true,
         },
+        &AtomicBool::new(false),
     );
     // The record that failed is gone; the other two are written, then the
     // flush fails.
@@ -171,6 +174,95 @@ fn a_write_error_stops_the_writer() {
         report.error.as_deref(),
         Some("cannot write the trace: disk gone")
     );
+}
+
+/// What a report says of a trace whose channel stayed open.
+const CUT: &str = "the trace was cut short: the engine writing it did not stop";
+
+#[test]
+fn a_channel_left_open_cuts_the_trace_short_with_every_line_written() {
+    let path = temp_path("held.jsonl");
+    let (file, tx) = TraceFile::create(&path).unwrap();
+    let sent: Vec<TraceRecord> = (1..=3).map(record).collect();
+    for r in &sent {
+        tx.send(r.clone()).unwrap();
+    }
+    // The sender stays, as with an engine thread that was left behind: a
+    // wait for the channel to close would never end.
+    let started = Instant::now();
+    let report = file.finish_within(Duration::from_millis(20));
+    assert!(started.elapsed() < Duration::from_secs(20), "it returns");
+    assert_eq!(report.lines, 3);
+    assert_eq!(report.error.as_deref(), Some(CUT));
+    // Every line sent is in the file, flushed.
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(ac_eval::parse_trace(&text), Ok(sent));
+    // The writer is gone, which ends the tracing of whoever held on.
+    assert!(matches!(
+        tx.try_send(record(4)),
+        Err(TrySendError::Disconnected(_))
+    ));
+}
+
+#[test]
+fn a_channel_that_closes_in_time_is_not_cut_however_short_the_wait() {
+    let path = temp_path("closed.jsonl");
+    let (file, tx) = TraceFile::create(&path).unwrap();
+    for tick in 1..=5 {
+        tx.send(record(tick)).unwrap();
+    }
+    drop(tx);
+    // Told to stop at once, with records still queued: they are written,
+    // and the close that follows them is an ordinary end.
+    let report = file.finish_within(Duration::ZERO);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        report,
+        TraceReport {
+            lines: 5,
+            error: None
+        }
+    );
+}
+
+#[test]
+fn a_writer_told_to_stop_writes_what_is_queued_first() {
+    let (tx, rx) = sync_channel(8);
+    for tick in 1..=4 {
+        tx.send(record(tick)).unwrap();
+    }
+    let mut out = Vec::new();
+    let report = write_lines(&rx, &mut out, &AtomicBool::new(true));
+    assert_eq!(report.lines, 4);
+    assert_eq!(report.error.as_deref(), Some(CUT));
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(
+        ac_eval::parse_trace(&text),
+        Ok((1..=4).map(record).collect())
+    );
+    // What went wrong with the file itself is said before the cut.
+    tx.send(record(5)).unwrap();
+    let full = Full {
+        room: usize::MAX,
+        bad_flush: true,
+    };
+    let report = write_lines(&rx, full, &AtomicBool::new(true));
+    assert_eq!(report.lines, 1);
+    assert_eq!(
+        report.error.as_deref(),
+        Some("cannot write the trace: disk gone")
+    );
+    // A writer that was not told waits on, for as long as a sender is left.
+    let waiting = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let told = &waiting;
+        let writer = scope.spawn(move || write_lines(&rx, io::sink(), told));
+        std::thread::sleep(POLL * 3);
+        assert!(!writer.is_finished(), "nothing told it to stop");
+        drop(tx);
+        assert_eq!(writer.join().unwrap().error, None);
+    });
 }
 
 #[test]

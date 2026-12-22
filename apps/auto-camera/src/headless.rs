@@ -42,6 +42,13 @@
 //!    that never appeared) fails it, with what kept it offline
 //!    ([`never_delivered`]), instead of passing unseen.
 //!
+//! The run ends even when its engine does not: a shutdown that gives a
+//! hung engine up fails the run, and the trace and the detection log that
+//! engine still holds open are closed a few seconds later with what it
+//! wrote before it hung ([`trace::LEFT_OPEN`]). The summary's `error`
+//! names the first thing that failed; what failed after it (the shutdown,
+//! a trace cut short) goes to stderr and the log ([`first`]).
+//!
 //! A termination signal (Ctrl-C, `SIGTERM`, `SIGHUP`) ends whichever phase
 //! is running; the engine is then shut down as after a normal run (which
 //! also finishes a running recording and ends the detector sidecar), and
@@ -188,10 +195,11 @@ pub fn run_with(
     let error = drive(&engine, options, limit, &mut sampler, quit).err();
     let (ticks, threads_joined, final_snapshot, error) = match engine.shutdown() {
         Ok(r) => (r.ticks, r.threads_joined, Some(r.final_snapshot), error),
-        Err(e) => (0, 0, None, error.or(Some(e.to_string()))),
+        Err(e) => (0, 0, None, first(error, Some(e.to_string()), &mut log)),
     };
-    let (trace, error) = finish_trace(trace, ticks, error);
-    let (detections, error) = finish_detections(detections, final_snapshot.as_deref(), error);
+    let (trace, error) = finish_trace(trace, ticks, error, &mut log);
+    let end = final_snapshot.as_deref();
+    let (detections, error) = finish_detections(detections, end, error, &mut log);
     awake::end_of_run(awake, &mut log);
     let last = sampler.last.clone().or(final_snapshot.clone());
     summarize(
@@ -211,13 +219,34 @@ pub fn run_with(
     )
 }
 
+/// The failure a run's summary names: `error`, the one that came first, or
+/// `also` when the run had not failed yet. A failure that follows another
+/// (an engine that would not stop after a phase had failed, a trace cut
+/// short after that) is passed to `log`, so that it is said somewhere.
+fn first(
+    error: Option<String>,
+    also: Option<String>,
+    log: &mut impl FnMut(&str),
+) -> Option<String> {
+    match (error, also) {
+        (Some(error), Some(also)) => {
+            log(&also);
+            Some(error)
+        }
+        (error, also) => error.or(also),
+    }
+}
+
 /// Waits for the trace writer, once the engine has stopped (its sender went
-/// with its thread), and sums the trace up against the `ticks` run. A write
-/// error fails the run unless it had already failed (`error`).
+/// with its thread; a writer whose engine was left behind is stopped after
+/// [`trace::LEFT_OPEN`]), and sums the trace up against the `ticks` run.
+/// A trace that failed or was cut short fails the run; see [`first`] for
+/// which failure the summary names.
 fn finish_trace(
     file: Option<TraceFile>,
     ticks: u64,
     error: Option<String>,
+    log: &mut impl FnMut(&str),
 ) -> (Option<TraceSummary>, Option<String>) {
     let Some(file) = file else {
         return (None, error);
@@ -229,18 +258,19 @@ fn finish_trace(
         records: report.lines,
         missing: ticks.saturating_sub(report.lines),
     };
-    let error = error.or(report.error.map(|e| format!("the trace failed: {e}")));
-    (Some(summary), error)
+    let failed = report.error.map(|e| format!("the trace failed: {e}"));
+    (Some(summary), first(error, failed, log))
 }
 
-/// Waits for the detection log's writer, once the engine has stopped, and
-/// sums the log up against the passes applied by the engine of `end`, its
-/// final snapshot. A write error fails the run unless it had already
-/// failed (`error`).
+/// Waits for the detection log's writer as [`finish_trace`] does for the
+/// trace's, and sums the log up against the passes applied by the engine
+/// of `end`, its final snapshot. A log that failed or was cut short fails
+/// the run; see [`first`] for which failure the summary names.
 fn finish_detections(
     file: Option<TraceFile<ac_engine::PassRecord>>,
     end: Option<&EngineSnapshot>,
     error: Option<String>,
+    log: &mut impl FnMut(&str),
 ) -> (Option<DetectionsSummary>, Option<String>) {
     let Some(file) = file else {
         return (None, error);
@@ -253,10 +283,10 @@ fn finish_detections(
         records: report.lines,
         missing: applied.saturating_sub(report.lines),
     };
-    let error = error.or(report
+    let failed = report
         .error
-        .map(|e| format!("the detection log failed: {e}")));
-    (Some(summary), error)
+        .map(|e| format!("the detection log failed: {e}"));
+    (Some(summary), first(error, failed, log))
 }
 
 /// `why`, or why the engine died when it did (a dead engine also makes
