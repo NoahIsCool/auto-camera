@@ -29,6 +29,9 @@ pub enum RetireReason {
     /// Tracking, but displaced at capacity by a newcomer that beat it
     /// (`crate::associate`, admission).
     Displaced,
+    /// Hidden, and one more than the store keeps set aside: the operator
+    /// hid more subjects than `max_subjects` (`crate::store`, "Capacity").
+    HiddenOverflow,
     /// The operator removed the subject's query.
     QueryRemoved,
 }

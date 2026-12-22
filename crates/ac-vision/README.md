@@ -211,13 +211,30 @@ else above 0.26), while everyone and described-person prompts need
 themselves always need an "a person" score of `person_threshold`. A studio's
 subject store would otherwise drop those low person scores, so when
 `[subjects] min_score` is not set, its floor follows `person_threshold`.
+A prompt that is nothing but a noun the prompt parser calls a person ("a
+host", "the bride", "musicians") is a described person and needs
+`person_threshold`, like "a woman": a description of a person seldom reaches
+`score_threshold`. This follows from the two scales and is not measured noun
+by noun; where OWLv2 cannot tell the role ("host", "guest"), such a prompt
+picks several people or all of them. A longer phrase around a noun the
+matcher does not know ("worship leader", "bass player") is still its own
+object and needs `score_threshold`, because its other words may name
+something to see.
 
 An object is a person's when at least 45% of the smaller of the two boxes
 lies inside the other: a guitar mostly inside its player, or a drummer mostly
 inside a drum kit larger than they are. For objects smaller than the person,
 as guitars are, that is the object's own box, so the numbers below are
-unchanged by it. A "person" box holding two or more other people is a group
-and is dropped. The extra queries cost nothing measurable: 183–185 ms per pass on
+unchanged by it. A "person" box drawn around several people is a group and
+is dropped: it holds at least two other people who are mostly inside it, at
+least half its height, and side by side. Other people merely lying inside a
+box do not make it a group, since a performer's own box holds their head
+and torso boxes, the smaller people behind them and the audience heads in
+front of them. (The first group rule counted any two people inside, and so
+dropped a speaker whenever two band members behind them fell inside the
+speaker's box.) The price: a projection screen of small photos that OWLv2
+boxes as "a person" is no longer dropped, and is a subject the operator
+hides. The extra queries cost nothing measurable: 183–185 ms per pass on
 CoreML for 2, 3, 5 or 9 queries.
 
 How the strategies compared, on 20 frames each of a band (three guitarists,
@@ -238,7 +255,10 @@ labelled one (Python reference on CPU, best thresholds for each):
 
 The Speaker column scores the example config's "a person speaking at a
 lectern" (an object prompt for "a lectern" where objects are attached), not
-"a person speaking", whose B0 result is above.
+"a person speaking", whose B0 result is above. The last row was measured
+with the first group rule (any two people inside a box); the side-by-side
+rule that replaced it has only been tested on synthetic boxes, not on these
+frames.
 
 The two remaining false subjects are the speaker walking right in front of a
 guitar on a stand. The speaker is found once: OWLv2 sees objects, not

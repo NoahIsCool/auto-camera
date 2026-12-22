@@ -93,6 +93,39 @@ and the headless summary alike, when the detector sees actions. A
 `[lexicon]` role that replaces a built-in one replaces its tag too; a
 studio's entry without `needs` draws no notice.
 
+Person words name one person. A subject whose head noun is a person or role
+word has the person basis; every other subject is an object.
+
+Update (2026-12-21): the basis is more than a framing hint. Since the
+engine tells detectors each query's basis (see Framing), a person noun the
+lexicon did not list was found and framed as a thing: for "host close-up"
+people-first OWLv2 returned the box it drew for "host", marked as an object
+and scaled, not the host's whole box cut at the shoulders. The built-in list
+(`ac_core::lexicon`, the `people` table) now covers the people of a service,
+a concert, a talk and a play: host, MC, minister, reader, bride, violinist,
+dancer, panelist and about a hundred more. Three rules say what belongs in
+it. A plural is people, each a subject of their own ("dancers", "children").
+A group noun is an object ("choir", "band", "audience", "crowd",
+"congregation", "orchestra"): it is one box around many people, framed
+whole, where the person basis would hand the group's box to one member and
+cut it at body lines. A noun that also names a thing on stage stays a thing
+("bass", "chair"), and so does "baby", who is usually inside the box of
+whoever carries them. A studio adds a noun the list leaves out with
+`person_words`.
+
+None of the new nouns is benchmarked. The detector is asked for the noun as
+typed, and OWLv2 sees people and objects, not roles: a noun with nothing to
+see ("host", "guest") may match several people or all of them, as an action
+role does, without that role's notice. On people-first OWLv2 a prompt that
+is nothing but a person noun ("a host", "the bride") is now a described
+person, thresholded on the person scale (0.15) like "a woman". It used to be
+its own object at 0.3, which a description of a person seldom reaches: OWLv2
+scores a named object 0.6 to 0.75 and anything describing a person 0.15 to
+0.3. A longer phrase around a noun the matcher does not know ("worship
+leader", "bass player") is still its own object at 0.3, since its other
+words may name something to see. Both choices follow from the two score
+scales, not from a benchmark of these nouns (item 9 below).
+
 ### Grammar
 
 Shot words count at the end of a prompt, at its start ("close-up of the
@@ -186,6 +219,17 @@ the guitar, and a guitar on its stand or a lectern on an empty stage is
 found with nobody at it; on the real stage, object prompts found nothing
 until someone stood at the object. Item 6 below is settled by this.
 
+Update (2026-12-21): an object's own box and a person's box can nearly
+coincide (a drum kit and its drummer, a piano and its player). The subject
+store used to make the second one found an alias of the first, on overlap
+alone, so the kit never had a subject of its own, and on a pass that missed
+the drummer the kit's box was applied to the drummer's subject. A detection
+whose extent differs from a subject's is now a different entity: "drum kit"
+and "drummer" are two subjects with their own shots, the kit's framed with
+the fill rule and the drummer's at body lines. Aliases still join prompts
+that box the same kind of thing ("speaker upper body" and "speaker
+close-up").
+
 ### Feedback
 
 The operator window shows a live parse line under the prompt ("Detector
@@ -260,3 +304,9 @@ query, notices included.
    as the thing to look for.
 8. A subject found by several queries getting the shots of all of them,
    each named after its query.
+9. The built-in person words and their rules: plurals are people, group
+   nouns and nouns that also name a thing are objects. And, once measured
+   on footage, the thresholds: a bare person noun ("host", "bassist") on
+   OWLv2 takes the person threshold and a longer phrase ("worship leader",
+   "bass player") the object threshold; either may be better served by a
+   role with a benchmarked phrase.

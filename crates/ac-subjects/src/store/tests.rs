@@ -189,6 +189,122 @@ fn hidden_subjects_leave_the_visible_list_only() {
     assert_eq!(s.records().count(), 2);
 }
 
+/// A store with two slots holding four subjects: 1 and 2 hidden (set
+/// aside), 3 and 4 in the slots. All four were last seen at t = 0.2.
+fn two_aside_two_in_play() -> SubjectStore {
+    let mut s = store_with(StoreConfig {
+        max_subjects: 2,
+        ..StoreConfig::default()
+    });
+    let first = [
+        det("person", person(0.1, 0.5)),
+        det("person", person(0.3, 0.5)),
+    ];
+    s.ingest_detections(t(0.0), &first);
+    s.set_hidden(SubjectId(1), true).unwrap();
+    s.set_hidden(SubjectId(2), true).unwrap();
+    let mut all = first.to_vec();
+    all.push(det("person", person(0.5, 0.5)));
+    all.push(det("person", person(0.7, 0.5)));
+    let ev = s.ingest_detections(t(0.2), &all);
+    assert_eq!(created(&ev), vec![SubjectId(3), SubjectId(4)]);
+    assert_eq!((s.len(), s.slots_used()), (4, 2));
+    s
+}
+
+/// Confident track observations at `pts` holding each of `ids` at the box
+/// it has.
+fn hold(s: &mut SubjectStore, pts: f64, ids: &[u32]) {
+    let obs: Vec<TrackObservation> = ids
+        .iter()
+        .map(|&id| track(SubjectId(id), s.get(SubjectId(id)).unwrap().bbox))
+        .collect();
+    s.ingest_tracks(t(pts), &obs);
+}
+
+#[test]
+fn hiding_more_than_the_store_keeps_retires_the_longest_lost_then_the_oldest() {
+    let mut s = two_aside_two_in_play();
+    let (a, b, c, d) = (SubjectId(1), SubjectId(2), SubjectId(3), SubjectId(4));
+    // Two set aside is the bound: nothing is retired, however long it lasts.
+    hold(&mut s, 60.0, &[1, 2, 3, 4]);
+    assert!(s.tick(t(60.0)).is_empty());
+    // Subject 3 is lost; the others are followed by their trackers.
+    hold(&mut s, 61.1, &[1, 2, 4]);
+    assert_eq!(
+        s.tick(t(61.3)),
+        vec![
+            StoreEvent::Lost { id: c },
+            StoreEvent::NeedsTrackerStop { id: c }
+        ]
+    );
+    // A third is hidden: the lost one goes, although it is the youngest.
+    s.set_hidden(c, true).unwrap();
+    assert_eq!(
+        s.tick(t(61.4)),
+        vec![StoreEvent::Retired {
+            id: c,
+            reason: RetireReason::HiddenOverflow
+        }]
+    );
+    // A third again, all tracking: the oldest goes, and its tracker stops.
+    s.set_hidden(d, true).unwrap();
+    assert_eq!(
+        s.tick(t(61.5)),
+        vec![
+            StoreEvent::NeedsTrackerStop { id: a },
+            StoreEvent::Retired {
+                id: a,
+                reason: RetireReason::HiddenOverflow
+            },
+        ]
+    );
+    assert_eq!(ids(&s), vec![b, d]);
+    assert!(s.tick(t(61.6)).is_empty());
+}
+
+#[test]
+fn among_lost_hidden_subjects_the_longest_lost_is_retired_first() {
+    let mut s = two_aside_two_in_play();
+    // 2 is lost at 1.2 and 1 at 2.0; 3 and 4 stay.
+    hold(&mut s, 1.0, &[1, 3, 4]);
+    s.tick(t(1.5));
+    hold(&mut s, 1.5, &[3, 4]);
+    s.tick(t(2.1));
+    hold(&mut s, 2.1, &[3, 4]);
+    let lost = |s: &SubjectStore, id: u32| s.record(SubjectId(id)).unwrap().lost_since;
+    assert_eq!((lost(&s, 1), lost(&s, 2)), (Some(t(2.0)), Some(t(1.2))));
+    s.set_hidden(SubjectId(3), true).unwrap();
+    s.set_hidden(SubjectId(4), true).unwrap();
+    // Four set aside, two too many: both lost ones go, the longest lost
+    // first, before either tracking one.
+    assert_eq!(retired(&s.tick(t(2.2))), vec![SubjectId(2), SubjectId(1)]);
+    assert_eq!(ids(&s), vec![SubjectId(3), SubjectId(4)]);
+}
+
+#[test]
+fn a_hidden_subject_that_is_pinned_or_on_air_is_not_set_aside() {
+    let mut s = two_aside_two_in_play();
+    let (c, d) = (SubjectId(3), SubjectId(4));
+    // Four hidden, but two of them still in the operator's hands.
+    s.set_hidden(c, true).unwrap();
+    s.set_hidden(d, true).unwrap();
+    s.set_pinned(c, true).unwrap();
+    s.set_protected(&HashSet::from([d]));
+    let aside = |s: &SubjectStore| s.records().filter(|r| r.is_set_aside()).count();
+    assert_eq!((aside(&s), s.slots_used()), (2, 2));
+    assert!(retired(&s.tick(t(0.3))).is_empty());
+    // Off air and unpinned they are set aside too, and the bound applies.
+    s.set_protected(&HashSet::new());
+    assert_eq!(retired(&s.tick(t(0.4))), vec![SubjectId(1)]);
+    s.set_pinned(c, false).unwrap();
+    assert_eq!(retired(&s.tick(t(0.5))), vec![SubjectId(2)]);
+    assert_eq!(ids(&s), vec![c, d]);
+    // Shown again, a subject is back in a slot.
+    s.set_hidden(c, false).unwrap();
+    assert_eq!((aside(&s), s.slots_used()), (1, 1));
+}
+
 #[test]
 fn reacquire_keeps_the_id_and_restarts_the_tracker() {
     let (mut s, id) = one();
@@ -353,8 +469,9 @@ fn admission_stops_when_ids_are_exhausted() {
     assert_eq!(created(&ev), vec![SubjectId(u32::MAX)]);
     s.tick(t(2.0));
     // At capacity with an evictable subject, but no id to give the newcomer:
-    // nothing is evicted for nothing.
-    let ev = s.ingest_detections(t(2.1), &[det("person", person(0.8, 0.5))]);
+    // nothing is evicted for nothing. (The newcomer comes too long after
+    // the loss to be the lost subject walking back.)
+    let ev = s.ingest_detections(t(8.0), &[det("person", person(0.8, 0.5))]);
     assert!(ev.is_empty(), "{ev:?}");
     assert_eq!(s.len(), 1);
 }
@@ -404,4 +521,104 @@ fn a_lost_subject_whose_tracker_failed_asks_for_no_stop() {
         !ev.contains(&StoreEvent::NeedsTrackerStop { id }),
         "nothing runs, so nothing is stopped: {ev:?}"
     );
+}
+
+/// Lost and recovered ids in `events`, as `(lost, recovered)`.
+fn flaps(events: &[StoreEvent]) -> (Vec<SubjectId>, Vec<SubjectId>) {
+    let lost = events.iter().filter_map(|e| match e {
+        StoreEvent::Lost { id } => Some(*id),
+        _ => None,
+    });
+    let recovered = events.iter().filter_map(|e| match e {
+        StoreEvent::Recovered { id } => Some(*id),
+        _ => None,
+    });
+    (lost.collect(), recovered.collect())
+}
+
+/// A microphone stand: a few pixels wide at the tracker's working size, so
+/// every tracker start fails and only the detector observes it, once a
+/// second and 400 ms late.
+#[test]
+fn a_subject_without_a_tracker_is_not_lost_between_detections() {
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    let bbox = person(0.3, 0.5);
+    let mut log = Vec::new();
+    // Frames every 100 ms for 12 s. The pass on the frame at 5 s finds
+    // nothing, so the stand goes 2.4 s between two results.
+    for now in (100..=12_000).step_by(100) {
+        if now % 1000 == 400 && now != 5400 {
+            let frame = ms(now - 400);
+            let ev = s.ingest_detections(frame, &[det("person", bbox)]);
+            // The start is retried on every result, and fails again.
+            assert!(
+                ev.contains(&StoreEvent::NeedsTrackerStart {
+                    id,
+                    bbox,
+                    pts: frame
+                }),
+                "{now} ms: {ev:?}"
+            );
+            s.tracker_failed(id);
+            log.extend(ev);
+        }
+        log.extend(s.tick(ms(now)));
+    }
+    assert_eq!(flaps(&log), (vec![], vec![]), "{log:?}");
+    assert!(s.record(id).unwrap().is_tracking());
+    assert_eq!(s.record(id).unwrap().last_seen, ms(11_000));
+    // The detector stops finding it: lost three seconds after the frame it
+    // was last seen on, and not a frame earlier.
+    assert!(s.tick(ms(13_900)).is_empty());
+    let ev = s.tick(ms(14_000));
+    assert_eq!(ev, vec![StoreEvent::Lost { id }], "no tracker to stop");
+    assert_eq!(s.record(id).unwrap().lost_since, Some(ms(14_000)));
+    // A late tick still dates the loss from the last sighting.
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    s.tick(ms(20_000));
+    assert_eq!(s.record(id).unwrap().lost_since, Some(ms(3_000)));
+}
+
+#[test]
+fn a_running_tracker_that_goes_silent_is_still_lost_after_a_second() {
+    let (mut s, id) = one();
+    assert!(s.tick(ms(999)).is_empty());
+    let ev = s.tick(ms(1_000));
+    assert_eq!(
+        ev,
+        vec![StoreEvent::Lost { id }, StoreEvent::NeedsTrackerStop { id }]
+    );
+    assert_eq!(s.record(id).unwrap().lost_since, Some(ms(1_000)));
+    // A detection that restarts a failed tracker puts the subject back on
+    // the short clock.
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    s.ingest_detections(ms(2_000), &[det("person", person(0.3, 0.5))]);
+    assert!(s.record(id).unwrap().tracker_running);
+    assert!(s.tick(ms(2_999)).is_empty());
+    assert!(s.tick(ms(3_000)).contains(&StoreEvent::Lost { id }));
+}
+
+#[test]
+fn the_untracked_window_is_configurable() {
+    let mut s = store_with(StoreConfig {
+        lost_after_untracked: ms(1_500),
+        ..StoreConfig::default()
+    });
+    let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = created(&ev)[0];
+    s.tracker_failed(id);
+    assert!(s.tick(ms(1_499)).is_empty());
+    assert_eq!(s.tick(ms(1_500)), vec![StoreEvent::Lost { id }]);
+    // With the two windows equal, a failed start changes nothing.
+    let mut s = store_with(StoreConfig {
+        lost_after_untracked: StoreConfig::default().lost_after,
+        ..StoreConfig::default()
+    });
+    let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = created(&ev)[0];
+    s.tracker_failed(id);
+    assert_eq!(s.tick(ms(1_000)), vec![StoreEvent::Lost { id }]);
 }

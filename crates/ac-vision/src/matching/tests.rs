@@ -508,21 +508,50 @@ fn a_box_around_several_people_is_a_group_not_a_person() {
     ];
     let p = MatchPlan::new(&queries, |_| Some(0.15), MatchParams::default());
     let (person, guitar) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a guitar"));
-    let screen = r(0.10, 0.17, 0.76, 0.83);
+    let band = r(0.10, 0.40, 0.70, 0.92);
     let dets = vec![
-        det(&person, screen, 0.16),
-        det(&person, r(0.15, 0.20, 0.20, 0.30), 0.16), // photos on the screen
-        det(&person, r(0.40, 0.25, 0.45, 0.35), 0.15),
-        det(&person, r(0.80, 0.60, 0.86, 0.95), 0.22), // a real person, outside
-        det(&guitar, r(0.30, 0.65, 0.34, 0.80), 0.70), // on a stand, under the screen box
+        det(&person, band, 0.23),
+        det(&person, r(0.12, 0.42, 0.24, 0.90), 0.21), // its members, in a line
+        det(&person, r(0.34, 0.44, 0.46, 0.91), 0.19),
+        det(&person, r(0.56, 0.43, 0.68, 0.90), 0.20),
+        det(&person, r(0.80, 0.60, 0.86, 0.95), 0.22), // someone else, outside
+        det(&guitar, r(0.27, 0.65, 0.31, 0.80), 0.70), // on a stand between two members
     ];
     let out = p.assign(&dets);
-    assert!(out.iter().all(|d| d.bbox != screen), "{out:?}");
+    assert!(out.iter().all(|d| d.bbox != band), "{out:?}");
     assert!(
         out.iter().all(|d| d.query.0 != "q0"),
         "the stand's guitar is on no one"
     );
-    assert_eq!(out.iter().filter(|d| d.query.0 == "q1").count(), 3);
+    assert_eq!(out.iter().filter(|d| d.query.0 == "q1").count(), 4);
+}
+
+#[test]
+fn a_performer_whose_box_holds_other_people_is_still_found() {
+    // The speaker stands downstage; the two singers behind fall inside the
+    // speaker's box, and so does the speaker's own head-and-shoulders box.
+    let queries = [
+        PromptQuery::new("q0", "a person holding a microphone"),
+        PromptQuery::new("q1", "people"),
+    ];
+    let p = MatchPlan::new(&queries, |_| None, MatchParams::default());
+    let (person, mic) = (model_id(&p, PERSON_PROMPT), model_id(&p, "a microphone"));
+    let speaker = r(0.30, 0.10, 0.55, 0.95);
+    let dets = vec![
+        det(&person, speaker, 0.27),
+        det(&person, r(0.36, 0.10, 0.48, 0.30), 0.16), // the speaker's head
+        det(&person, r(0.32, 0.30, 0.38, 0.58), 0.19), // singers at the back
+        det(&person, r(0.45, 0.31, 0.51, 0.59), 0.18),
+        det(&mic, r(0.40, 0.33, 0.43, 0.40), 0.55), // in the speaker's hand
+    ];
+    let out = p.assign(&dets);
+    let people: Vec<&Detection> = out.iter().filter(|d| d.query.0 == "q1").collect();
+    assert_eq!(people.len(), 4, "{out:?}");
+    assert_eq!(people[0].bbox, speaker, "best first");
+    let holding: Vec<&Detection> = out.iter().filter(|d| d.query.0 == "q0").collect();
+    assert_eq!(holding.len(), 1, "{out:?}");
+    assert_eq!(holding[0].bbox, speaker);
+    assert_eq!(holding[0].extent, Extent::Person);
 }
 
 #[test]
@@ -686,4 +715,156 @@ fn an_object_query_for_the_person_phrase_is_everyone() {
 fn an_object_query_with_no_boxes_gives_nothing() {
     let p = plan_with_basis(&[("a lectern", Basis::Object)]);
     assert!(p.assign(&[]).is_empty());
+}
+
+/// The query the engine sends for an operator's `typed` prompt (id `id`):
+/// its detector phrase and basis, as the prompt parser reads them with the
+/// built-in lexicon.
+fn parsed_query(id: &str, typed: &str) -> PromptQuery {
+    let parse = ac_core::parse_prompt(typed, &ac_core::Lexicon::builtin());
+    PromptQuery::new(id, &parse.model_phrase).with_basis(parse.basis)
+}
+
+#[test]
+fn every_person_word_here_is_a_person_to_the_prompt_parser() {
+    // The engine routes by the parser's basis before this module reads a
+    // phrase: a person word only this module knew would be an object query
+    // and never reach `selector`.
+    let lexicon = ac_core::Lexicon::builtin();
+    for word in PERSON_WORDS.iter().chain(EVERYONE) {
+        let basis = ac_core::parse_prompt(word, &lexicon).basis;
+        assert_eq!(basis, Basis::Person, "{word}");
+    }
+}
+
+#[test]
+fn a_stage_role_returns_the_whole_person_and_a_group_its_own_box() {
+    // "host" is a person to the parser and "the choir" a thing: one box
+    // around many people, to be framed whole.
+    let queries = [
+        parsed_query("host", "host close-up"),
+        parsed_query("choir", "the choir wide"),
+    ];
+    assert_eq!(queries[0].basis, Some(Basis::Person));
+    assert_eq!(queries[1].basis, Some(Basis::Object));
+    let p = MatchPlan::new(&queries, |_| None, MatchParams::default());
+    let (person, host, choir) = (
+        model_id(&p, PERSON_PROMPT),
+        model_id(&p, "host"),
+        model_id(&p, "the choir"),
+    );
+    let body = r(0.40, 0.40, 0.50, 0.90);
+    let choir_box = r(0.59, 0.44, 0.81, 0.76);
+    let mut dets = vec![
+        det(&person, body, 0.25),
+        det(&host, r(0.41, 0.41, 0.49, 0.80), 0.22),
+        det(&choir, choir_box, 0.50),
+    ];
+    for i in 0..3 {
+        let x = 0.60 + 0.07 * f64::from(i);
+        dets.push(det(&person, r(x, 0.45, x + 0.06, 0.75), 0.20));
+    }
+    let out = p.assign(&dets);
+    assert_eq!(out.len(), 2, "{out:?}");
+    let of = |id: &str| out.iter().find(|d| d.query.0 == id).unwrap();
+    // The host's whole body, to be cut at body lines, not the box drawn
+    // for the word "host".
+    assert_eq!((of("host").bbox, of("host").extent), (body, Extent::Person));
+    assert_eq!(of("host").score, 0.22);
+    // The choir's own box, not one of its singers.
+    assert_eq!(
+        (of("choir").bbox, of("choir").extent),
+        (choir_box, Extent::Object)
+    );
+}
+
+/// The threshold a plan gives its only user query, `prompt` with `basis`.
+fn threshold_of(prompt: &str, basis: Option<Basis>) -> f32 {
+    let mut query = PromptQuery::new("q", prompt);
+    query.basis = basis;
+    let p = MatchPlan::new(&[query], |_| None, MatchParams::default());
+    *p.thresholds().last().unwrap()
+}
+
+#[test]
+fn a_bare_noun_is_one_word_besides_articles() {
+    for bare in [
+        "host",
+        "a bride",
+        "The  Musicians",
+        "any guest",
+        "co-host",
+        "the host's",
+        "the host\u{2019}s",
+    ] {
+        assert!(is_bare_noun(bare), "{bare:?}");
+    }
+    for longer in [
+        "",
+        "the",
+        "a an the",
+        "worship leader",
+        "two hosts",
+        "our host",
+        "host at the lectern",
+        "a person playing guitar",
+    ] {
+        assert!(!is_bare_noun(longer), "{longer:?}");
+    }
+}
+
+#[test]
+fn a_bare_person_noun_is_a_described_person_on_the_person_scale() {
+    // The parser calls each of these a person, and this module knows none
+    // of the nouns: a description of a person all the same, like "woman".
+    let person = Some(Basis::Person);
+    for prompt in ["bride", "a host", "the musicians", "MC", "co-host"] {
+        assert_eq!(threshold_of(prompt, person), 0.15, "{prompt:?}");
+    }
+    assert_eq!(threshold_of("woman", person), 0.15);
+    // Without the parser's word a lone noun may be a thing: the object
+    // scale, as before.
+    for prompt in ["bride", "a guitarist", "a guitar"] {
+        assert_eq!(threshold_of(prompt, None), 0.3, "{prompt:?}");
+    }
+    // More words may name something to see, which scores as an object does.
+    for prompt in [
+        "worship leader",
+        "bass player",
+        "the host at the lectern",
+        "a person playing guitar",
+    ] {
+        assert_eq!(threshold_of(prompt, person), 0.3, "{prompt:?}");
+    }
+    // An object query is never a described person, and a query's own
+    // threshold always wins.
+    assert_eq!(threshold_of("bride", Some(Basis::Object)), 0.3);
+    let own = MatchPlan::new(
+        &[PromptQuery::new("q", "bride").with_basis(Basis::Person)],
+        |_| Some(0.4),
+        MatchParams::default(),
+    );
+    assert_eq!(own.thresholds(), [0.15, 0.4]);
+}
+
+#[test]
+fn a_bare_person_noun_finds_the_person_a_named_object_score_would_miss() {
+    // What the engine sends for "bride": the parser's phrase and basis.
+    let queries = [parsed_query("bride", "bride")];
+    assert_eq!(queries[0].basis, Some(Basis::Person));
+    let p = MatchPlan::new(&queries, |_| None, MatchParams::default());
+    let (person, bride) = (model_id(&p, PERSON_PROMPT), model_id(&p, "bride"));
+    let body = r(0.40, 0.40, 0.50, 0.90);
+    let found = |score: f32| p.assign(&[det(&person, body, 0.25), det(&bride, body, score)]);
+    // OWLv2 scores a description of a person about 0.15 to 0.3.
+    let out = found(0.22);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].bbox, out[0].extent), (body, Extent::Person));
+    assert_eq!(out[0].score, 0.22);
+    assert!(found(0.10).is_empty(), "under the person scale too");
+    // The same score on a box nobody holds picks no one: a described
+    // person is always one of the people found.
+    let away = r(0.70, 0.40, 0.80, 0.90);
+    let out = p.assign(&[det(&person, body, 0.25), det(&bride, away, 0.22)]);
+    assert!(out.is_empty(), "{out:?}");
 }

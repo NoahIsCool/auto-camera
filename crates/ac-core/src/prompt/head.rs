@@ -12,9 +12,20 @@
 //! "a singing woman"). A possessive is never the head, so a participle cut
 //! right after one moves on a word ("the speaker's *clothing*").
 //!
-//! This is a heuristic, not a grammar: it reads ordinary camera prompts
-//! right and fails safe, because a wrong basis only changes how a shot size
-//! is measured, never what the detector is asked for.
+//! This is a heuristic, not a grammar, and a wrong basis is not harmless.
+//! A detector receives the same phrase either way, but the basis goes with
+//! it and decides both how a shot size is measured and which boxes come
+//! back: people-first OWLv2 answers a person prompt with whole people
+//! (those who hold the boxes of the phrase, or of the object it names) and
+//! an object prompt with the phrase's own boxes (`ac_vision::matching`),
+//! and the sidecar marks a person prompt's boxes as whole people. A person
+//! noun the lexicon does not list is therefore found and framed as a thing,
+//! which is why the built-in person words cover the people of a stage; a
+//! thing read as a person comes back as whoever stands at it, or is cut at
+//! body lines. An unknown noun is an object: its own box, scaled, is the
+//! reading that works for anything a detector can box. A group noun
+//! ("choir", "band") is an object on purpose, since one box around many
+//! people is framed whole (see [`crate::lexicon`]).
 //!
 //! A role is rewritten only when it is the whole subject after any
 //! articles ("the pastor", "all the guitarists"); see the parser docs.
@@ -97,6 +108,32 @@ mod tests {
         assert_eq!(basis("the speaker's clothing"), Basis::Object);
         assert_eq!(basis("the speaker's microphone"), Basis::Object);
         assert_eq!(basis("the speaker's"), Basis::Person);
+    }
+
+    #[test]
+    fn the_head_noun_decides_between_a_person_and_a_thing() {
+        for text in [
+            "worship leader",
+            "lead vocalist",
+            "the host at the lectern",
+            "choir member",
+            "the bride's father",
+            "guest speaker",
+            "a dancing child",
+            "the dancers and the band",
+        ] {
+            assert_eq!(basis(text), Basis::Person, "{text:?}");
+        }
+        for text in [
+            "the host's microphone",
+            "children's choir",
+            "a choir of children",
+            "the band and the dancers",
+            "worship team",
+            "lectern near the host",
+        ] {
+            assert_eq!(basis(text), Basis::Object, "{text:?}");
+        }
     }
 
     #[test]

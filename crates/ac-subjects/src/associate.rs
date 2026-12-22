@@ -21,18 +21,40 @@
 //!    subject is that subject seen through another prompt: its query becomes
 //!    an alias and, if the subject was not observed yet in this batch, the
 //!    detection counts as an observation of it. A box is the same entity as
-//!    a subject when it overlaps above `alias_iou` either the subject's
-//!    predicted box or the box another query's detection applied to it in
-//!    this same batch. The second reference matters for late results: the
-//!    tracker may hold a newer, differently sized box that the detection
-//!    agrees with but does not replace, and the identical boxes one pass
-//!    gives one entity for several prompts must still alias. A detection of
-//!    the *same* query there is a duplicate box and is dropped.
+//!    a subject when it covers the same extent (a whole person, or an
+//!    object) and overlaps above `alias_iou` either the subject's predicted
+//!    box or the box another query's detection applied to it in this same
+//!    batch. The second reference matters for late results: the tracker may
+//!    hold a newer, differently sized box that the detection agrees with
+//!    but does not replace, and the identical boxes one pass gives one
+//!    entity for several prompts must still alias. A detection of the
+//!    *same* query there is a duplicate box and is dropped.
+//!
+//!    The extent is part of the test because two boxes can coincide
+//!    without being one thing: a drum kit and its drummer, a piano and its
+//!    player. The operator asked for them separately, one as an object to
+//!    fill the frame and one as a person to cut at body lines. When
+//!    overlap alone decided, the kit became an alias of the drummer and
+//!    never had a subject of its own; and on a pass that missed the
+//!    drummer, the kit's detection was applied to the drummer's subject,
+//!    which jumped to the kit and turned from a person into an object. A
+//!    detection of another extent is therefore never the same entity: it
+//!    goes on to admission. Since aliases only form between equal extents,
+//!    every query of a subject boxes the same kind of thing.
 //! 5. **Shadows.** An unprotected tracking subject left unmatched while it
-//!    sits above `alias_iou` on a matched subject is probably a duplicate (its
-//!    tracker drifted onto someone else). If that lasts for `lost_after` it
-//!    becomes lost, conservatively, rather than continuing as a twin.
-//! 6. **Admission.** The remaining detections may create subjects. Each slot
+//!    sits above `alias_iou` on a matched subject of the same extent is
+//!    probably a duplicate (its tracker drifted onto someone else). If that
+//!    lasts for `lost_after` it becomes lost, conservatively, rather than
+//!    continuing as a twin. A subject of another extent there is another
+//!    thing, as in phase 4: the kit is not its drummer's twin on a pass
+//!    that misses the kit.
+//! 6. **Re-identification.** A detection still unmatched may be a subject
+//!    the fast tracker lost while its entity walked on: the frozen box no
+//!    longer overlaps it. It re-identifies a recently lost subject of its
+//!    query that is at the same level, of comparable size and within a
+//!    walk of it, and that subject recovers as if matched. The gates and
+//!    their reasons are in the `reidentify` submodule.
+//! 7. **Admission.** The remaining detections may create subjects. Each slot
 //!    goes to the query with the fewest subjects so far (ties by query id),
 //!    which takes its best-scoring candidate: round-robin across prompts in
 //!    score order, so one prompt cannot take every slot. At capacity, the
@@ -40,11 +62,32 @@
 //!    Without one, the candidate *displaces* a tracking subject that is not
 //!    retained (nor admitted in this batch), if there is one it beats:
 //!    one of a query holding two or more subjects more than the
-//!    candidate's (its fair share), or one of a query holding at least as
-//!    many that the candidate outscores by `displace_margin`. Among those,
-//!    the victim comes from the query holding the most subjects, then has
-//!    the lowest latest detection score, then the highest id. Otherwise the
-//!    candidate is dropped.
+//!    candidate's (its fair share), or one of the candidate's own query
+//!    that it outscores by `displace_margin`. Among those, the victim comes
+//!    from the query holding the most subjects, then has the lowest latest
+//!    detection score, then the highest id. Otherwise the candidate is
+//!    dropped.
+//!
+//!    Scores are compared within one query only. A detector scores a named
+//!    object several times higher than any person (OWLv2: 0.6 to 0.75
+//!    against 0.15 to 0.3), so between queries the higher score says
+//!    nothing about which box is the better subject. When scores were
+//!    compared across queries, "a guitar" and "a person" sharing a full
+//!    store took a slot from each other on every pass: a guitar outscored a
+//!    person, the fair-share rule gave the slot back, and two subjects and
+//!    their shots were replaced once a second. Between queries only the
+//!    counts decide, and a fair-share displacement cannot be undone by
+//!    one: it leaves the victim's query holding at least as many as the
+//!    candidate's.
+//!
+//!    Capacity and every count above are in *slots*
+//!    ([`crate::store`], "Capacity"): subjects the operator set aside
+//!    (hidden, and neither pinned nor on air) hold none, so hiding a
+//!    subject frees its slot for a newcomer and a prompt is not held to
+//!    account for what the operator hid. They still take part in phases 2
+//!    to 5, which is what keeps their entity from being admitted again.
+//!    Before anything else a batch retires set-aside subjects beyond their
+//!    own bound, as [`SubjectStore::tick`] does.
 //!
 //!    Displacement exists because evicting only lost subjects let a full
 //!    store refuse every newcomer for good: on a real stage, before anyone
@@ -75,6 +118,8 @@ use crate::event::{RetireReason, StoreEvent};
 use crate::observation::{Detection, sanitize};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
+
+mod reidentify;
 
 /// Extra matching cost for a lost subject, in IoU units.
 const LOST_PENALTY: f64 = 0.1;
@@ -116,7 +161,9 @@ struct Batch {
 
 impl SubjectStore {
     /// Associates the detections made on the frame at `pts` with subjects,
-    /// admitting new subjects for unmatched ones while there is room.
+    /// re-identifying recently lost subjects and admitting new ones for
+    /// detections still unmatched while there is room, after retiring
+    /// set-aside subjects beyond their bound.
     ///
     /// See the [module documentation](crate::associate) for the phases.
     pub fn ingest_detections(&mut self, pts: Duration, dets: &[Detection]) -> Vec<StoreEvent> {
@@ -141,6 +188,7 @@ impl SubjectStore {
             used: vec![false; clean.len()],
             ..Batch::default()
         };
+        self.trim_set_aside(&mut batch.events);
         for (query, idxs) in &by_query {
             let subjects = self.candidates(&batch, |r| r.subject.query == **query);
             self.match_group(pts, &clean, idxs, &subjects, &mut batch);
@@ -154,13 +202,14 @@ impl SubjectStore {
             if batch.used[i] {
                 continue;
             }
-            if let Some(id) = self.overlapping(&det.bbox, pts, &batch) {
+            if let Some(id) = self.overlapping(det, pts, &batch) {
                 self.alias(id, det, pts, &mut batch);
             } else {
                 fresh.push(i);
             }
         }
         self.update_shadows(pts, &mut batch);
+        let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
         self.admit(pts, &clean, fresh, &mut batch);
         batch.events
     }
@@ -199,17 +248,20 @@ impl SubjectStore {
         }
     }
 
-    /// The non-orphan subject overlapping `bbox` the most above `alias_iou`
-    /// (ties to the lower id).
+    /// The non-orphan subject that `det` is the same entity as: the one of
+    /// `det`'s extent overlapping its box the most above `alias_iou` (ties
+    /// to the lower id).
     ///
-    /// A box is the same entity as a subject when it overlaps above
-    /// `alias_iou` either the subject's predicted box at `pts` or the box
-    /// another query's detection applied to it in this same pass
-    /// (`batch.applied`): the tracker may hold a newer, differently sized
-    /// box.
-    fn overlapping(&self, bbox: &Rect, pts: Duration, batch: &Batch) -> Option<SubjectId> {
+    /// A box is the same entity as a subject when it covers the same extent
+    /// and overlaps above `alias_iou` either the subject's predicted box at
+    /// `pts` or the box another query's detection applied to it in this
+    /// same pass (`batch.applied`): the tracker may hold a newer,
+    /// differently sized box. See the module docs, phase 4.
+    fn overlapping(&self, det: &Clean<'_>, pts: Duration, batch: &Batch) -> Option<SubjectId> {
+        let bbox = &det.bbox;
         let mut best: Option<(f64, SubjectId)> = None;
-        for rec in self.subjects.values().filter(|r| !r.orphaned) {
+        let same_kind = |r: &&SubjectRecord| !r.orphaned && r.subject.extent == det.extent;
+        for rec in self.subjects.values().filter(same_kind) {
             let same_pass = batch.applied.get(&rec.id()).map_or(0.0, |b| bbox.iou(b));
             let iou = bbox.iou(&rec.predicted(pts)).max(same_pass);
             if iou > self.config.alias_iou && best.is_none_or(|(b, _)| iou > b) {
@@ -219,7 +271,8 @@ impl SubjectStore {
         best.map(|(_, id)| id)
     }
 
-    /// Phase 4: `det` overlaps subject `id` above `alias_iou`.
+    /// Phase 4: `det` is the same entity as subject `id` (see
+    /// [`Self::overlapping`]).
     fn alias(&mut self, id: SubjectId, det: &Clean<'_>, pts: Duration, batch: &mut Batch) {
         let rec = self
             .subjects
@@ -286,14 +339,16 @@ impl SubjectStore {
     }
 
     /// Phase 5: starts, continues or clears each subject's shadow timer, and
-    /// demotes subjects that shadowed a matched one for `lost_after`.
+    /// demotes subjects that shadowed a matched one of their own extent for
+    /// `lost_after`.
     fn update_shadows(&mut self, pts: Duration, batch: &mut Batch) {
         let alias_iou = self.config.alias_iou;
         let lost_after = self.config.lost_after;
-        let observed: Vec<Rect> = batch
+        let observed: Vec<(Rect, Extent)> = batch
             .observed
             .iter()
-            .map(|id| self.subjects[id].subject.bbox)
+            .map(|id| &self.subjects[id].subject)
+            .map(|s| (s.bbox, s.extent))
             .collect();
         let mut demote = Vec::new();
         for rec in self.subjects.values_mut() {
@@ -305,7 +360,10 @@ impl SubjectStore {
                 continue;
             }
             let here = rec.predicted(pts);
-            if observed.iter().any(|b| b.iou(&here) > alias_iou) {
+            let twin = |(b, extent): &(Rect, Extent)| {
+                *extent == rec.subject.extent && b.iou(&here) > alias_iou
+            };
+            if observed.iter().any(twin) {
                 let since = *rec.shadowed_since.get_or_insert(pts);
                 if pts >= since.saturating_add(lost_after) {
                     demote.push(rec.id());
@@ -319,7 +377,7 @@ impl SubjectStore {
         }
     }
 
-    /// Phase 6: admits the `fresh` detections fairly across queries.
+    /// Phase 7: admits the `fresh` detections fairly across queries.
     fn admit(&mut self, pts: Duration, clean: &[Clean<'_>], fresh: Vec<usize>, batch: &mut Batch) {
         let mut queues: BTreeMap<&QueryId, VecDeque<usize>> = BTreeMap::new();
         for i in fresh {
@@ -334,8 +392,8 @@ impl SubjectStore {
         let mut counts: BTreeMap<&QueryId, usize> = queues
             .keys()
             .map(|&q| {
-                let n = self.subjects.values().filter(|r| r.subject.query == *q);
-                (q, n.count())
+                let held = |r: &&SubjectRecord| !r.is_set_aside() && r.subject.query == *q;
+                (q, self.subjects.values().filter(held).count())
             })
             .collect();
         loop {
@@ -352,12 +410,12 @@ impl SubjectStore {
                 .and_then(VecDeque::pop_front)
                 .expect("queue is non-empty");
             let det = &clean[i];
-            if let Some(id) = self.overlapping(&det.bbox, pts, batch) {
+            if let Some(id) = self.overlapping(det, pts, batch) {
                 self.alias(id, det, pts, batch);
                 continue;
             }
             let exhausted = self.next_id > u64::from(u32::MAX);
-            let full = self.subjects.len() >= self.config.max_subjects;
+            let full = self.slots_used() >= self.config.max_subjects;
             if exhausted || (full && !self.evict(batch) && !self.displace(det, batch)) {
                 continue;
             }
@@ -386,10 +444,10 @@ impl SubjectStore {
     }
 
     /// Retires a tracking subject that `det` beats, to make room for it;
-    /// false when there is none. See the module docs, phase 6.
+    /// false when there is none. See the module docs, phase 7.
     fn displace(&mut self, det: &Clean<'_>, batch: &mut Batch) -> bool {
         let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
-        for r in self.subjects.values() {
+        for r in self.subjects.values().filter(|r| !r.is_set_aside()) {
             *counts.entry(&r.subject.query).or_default() += 1;
         }
         let mine = counts.get(det.query).copied().unwrap_or(0);
@@ -407,7 +465,9 @@ impl SubjectStore {
             .filter_map(|r| {
                 let theirs = counts[&r.subject.query];
                 let fair_share = theirs > mine + 1;
-                let outscored = theirs >= mine && score >= r.subject.confidence + margin;
+                // Scores of different queries are on different scales.
+                let same_query = r.subject.query == *det.query;
+                let outscored = same_query && score >= r.subject.confidence + margin;
                 (fair_share || outscored).then_some((theirs, r.subject.confidence, r.id()))
             })
             // Most subjects, then the lowest score, then the newest.

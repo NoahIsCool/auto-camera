@@ -1,6 +1,7 @@
 //! Association tests: matching, crossing, aliasing, admission and capacity.
 //! Several prompts boxing one entity in one late pass are covered in
-//! [`same_pass`].
+//! [`same_pass`], subjects the operator hid in [`set_aside`], and boxes
+//! that coincide without being one thing in [`extents`].
 
 use std::collections::HashSet;
 
@@ -9,7 +10,9 @@ use ac_core::{Extent, Rect, SubjectId, TrackState};
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 
+mod extents;
 mod same_pass;
+mod set_aside;
 
 /// A store with room for `max` subjects.
 fn capped(max: usize) -> SubjectStore {
@@ -264,10 +267,12 @@ fn lost_subject_is_recovered_under_the_same_id() {
     );
     let rec = s.record(id).unwrap();
     assert!(rec.is_tracking() && rec.lost_since.is_none() && rec.tracker_running);
-    // Somebody far away is somebody new.
+    // Somebody far away, once the subject has been lost for a while, is
+    // somebody new (`reidentify` covers a box that turns up sooner).
     s.tick(t(7.0));
-    let ev = s.ingest_detections(t(8.0), &[det("person", person(0.9, 0.5))]);
+    let ev = s.ingest_detections(t(12.0), &[det("person", person(0.9, 0.5))]);
     assert_eq!(created(&ev), vec![SubjectId(2)]);
+    assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
 }
 
 #[test]
@@ -354,15 +359,22 @@ fn subjects_take_the_extent_of_their_newest_applied_detection() {
     // A newer one is what the box stands for now.
     s.ingest_detections(t(0.7), &[det("person", person(0.42, 0.5))]);
     assert_eq!(extent(&s), Extent::Object);
-    // Recovery after loss, and an alias query, apply theirs too.
+    // Recovery after loss applies its detection's extent too.
     s.tick(t(2.0));
     assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
     s.ingest_detections(t(2.5), &[person_det("person", person(0.42, 0.5))]);
     assert_eq!(extent(&s), Extent::Person);
+    // And so does a detection through an alias, once the subject answers
+    // that query. (The alias itself only forms between equal extents; see
+    // `extents`.)
     s.ingest_tracks(t(2.6), &[track(id, person(0.42, 0.5))]);
-    s.ingest_detections(t(2.7), &[det("guitarist", person(0.42, 0.5))]);
+    s.ingest_detections(t(2.7), &[person_det("guitarist", person(0.42, 0.5))]);
     assert!(s.record(id).unwrap().answers(&q("guitarist")));
+    assert_eq!(extent(&s), Extent::Person);
+    s.ingest_tracks(t(2.8), &[track(id, person(0.42, 0.5))]);
+    s.ingest_detections(t(2.9), &[det("guitarist", person(0.42, 0.5))]);
     assert_eq!(extent(&s), Extent::Object);
+    assert_eq!(s.len(), 1);
 }
 
 #[test]
@@ -648,6 +660,10 @@ fn retained_subjects_are_never_displaced() {
     let (a, b, c) = (SubjectId(1), SubjectId(2), SubjectId(3));
     s.set_protected(&HashSet::from([a]));
     s.set_pinned(b, true).unwrap();
+    // Hidden as well as pinned: still in the operator's hands, so it keeps
+    // its slot (a subject that is only hidden gives its slot up; see
+    // `set_aside`).
+    s.set_pinned(c, true).unwrap();
     s.set_hidden(c, true).unwrap();
     let ev = s.ingest_detections(t(0.5), &[scored("person", person(0.8, 0.5), 0.9)]);
     assert!(ev.is_empty(), "{ev:?}");
@@ -680,6 +696,75 @@ fn a_prompt_with_no_subject_takes_its_fair_share_from_one_holding_every_slot() {
     // displaces nothing.
     let ev = s.ingest_detections(t(1.0), &[scored("lectern", person(0.9, 0.6), 0.4)]);
     assert!(created(&ev).is_empty(), "{ev:?}");
+}
+
+/// OWLv2 scores a named object 0.6 to 0.75 and a person 0.15 to 0.3. Two
+/// guitars and two people hold the four slots, and every pass also finds a
+/// third guitar and a third person.
+#[test]
+fn prompts_on_different_score_scales_do_not_take_turns_at_capacity() {
+    let mut s = low_floor(4);
+    let held = [
+        scored("guitar", person(0.1, 0.3), 0.70),
+        scored("guitar", person(0.3, 0.3), 0.65),
+        scored("person", person(0.1, 0.8), 0.25),
+        scored("person", person(0.3, 0.8), 0.20),
+    ];
+    let ev = s.ingest_detections(t(0.0), &held);
+    // Round-robin, best first: guitar 0.70, person 0.25, guitar 0.65,
+    // person 0.20.
+    assert_eq!(created(&ev).len(), 4);
+    let weak_guitar = SubjectId(3);
+    assert_eq!(s.get(weak_guitar).unwrap().query, q("guitar"));
+    let mut pass = held.to_vec();
+    pass.push(scored("guitar", person(0.6, 0.3), 0.68));
+    pass.push(scored("person", person(0.6, 0.8), 0.24));
+    let mut now = 0.0;
+    for i in 0..10 {
+        now += 1.0;
+        let ev = s.ingest_detections(t(now), &pass);
+        assert!(
+            created(&ev).is_empty() && retired(&ev).is_empty(),
+            "pass {i}: {ev:?}"
+        );
+        s.tick(t(now));
+    }
+    assert_eq!(ids(&s), (1..=4).map(SubjectId).collect::<Vec<_>>());
+    // A clearly better guitar takes the weakest guitar's place, not a
+    // person's, and only once: the guitar it replaced beats no one.
+    pass[4] = scored("guitar", person(0.6, 0.3), 0.75);
+    now += 1.0;
+    let ev = s.ingest_detections(t(now), &pass);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced), vec![weak_guitar]);
+    assert_eq!(created(&ev), vec![SubjectId(5)]);
+    for i in 0..10 {
+        now += 1.0;
+        let ev = s.ingest_detections(t(now), &pass);
+        assert!(
+            created(&ev).is_empty() && retired(&ev).is_empty(),
+            "pass {i} after the swap: {ev:?}"
+        );
+        s.tick(t(now));
+    }
+    let people = s.subjects().filter(|x| x.query == q("person")).count();
+    assert_eq!((s.len(), people), (4, 2));
+}
+
+#[test]
+fn a_higher_score_on_another_prompt_displaces_no_one() {
+    // One slot each: a second guitar outscores the person many times over,
+    // but that says nothing across prompts, and one against one is fair.
+    let mut s = low_floor(2);
+    s.ingest_detections(
+        t(0.0),
+        &[
+            scored("guitar", person(0.1, 0.3), 0.70),
+            scored("person", person(0.1, 0.8), 0.20),
+        ],
+    );
+    let ev = s.ingest_detections(t(1.0), &[scored("guitar", person(0.6, 0.3), 0.74)]);
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(ids(&s), vec![SubjectId(1), SubjectId(2)]);
 }
 
 #[test]
