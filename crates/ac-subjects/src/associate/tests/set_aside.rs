@@ -158,10 +158,15 @@ fn a_prompt_whose_subjects_are_all_hidden_still_gets_its_fair_share() {
     assert_eq!(created(&ev).len(), 3);
     assert_eq!(s.slots_used(), 3);
     // "person" holds no slot and "guitar" all three: the performer takes
-    // the weakest guitar's place although a guitar outscores any person.
+    // the weakest guitar's place although a guitar outscores any person,
+    // with the third look that finds them.
     let mut pass = guitars.to_vec();
     pass.push(scored("person", person(0.8, 0.5), 0.3));
-    let ev = s.ingest_detections(t(2.0), &pass);
+    for now in [2.0, 3.0] {
+        let ev = s.ingest_detections(t(now), &pass);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    }
+    let ev = s.ingest_detections(t(4.0), &pass);
     // Admitted best first: the 0.6 guitar is the third, subject 6.
     assert_eq!(
         retired_for(&ev, RetireReason::Displaced),

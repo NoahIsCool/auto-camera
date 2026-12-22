@@ -29,9 +29,9 @@ pub enum RetireReason {
     /// Tracking, but displaced at capacity by a newcomer that beat it
     /// (`crate::associate::admit`).
     Displaced,
-    /// Seen by one detector pass, by nothing since (it has no fast
-    /// tracker), and not found again by the next pass
-    /// (`crate::associate`, phase 7).
+    /// Seen by the one detector pass that admitted it and by none after:
+    /// lost, and not found again within the time the store expects a
+    /// subject back (`crate::record`, "Confirmed").
     Unconfirmed,
     /// Hidden, and one more than the store keeps set aside: the operator
     /// hid more subjects than `max_subjects` (`crate::store`, "Capacity").

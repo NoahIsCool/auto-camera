@@ -22,9 +22,14 @@
 //! subject can also be retired directly, displaced by a newcomer that beats
 //! it ([`crate::associate::admit`]). A subject the operator set aside
 //! leaves by neither road; only the bound on set-aside subjects retires it
-//! (below). And a subject that one look of the detector admitted, that has
-//! no fast tracker, and that the next look does not find again is retired
-//! by that look ([`crate::associate`], phase 7).
+//! (below). A lost subject keeps its slot for `reidentify_within`: that
+//! long the store expects its entity back, and gives the slot only to
+//! what may be that entity ([`crate::associate::admit`]). And a subject
+//! that only the look that admitted it ever saw is not kept waiting for:
+//! with no fast tracker, it is lost by the first look that does not find
+//! it ([`crate::associate`], phase 7); lost, its slot is free at once, and
+//! it is retired after `reidentify_within` instead of `retire_after`
+//! ([`RetireReason::Unconfirmed`]).
 //!
 //! Time is the source's media clock: every call takes the PTS of the frame
 //! its inputs were computed on, and [`SubjectStore::tick`] applies the
@@ -136,6 +141,8 @@ pub struct SubjectStore {
     /// What the detector keeps finding that has no subject
     /// ([`crate::associate::bystanders`]), in the order first left over.
     pub(crate) bystanders: Vec<Bystander>,
+    /// PTS of the newest detection batch applied so far.
+    pub(crate) newest_batch: Option<Duration>,
 }
 
 impl SubjectStore {
@@ -148,6 +155,7 @@ impl SubjectStore {
             subjects: BTreeMap::new(),
             next_id: 1,
             bystanders: Vec::new(),
+            newest_batch: None,
         })
     }
 
@@ -242,7 +250,9 @@ impl SubjectStore {
     ///   One whose tracker is not running has `lost_after_untracked` instead
     ///   (module docs, "Two clocks").
     /// * A lost subject that is not retained is retired once it has been lost
-    ///   for `retire_after`.
+    ///   for `retire_after`; one that was never confirmed, already after
+    ///   `reidentify_within`, if that is shorter
+    ///   ([`RetireReason::Unconfirmed`]).
     /// * An orphan (its query was removed while it was on air) is retired as
     ///   soon as it is no longer protected.
     /// * Set-aside subjects beyond `max_subjects` are retired (module docs,
@@ -269,11 +279,18 @@ impl SubjectStore {
             // A hidden subject is spared eviction, not expiry: lost for this
             // long, its entity has left (module docs, "Capacity").
             let kept = rec.protected || rec.subject.pinned;
+            // One look, and nothing since: there is less to wait for.
+            let (wait, reason) = if rec.confirmed {
+                (self.config.retire_after, RetireReason::Expired)
+            } else {
+                let wait = self.config.reidentify_within.min(self.config.retire_after);
+                (wait, RetireReason::Unconfirmed)
+            };
             if let Some(since) = rec.lost_since
                 && !kept
-                && pts >= since.saturating_add(self.config.retire_after)
+                && pts >= since.saturating_add(wait)
             {
-                self.retire(id, RetireReason::Expired, &mut events);
+                self.retire(id, reason, &mut events);
             }
         }
         self.trim_set_aside(&mut events);
@@ -281,9 +298,12 @@ impl SubjectStore {
     }
 
     /// Pins or unpins a subject. A pinned subject is never retired
-    /// automatically.
+    /// automatically, and pinning confirms it: the operator has taken it
+    /// up, so it needs no second look ([`crate::record`], "Confirmed").
     pub fn set_pinned(&mut self, id: SubjectId, pinned: bool) -> Result<(), StoreError> {
-        self.record_mut(id)?.subject.pinned = pinned;
+        let rec = self.record_mut(id)?;
+        rec.subject.pinned = pinned;
+        rec.confirmed |= pinned;
         Ok(())
     }
 
@@ -294,9 +314,13 @@ impl SubjectStore {
     /// docs, "Capacity").
     /// Hiding one more than the store keeps aside retires another hidden
     /// subject at the next [`Self::tick`] or detection batch, which report
-    /// it; showing a subject never retires anyone.
+    /// it; showing a subject never retires anyone. Hiding confirms the
+    /// subject ([`crate::record`], "Confirmed"): what the operator hid
+    /// is to stay hidden for as long as any subject is kept.
     pub fn set_hidden(&mut self, id: SubjectId, hidden: bool) -> Result<(), StoreError> {
-        self.record_mut(id)?.hidden = hidden;
+        let rec = self.record_mut(id)?;
+        rec.hidden = hidden;
+        rec.confirmed |= hidden;
         Ok(())
     }
 

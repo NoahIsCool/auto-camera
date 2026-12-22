@@ -30,12 +30,26 @@
 //!
 //! # Confirmed
 //!
-//! A subject starts as one look of the detector. It is *confirmed* once
-//! something saw it a second time: a later detection matched or
-//! re-identified it, or the operator placed it. Until then, a subject that
-//! nothing but the detector observes (its fast tracker could not start) is
-//! dropped by the first pass that does not find it again
-//! ([`crate::associate`], phase 7).
+//! A subject starts as one look of the detector, and one look is a claim
+//! that something is there, not yet a thing the store expects back. It is
+//! *confirmed* once it was seen a second time: a later detection matched
+//! or re-identified it, the look that admitted it was not the first to
+//! find its thing (it had stood by: [`crate::associate::bystanders`]), or
+//! the operator took it up (placed, pinned or hid it), which needs no
+//! second look. Until then it has less standing than a subject seen
+//! twice:
+//!
+//! * without a fast tracker, it is lost by the first pass that does not
+//!   find it ([`crate::associate`], phase 7), not after
+//!   `lost_after_untracked`;
+//! * lost, its slot is free at once ([`crate::associate::admit`]);
+//! * lost, it is retired after `reidentify_within` instead of
+//!   `retire_after` ([`RetireReason::Unconfirmed`](crate::RetireReason)).
+//!
+//! A false box that the detector made once is so gone within seconds
+//! instead of half a minute, and costs nobody a slot for longer than a
+//! pass, while a real thing found now and then keeps its number: lost, it
+//! is still found again by the next look at its place.
 //!
 //! # Motion model
 //!
@@ -131,8 +145,9 @@ pub struct SubjectRecord {
     /// ([`SubjectStore::remove_query`](crate::SubjectStore::remove_query)),
     /// and has not matched the subject since.
     pub scores: OwnScores,
-    /// Something saw the subject again after the look that admitted it
-    /// (module docs, "Confirmed").
+    /// The subject was seen a second time: by a look after the one that
+    /// admitted it, or as a bystander before it was admitted; or the
+    /// operator took it up (module docs, "Confirmed").
     pub confirmed: bool,
     /// Motion model.
     pub(crate) motion: Motion,

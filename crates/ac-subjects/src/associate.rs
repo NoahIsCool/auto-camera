@@ -57,23 +57,32 @@
 //!    something that already stood there without a subject never does.
 //!    The gates and their reasons are in the `reidentify` submodule.
 //! 7. **One look is not a subject.** A subject that only its admitting
-//!    look ever saw, that has no fast tracker to hold it since, and that
-//!    this batch (a later one) neither matched nor re-identified, is
-//!    retired at once ([`RetireReason::Unconfirmed`]), unless it is
-//!    retained. Its only observer has just looked again and not found it:
-//!    the thing moved further than the gates allow, or it never was
-//!    there. Kept, it would be a box on nothing for as long as a subject
-//!    without a tracker may go unseen, holding a slot that the same thing
-//!    needs at the place where it now is. A subject seen twice is spared:
-//!    a real thing is missed now and then, and has
-//!    `lost_after_untracked` to be found again.
+//!    look ever saw ([`crate::record`], "Confirmed"), that has no fast
+//!    tracker to hold it since, and that this batch (a later one) neither
+//!    matched nor re-identified, is lost at once, unless it is retained.
+//!    Its only observer has just looked again and not found it: the thing
+//!    moved further than the gates allow, the detector missed it, or it
+//!    never was there. Its slot is free from that moment
+//!    ([`admit`], "A lost subject is expected back"), so a box on nothing
+//!    does not hold what the same thing needs at the place where it now
+//!    is. It is not retired on the spot, as it once was: a small thing
+//!    that the detector finds on every other pass was then admitted and
+//!    retired with each pair of passes, a new subject every two seconds
+//!    for something that never moved. Lost, it is found again by the
+//!    next look at its place, under its number, and that look confirms
+//!    it. A subject seen twice is spared all this: a real thing is
+//!    missed now and then, and has `lost_after_untracked` to be found
+//!    again.
 //! 8. **Admission.** The remaining detections may create subjects, fairly
 //!    across queries; at capacity one takes the slot of a lost subject, or
-//!    of a tracking one that it beats. The rules and their reasons are in
-//!    the `admit` submodule.
+//!    of a tracking one that it is entitled to displace. What entitles it
+//!    depends on what earlier batches made of the same thing, so each
+//!    detection is first looked up in the memory of phase 9. The rules
+//!    and their reasons are in the `admit` submodule.
 //! 9. **Bystanders.** What is still left has no subject, and is
 //!    remembered as standing where it is (the `bystanders` submodule), so
-//!    that a later pass does not take it for a subject that moved there.
+//!    that a later pass does not take it for a subject that moved there,
+//!    and knows for how many looks running it has been found.
 //!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to
@@ -90,7 +99,7 @@ use std::time::Duration;
 use ac_core::{Extent, QueryId, Rect, SubjectId, TrackState};
 
 use crate::assignment::match_pairs;
-use crate::event::{RetireReason, StoreEvent};
+use crate::event::StoreEvent;
 use crate::observation::{Detection, sanitize};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
@@ -133,6 +142,14 @@ struct Batch {
     /// Subjects admitted in this batch: never displaced by a later
     /// candidate of the same batch.
     created: BTreeSet<SubjectId>,
+    /// Detections, by index into the clean list, that gave a thing a
+    /// subject at a new place: one was admitted for it, or a subject
+    /// adrift was re-identified by it. The thing stands by no longer
+    /// (the `bystanders` submodule).
+    settled: Vec<usize>,
+    /// What the memory of bystanders says of each detection, by index
+    /// into the clean list; filled in before admission.
+    past: Vec<bystanders::Past>,
     /// Events in the order they happened.
     events: Vec<StoreEvent>,
 }
@@ -143,8 +160,12 @@ impl SubjectStore {
     /// ones for detections still unmatched while there is room, after
     /// retiring set-aside subjects beyond their bound.
     ///
-    /// `dets` is everything one detector pass found: a subject of a query
-    /// that the pass looked for and did not find counts as missed by it.
+    /// `dets` is everything one detector pass found, and the pass must
+    /// have looked for every query that has a subject: a subject without
+    /// a fast tracker that no detection of the batch continues counts as
+    /// missed by it ([`SubjectRecord::missed_at`]). The store is not told
+    /// which queries a pass looked for; the engine keeps the contract by
+    /// asking for every live prompt on every pass.
     ///
     /// See the [module documentation](crate::associate) for the phases.
     pub fn ingest_detections(&mut self, pts: Duration, dets: &[Detection]) -> Vec<StoreEvent> {
@@ -191,9 +212,11 @@ impl SubjectStore {
         }
         self.update_shadows(pts, &mut batch);
         let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
-        self.drop_unconfirmed(pts, &mut batch);
+        self.lose_unconfirmed(pts, &mut batch);
+        batch.past = self.recall(pts, &clean, &fresh, &batch.settled);
         let left = self.admit(pts, &clean, fresh, &mut batch);
-        self.remember(pts, &clean, &left);
+        self.remember(pts, &clean, &left, &batch);
+        self.newest_batch = Some(self.newest_batch.map_or(pts, |newest| newest.max(pts)));
         batch.events
     }
 
@@ -368,10 +391,11 @@ impl SubjectStore {
         }
     }
 
-    /// Phase 7: retires the subjects that only their admitting look ever
-    /// saw, that have no fast tracker, and that the batch at `pts`, a
-    /// later one, did not find again. See the module docs.
-    fn drop_unconfirmed(&mut self, pts: Duration, batch: &mut Batch) {
+    /// Phase 7: the subjects that only their admitting look ever saw,
+    /// that have no fast tracker, and that the batch at `pts`, a later
+    /// one, did not find again are lost as of that batch. See the module
+    /// docs.
+    fn lose_unconfirmed(&mut self, pts: Duration, batch: &mut Batch) {
         let gone: Vec<SubjectId> = self
             .subjects
             .values()
@@ -379,7 +403,7 @@ impl SubjectStore {
             .map(SubjectRecord::id)
             .collect();
         for id in gone {
-            self.retire(id, RetireReason::Unconfirmed, &mut batch.events);
+            self.lose(id, pts, &mut batch.events);
         }
     }
 }

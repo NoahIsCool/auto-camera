@@ -3,6 +3,10 @@
 //! [`same_pass`], subjects the operator hid in [`set_aside`], boxes
 //! that coincide without being one thing in [`extents`], and which score
 //! of a subject two prompts find a newcomer must beat in [`own_score`].
+//! Whose slot it is at capacity is in [`slots`], [`kept`] (a lost
+//! subject's) and [`steady`] (another prompt's); things too small for the
+//! fast tracker in [`held`], what stands by without a subject in
+//! [`bystanders`], and a whole measured stage in [`crowded`].
 
 use std::collections::HashSet;
 
@@ -15,10 +19,12 @@ mod bystanders;
 mod crowded;
 mod extents;
 mod held;
+mod kept;
 mod own_score;
 mod same_pass;
 mod set_aside;
 mod slots;
+mod steady;
 
 /// A store with room for `max` subjects.
 fn capped(max: usize) -> SubjectStore {
@@ -34,6 +40,44 @@ fn scored(query: &str, bbox: Rect, score: f32) -> Detection {
         score,
         ..det(query, bbox)
     }
+}
+
+/// A detection of a whole person with an explicit score.
+fn body(query: &str, bbox: Rect, score: f32) -> Detection {
+    Detection {
+        extent: Extent::Person,
+        ..scored(query, bbox, score)
+    }
+}
+
+/// The narrowest box the fast tracker starts on: 4 px at its working
+/// width of 384.
+const TRACKABLE: f64 = 4.0 / 384.0;
+
+/// One detector pass at `now` seconds and the engine's part in the second
+/// after it: a tracker start on a box narrower than [`TRACKABLE`] fails,
+/// and every running tracker holds its subject where it is for the nine
+/// frames that follow. Returns everything the store reported.
+fn second(s: &mut SubjectStore, now: f64, dets: &[Detection]) -> Vec<StoreEvent> {
+    let mut events = s.ingest_detections(t(now), dets);
+    for e in &events {
+        if let StoreEvent::NeedsTrackerStart { id, bbox, .. } = e
+            && bbox.w < TRACKABLE
+        {
+            s.tracker_failed(*id);
+        }
+    }
+    for frame in 1..10 {
+        let at = t(now + 0.1 * f64::from(frame));
+        let tracks: Vec<_> = s
+            .records()
+            .filter(|r| r.tracker_running)
+            .map(|r| track(r.id(), r.subject.bbox))
+            .collect();
+        s.ingest_tracks(at, &tracks);
+        events.extend(s.tick(at));
+    }
+    events
 }
 
 #[test]
@@ -533,14 +577,14 @@ fn at_capacity_the_longest_lost_unretained_subject_is_evicted() {
     assert_eq!(ids(&s), vec![a, c, d]);
     // Later c (pinned) and d (not retained) are lost too: d is evicted.
     s.set_pinned(c, true).unwrap();
-    s.tick(t(10.0));
-    let ev = s.ingest_detections(t(10.0), &[det("person", person(0.5, 0.9))]);
+    s.tick(t(4.5));
+    let ev = s.ingest_detections(t(4.5), &[det("person", person(0.5, 0.9))]);
     assert_eq!(retired(&ev), vec![d]);
     let e = SubjectId(5);
     assert_eq!(created(&ev), vec![e]);
     // Now only protected, pinned and tracking subjects remain: the
     // newcomer is dropped and nothing is retired.
-    let ev = s.ingest_detections(t(10.1), &[det("person", person(0.3, 0.15))]);
+    let ev = s.ingest_detections(t(4.6), &[det("person", person(0.3, 0.15))]);
     assert!(ev.is_empty(), "{ev:?}");
     assert_eq!(ids(&s), vec![a, c, e]);
 }
@@ -688,20 +732,32 @@ fn a_prompt_with_no_subject_takes_its_fair_share_from_one_holding_every_slot() {
         ],
     );
     // A lectern on the empty stage scores lower than every person, but
-    // "person" holds every slot.
-    let ev = s.ingest_detections(t(0.5), &[scored("lectern", person(0.9, 0.2), 0.4)]);
+    // "person" holds every slot. Its share is a slot somebody holds, so
+    // one look does not get it, nor do two.
+    let lectern = scored("lectern", person(0.9, 0.2), 0.4);
+    for now in [0.5, 1.0] {
+        let ev = s.ingest_detections(t(now), std::slice::from_ref(&lectern));
+        assert!(ev.is_empty(), "{now}: {ev:?}");
+    }
+    let ev = s.ingest_detections(t(1.5), std::slice::from_ref(&lectern));
     assert_eq!(
         retired_for(&ev, RetireReason::Displaced),
         vec![SubjectId(3)],
         "the weakest (0.5) of the query holding the most"
     );
-    let lectern = created(&ev);
-    assert_eq!(lectern.len(), 1);
-    assert_eq!(s.get(lectern[0]).unwrap().query, q("lectern"));
+    let made = created(&ev);
+    assert_eq!(made.len(), 1);
+    assert_eq!(s.get(made[0]).unwrap().query, q("lectern"));
+    // Seen three times before it had a subject: that subject needs no
+    // further look.
+    assert!(s.record(made[0]).unwrap().confirmed);
     // Two persons against one lectern is fair: a second, weaker lectern
-    // displaces nothing.
-    let ev = s.ingest_detections(t(1.0), &[scored("lectern", person(0.9, 0.6), 0.4)]);
-    assert!(created(&ev).is_empty(), "{ev:?}");
+    // displaces nothing, however long it stands there.
+    let both = [lectern, scored("lectern", person(0.9, 0.6), 0.4)];
+    for now in [2.0, 2.5, 3.0, 3.5] {
+        let ev = s.ingest_detections(t(now), &both);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    }
 }
 
 /// OWLv2 scores a named object 0.6 to 0.75 and a person 0.15 to 0.3. Two

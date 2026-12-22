@@ -1,11 +1,12 @@
 //! Whose slot it is at capacity: a lost subject's goes back to its own
-//! prompt first, one poor look does not cost a subject its slot, and a
+//! prompt first, one poor look does not cost a subject its slot, a
 //! candidate with a claim takes a box on nothing before a subject the
-//! detector has just found.
+//! detector has just found, and of several subjects it has a claim on,
+//! which one gives way.
 
 use ac_core::{Point, Rect, SubjectId, TrackState};
 
-use super::{capped, low_floor, retired_for, scored};
+use super::{TRACKABLE, body, capped, low_floor, retired_for, scored, second};
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent};
 
@@ -329,4 +330,192 @@ fn outscoring_a_subject_that_cannot_be_displaced_is_no_claim() {
     let ev = s.ingest_detections(t(2.0), &next);
     assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
     assert_eq!(ids(&s), vec![SubjectId(1), SubjectId(2)]);
+}
+
+/// Three slots: a hand-held microphone (subject 1, the best of its
+/// prompt) and two on stands; a fourth stand has stood by all along. On
+/// one pass the detector misses the hand-held one, and the fourth stand
+/// has a look that beats the weakest stand by the margin. A box on
+/// nothing goes first only for a candidate that may be its thing, and
+/// the stand that stood by is not.
+#[test]
+fn a_stand_that_stood_by_does_not_take_the_slot_of_a_microphone_missed_once() {
+    let mut s = capped(3);
+    let hand = scored("microphone", mic(0.5, 0.5), 0.66);
+    let first = scored("microphone", mic(0.2, 0.2), 0.62);
+    let weak = scored("microphone", mic(0.3, 0.2), 0.50);
+    let fourth = |score: f32| scored("microphone", mic(0.4, 0.2), score);
+    for now in 0..4 {
+        let pass = [hand.clone(), first.clone(), weak.clone(), fourth(0.48)];
+        let ev = second(&mut s, f64::from(now), &pass);
+        assert_eq!(created(&ev).len(), if now == 0 { 3 } else { 0 });
+    }
+    assert_eq!(s.get(SubjectId(1)).unwrap().bbox, mic(0.5, 0.5));
+    assert_eq!(s.get(SubjectId(3)).unwrap().bbox, mic(0.3, 0.2));
+    let ev = second(&mut s, 4.0, &[first.clone(), weak.clone(), fourth(0.56)]);
+    // The stand it beat is the one to go.
+    assert_eq!(retired(&ev), vec![SubjectId(3)], "{ev:?}");
+    assert_eq!(created(&ev), vec![SubjectId(4)]);
+    // And the speaker's microphone, found again, is the subject it was.
+    let ev = second(&mut s, 5.0, &[hand, first, weak, fourth(0.48)]);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    assert_eq!(s.get(SubjectId(1)).unwrap().bbox, mic(0.5, 0.5));
+}
+
+/// Three slots, all "a person": a singer at the back of a deep stage
+/// (too small to track, the best-scoring, subject 1) and two audience
+/// heads. A performer walks on at the front, a whole lit body ten times
+/// the singer's size, on a pass that misses the singer.
+#[test]
+fn a_candidate_of_another_size_does_not_take_the_slot_of_a_subject_missed_once() {
+    let mut s = low_floor(3);
+    let far = Rect::from_center(Point { x: 0.5, y: 0.3 }, 0.009, 0.06);
+    let singer = body("person", far, 0.45);
+    let heads = [
+        body("person", Rect::new(0.10, 0.80, 0.05, 0.10), 0.30),
+        body("person", Rect::new(0.30, 0.80, 0.05, 0.10), 0.22),
+    ];
+    let mut all = vec![singer];
+    all.extend(heads.iter().cloned());
+    for now in 0..4 {
+        second(&mut s, f64::from(now), &all);
+    }
+    assert_eq!(s.get(SubjectId(1)).unwrap().bbox, far);
+    let entrant = body("person", person(0.8, 0.5), 0.40);
+    let mut pass = heads.to_vec();
+    pass.push(entrant.clone());
+    let ev = second(&mut s, 4.0, &pass);
+    // The weakest head goes: the performer is nobody's thing that small.
+    assert_eq!(retired(&ev), vec![SubjectId(3)], "{ev:?}");
+    all.push(entrant);
+    let ev = second(&mut s, 5.0, &all);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    assert_eq!(s.get(SubjectId(1)).unwrap().bbox, far);
+}
+
+/// Guitars on stands, found on every pass and held by their trackers,
+/// hold more slots than the microphones. A hand-held microphone that two
+/// passes saw then gets away: from the third pass on it is found across
+/// the stage, out of reach. With `stand`, a weaker microphone on a stand
+/// has a slot too, which the hand-held one beats by the margin. Returns
+/// the store after ten more passes, the hand-held microphone's first
+/// subject, the guitars' subjects, and the passes that retired or
+/// created anyone with whom.
+#[allow(clippy::type_complexity)]
+fn the_microphone_gets_away(
+    stand: bool,
+) -> (
+    crate::SubjectStore,
+    SubjectId,
+    Vec<SubjectId>,
+    Vec<(i32, Vec<SubjectId>, Vec<SubjectId>)>,
+) {
+    let mut things = vec![
+        scored("guitar", person(0.1, 0.3), 0.79),
+        scored("guitar", person(0.3, 0.3), 0.75),
+        scored("guitar", person(0.5, 0.3), 0.70),
+    ];
+    if stand {
+        things.push(scored("guitar", person(0.7, 0.3), 0.53));
+        things.push(scored("microphone", mic(0.95, 0.8), 0.56));
+    }
+    let mut s = capped(things.len() + 1);
+    let with_hand = |x: f64| {
+        let mut pass = things.clone();
+        pass.push(scored("microphone", mic(x, 0.8), 0.66));
+        pass
+    };
+    for now in 0..2 {
+        second(&mut s, f64::from(now), &with_hand(0.2));
+    }
+    let hand = s.subjects().find(|x| x.bbox == mic(0.2, 0.8)).unwrap().id;
+    let guitars: Vec<SubjectId> = s
+        .subjects()
+        .filter(|x| x.bbox.w > TRACKABLE)
+        .map(|x| x.id)
+        .collect();
+    let mut log = Vec::new();
+    for now in 2..12 {
+        let ev = second(&mut s, f64::from(now), &with_hand(0.6));
+        if !retired(&ev).is_empty() || !created(&ev).is_empty() {
+            log.push((now, retired(&ev), created(&ev)));
+        }
+    }
+    (s, hand, guitars, log)
+}
+
+/// Its own old box, on nothing now, goes before a subject of the prompt
+/// that holds the most: taken by fair share, a guitar that never moved
+/// lost its subject each time the microphone got away.
+#[test]
+fn a_microphone_that_got_away_takes_its_own_slot_not_a_guitars() {
+    // It beats the stand: a claim on the first pass that finds it there.
+    let (s, hand, guitars, log) = the_microphone_gets_away(true);
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!((log[0].0, &log[0].1), (2, &vec![hand]), "{log:?}");
+    assert!(guitars.iter().all(|&id| s.get(id).is_some()), "{log:?}");
+    assert!(s.subjects().any(|x| x.bbox == mic(0.6, 0.8)));
+    // The only microphone: its claim is its prompt's fair share, which
+    // takes three looks, and still costs no guitar anything.
+    let (s, hand, guitars, log) = the_microphone_gets_away(false);
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!((log[0].0, &log[0].1), (4, &vec![hand]), "{log:?}");
+    assert!(guitars.iter().all(|&id| s.get(id).is_some()), "{log:?}");
+    assert!(s.subjects().any(|x| x.bbox == mic(0.6, 0.8)));
+}
+
+/// Eight slots: four guitars, three microphones and a singer. A second
+/// person stands by until three looks have found them. Their share
+/// comes out of the prompt that holds the most, although the weakest
+/// microphone scores lower than any guitar.
+#[test]
+fn a_fair_share_comes_out_of_the_prompt_that_holds_the_most() {
+    let mut s = capped(8);
+    let weakest = person(0.7, 0.3);
+    let mut stage = vec![
+        scored("guitar", person(0.1, 0.3), 0.79),
+        scored("guitar", person(0.3, 0.3), 0.75),
+        scored("guitar", person(0.5, 0.3), 0.70),
+        scored("guitar", weakest, 0.53),
+        scored("microphone", person(0.1, 0.8), 0.50),
+        scored("microphone", person(0.3, 0.8), 0.45),
+        scored("microphone", person(0.5, 0.8), 0.40),
+        body("person", person(0.9, 0.8), 0.90),
+    ];
+    second(&mut s, 0.0, &stage);
+    assert_eq!(s.len(), 8);
+    stage.push(body("person", person(0.7, 0.8), 0.40));
+    for now in [1.0, 2.0] {
+        let ev = second(&mut s, now, &stage);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    }
+    let ev = second(&mut s, 3.0, &stage);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced).len(), 1);
+    assert!(s.subjects().all(|x| x.bbox != weakest), "{ev:?}");
+    let held = |query: &str| s.subjects().filter(|x| x.query == q(query)).count();
+    assert_eq!(
+        (held("guitar"), held("microphone"), held("person")),
+        (3, 3, 2)
+    );
+}
+
+/// Between two subjects that are alike in everything, the one admitted
+/// later gives way: the other has had its number, and its shots, longer.
+#[test]
+fn of_two_subjects_alike_the_newer_gives_way() {
+    let mut s = capped(2);
+    let mut pass = vec![
+        scored("person", person(0.2, 0.5), 0.5),
+        scored("person", person(0.5, 0.5), 0.5),
+    ];
+    second(&mut s, 0.0, &pass);
+    second(&mut s, 1.0, &pass);
+    assert_eq!(ids(&s), vec![SubjectId(1), SubjectId(2)]);
+    pass.push(scored("person", person(0.8, 0.5), 0.6));
+    let ev = second(&mut s, 2.0, &pass);
+    assert_eq!(
+        retired_for(&ev, RetireReason::Displaced),
+        vec![SubjectId(2)]
+    );
+    assert_eq!(ids(&s), vec![SubjectId(1), SubjectId(3)]);
 }

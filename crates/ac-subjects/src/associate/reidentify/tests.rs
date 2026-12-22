@@ -65,15 +65,17 @@ fn a_walk_on_keeps_one_id_across_passes() {
 }
 
 #[test]
-fn without_reidentification_a_walk_on_leaves_a_trail() {
+fn without_reidentification_a_walk_on_is_a_new_subject_on_every_pass() {
     let (s, log) = walk_on(StoreConfig {
         reidentify_within: Duration::ZERO,
         ..StoreConfig::default()
     });
     assert_eq!(created(&log).len(), 6, "a new subject on every pass");
     assert!(recovered(&log).is_empty());
-    assert_eq!(s.len(), 7);
-    assert_eq!(s.records().filter(|r| !r.is_tracking()).count(), 6);
+    // Each was seen by one look only, and with nothing expected back it
+    // goes as soon as it is lost: the newest is all that is left.
+    assert_eq!(retired(&log), (1..=6).map(SubjectId).collect::<Vec<_>>());
+    assert_eq!(ids(&s), vec![SubjectId(7)]);
 }
 
 #[test]

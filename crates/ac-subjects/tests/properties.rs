@@ -219,8 +219,21 @@ fn check(
                     // A hidden subject that stayed lost expires like any other.
                     RetireReason::Expired => {
                         prop_assert!(!rec.subject.pinned, "pinned {id:?} expired");
+                        prop_assert!(rec.confirmed, "{id:?}, seen once, was waited for");
                     }
-                    RetireReason::Evicted | RetireReason::Displaced => {
+                    RetireReason::Evicted => {
+                        prop_assert!(
+                            !rec.subject.pinned && !rec.hidden,
+                            "retained {id:?} retired"
+                        );
+                        // Lost before the batch, or by it for want of a
+                        // second look.
+                        prop_assert!(
+                            !rec.is_tracking() || (rec.is_untracked() && !rec.confirmed),
+                            "{id:?} was not lost"
+                        );
+                    }
+                    RetireReason::Displaced => {
                         prop_assert!(
                             !rec.subject.pinned && !rec.hidden,
                             "retained {id:?} retired"
@@ -234,9 +247,10 @@ fn check(
                             !rec.subject.pinned && !rec.hidden,
                             "retained {id:?} retired"
                         );
+                        prop_assert!(!rec.confirmed, "{id:?} was seen twice");
                         prop_assert!(
-                            rec.is_untracked() && !rec.confirmed,
-                            "{id:?} was tracked or seen twice"
+                            matches!(op, Op::Tick { .. }),
+                            "{id:?} was not given its time"
                         );
                     }
                     RetireReason::QueryRemoved => {}

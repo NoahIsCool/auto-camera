@@ -35,10 +35,11 @@
 //! * **Not hidden.** A hidden subject is left alone. A wrong answer there
 //!   would hide a performer from the operator, which costs far more than
 //!   hiding a stagehand twice.
-//! * **Not a bystander.** The detection is not of something that already
-//!   stood there, without a subject, when the subject was last seen
-//!   ([`super::bystanders`]): the microphone stand next to the one the
-//!   detector just missed is not that microphone.
+//! * **Not a bystander.** The detection is not of something the detector
+//!   had already found there, without a subject, by the time it last
+//!   found the subject where that was ([`super::bystanders`]): the
+//!   microphone stand next to the one the detector just missed is not
+//!   that microphone.
 //! * **Same level** ([`LEVEL_IOU`]). The vertical extents of the two boxes
 //!   overlap by at least half of their union. That keeps the pair at the
 //!   same depth of the stage and, as a consequence, within a factor of two
@@ -140,11 +141,15 @@
 //!   lost subject per pass.
 //! * A thing too small to follow that moves further between two passes
 //!   than the gates allow (a hand-held microphone whose bearer strides
-//!   across a close shot) is still admitted again. If its subject was
-//!   seen only once it is dropped by that pass ([`super`], phase 7).
-//!   Otherwise the old box stays until the store loses it, or, in a full
-//!   store, gives its slot to the thing itself ([`super::admit`], "A box
-//!   on nothing goes first").
+//!   across a close shot) is still admitted again. The old box stays
+//!   until the store loses it (at once, if only one look ever saw it:
+//!   [`super`], phase 7), or, in a full store, gives its slot to the
+//!   thing itself ([`super::admit`], "What may be a subject's own
+//!   thing").
+//! * Position is all the store has. When a pass misses a microphone on a
+//!   stand and finds one in a hand within reach of both subjects, the
+//!   detection goes to the nearer subject; if that is the stand's, the
+//!   two subjects trade things. Nothing in the boxes tells them apart.
 //! * Hiding does not stick to such a thing: its hidden subject is left
 //!   alone here, so the entity is admitted again where it turns up next.
 //!
@@ -154,8 +159,8 @@
 //!   tracker runs has a live box; a detection that does not overlap it is
 //!   someone else, and never takes it over. Nor does one take over a
 //!   subject without a tracker that the same batch found where it was.
-//! * A detection of a bystander that stood there when the subject was
-//!   last seen never re-identifies it.
+//! * A detection of a bystander that the detector had found by the time
+//!   it last found the subject never re-identifies it.
 //! * A detection re-identifies at most one subject and a subject is
 //!   re-identified by at most one detection per batch.
 //! * With `reidentify_within` zero the phase does nothing.
@@ -173,7 +178,7 @@ use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
 
 /// Smallest 1-D IoU of the two boxes' vertical extents.
-const LEVEL_IOU: f64 = 0.5;
+pub(super) const LEVEL_IOU: f64 = 0.5;
 /// Largest ratio of the wider box's width to the narrower one's.
 const WIDTH_RATIO: f64 = 3.0;
 /// Sideways travel allowed with no time elapsed, in widths of the wider
@@ -187,7 +192,7 @@ const WALK_CREDIT: f64 = 2.0;
 /// The width of the narrowest bearer, as a fraction of the frame's width:
 /// a box narrower than this is carried, and its travel is measured in
 /// this width instead of its own (module docs, "Too small to follow").
-const BEARER_WIDTH: f64 = 0.02;
+pub(super) const BEARER_WIDTH: f64 = 0.02;
 /// How far a hand raises or lowers what it holds between two looks, as a
 /// fraction of the frame's height; also the height below which a box
 /// counts as something held (module docs, "Too small to follow").
@@ -238,11 +243,25 @@ impl SubjectStore {
                 });
                 for (r, c) in pairs {
                     batch.used[rows[r]] = true;
+                    // The thing there has a subject now.
+                    batch.settled.push(rows[r]);
                     self.observe(subjects[c], &clean[rows[r]], pts, batch);
                 }
             }
         }
         fresh.into_iter().filter(|&i| !batch.used[i]).collect()
+    }
+
+    /// True when `det` may be `rec`'s own entity, turned up further away
+    /// than the walk and level gates follow it: it is of a query `rec`
+    /// answers, covers the same kind of thing at a comparable size
+    /// ([`comparable`]), and is not something that stood by while the
+    /// detector still found `rec` where it was
+    /// ([`SubjectStore::stood_by`]). That is not enough to hand `rec` on
+    /// to it, but enough to let it have `rec`'s slot before anyone
+    /// else's ([`super::admit`]).
+    pub(super) fn may_be(&self, det: &Clean<'_>, rec: &SubjectRecord) -> bool {
+        rec.answers(det.query) && comparable(rec, det) && !self.stood_by(det, rec)
     }
 
     /// True when `rec` may be re-identified by a detection made at `pts`:
@@ -262,28 +281,52 @@ impl SubjectStore {
 
 /// The sideways travel from the subject adrift `rec` to `det`, in widths
 /// of the wider of the two boxes or of the narrowest bearer, whichever is
-/// more, when the pair passes the geometric gates of the module docs
-/// (extent, level, width, walk); `None` when it does not.
+/// more, when the pair passes the gates of the module docs on what the
+/// boxes cover and where they are (extent, level, width, walk); `None`
+/// when it does not.
 fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
-    let (was, now) = (&rec.subject.bbox, &det.bbox);
     if rec.subject.extent != det.extent {
         return None;
     }
-    let (narrow, wide) = (was.w.min(now.w), was.w.max(now.w));
-    // Written so that a NaN fails every test.
-    if !(same_level(was, now) && wide <= WIDTH_RATIO * narrow) {
-        return None;
-    }
-    let elapsed = pts.saturating_sub(rec.last_seen).as_secs_f64();
     // No walk for a subject on air or pinned (module docs, "Within a walk").
-    let walk = if rec.protected || rec.subject.pinned {
+    let credit = if rec.protected || rec.subject.pinned {
         0.0
     } else {
-        WALK * elapsed.min(WALK_CREDIT)
+        pts.saturating_sub(rec.last_seen).as_secs_f64()
     };
-    let reach = REST + walk;
+    walked(&rec.subject.bbox, &det.bbox, credit)
+}
+
+/// The sideways travel from the box `was` to the box `now` of a thing of
+/// the same extent, found `elapsed` seconds later: in widths of the wider
+/// of the two boxes or of the narrowest bearer, whichever is more, when
+/// the pair passes the level, width and walk gates of the module docs;
+/// `None` when it does not, or for a NaN.
+pub(super) fn walked(was: &Rect, now: &Rect, elapsed: f64) -> Option<f64> {
+    // Written so that a NaN fails every test.
+    if !(similar_width(was, now) && same_level(was, now)) {
+        return None;
+    }
+    let wide = was.w.max(now.w);
+    let reach = REST + WALK * elapsed.min(WALK_CREDIT);
     let widths = (now.center().x - was.center().x).abs() / wide.max(BEARER_WIDTH);
     (widths <= reach).then_some(widths)
+}
+
+/// The width gate: the wider of the two boxes is at most [`WIDTH_RATIO`]
+/// times as wide as the narrower. False for a NaN.
+fn similar_width(was: &Rect, now: &Rect) -> bool {
+    was.w.max(now.w) <= WIDTH_RATIO * was.w.min(now.w)
+}
+
+/// True when `det` could be `rec`'s entity by what it covers and its
+/// size, wherever it is: the extent and width gates hold, and one box is
+/// at most [`HELD_HEIGHT_RATIO`] times as high as the other, the factor
+/// the level gate implies. False for a NaN.
+fn comparable(rec: &SubjectRecord, det: &Clean<'_>) -> bool {
+    let (was, now) = (&rec.subject.bbox, &det.bbox);
+    let (short, tall) = (was.h.min(now.h), was.h.max(now.h));
+    rec.subject.extent == det.extent && similar_width(was, now) && tall <= HELD_HEIGHT_RATIO * short
 }
 
 /// The level gate: the vertical extents of `was` and `now` overlap by at
@@ -302,7 +345,7 @@ fn same_level(was: &Rect, now: &Rect) -> bool {
 
 /// Intersection over union of two spans `(start, end)` on one axis; 0 when
 /// they do not overlap or have no length.
-fn span_iou(a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(super) fn span_iou(a: (f64, f64), b: (f64, f64)) -> f64 {
     let shared = (a.1.min(b.1) - a.0.max(b.0)).max(0.0);
     let union = (a.1 - a.0) + (b.1 - b.0) - shared;
     if union > 0.0 { shared / union } else { 0.0 }

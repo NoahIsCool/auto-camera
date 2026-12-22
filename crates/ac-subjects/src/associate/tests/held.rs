@@ -1,7 +1,7 @@
 //! Things too small for the fast tracker: a subject that only the
 //! detector observes moves with the detection that turns up near by, and
-//! one that a single look admitted is dropped when the next look does not
-//! find it.
+//! one that a single look admitted is lost, its slot free, when the next
+//! look does not find it.
 
 use std::collections::HashSet;
 
@@ -202,23 +202,59 @@ fn a_hidden_or_on_air_one_is_not_carried_off() {
 }
 
 #[test]
-fn one_look_is_dropped_by_the_next_that_does_not_find_it() {
+fn one_look_is_lost_by_the_next_that_does_not_find_it() {
     // Admitted by one look, without a tracker, and the next look finds
-    // nothing there or near by: it is retired at once, not kept as a box
-    // on nothing.
+    // nothing there or near by: it is lost at once, not kept as a box on
+    // nothing for as long as a subject seen twice may go unseen.
     let (mut s, id) = held();
     let ev = s.ingest_detections(t(1.0), &[]);
+    // No tracker ran, so none is stopped.
+    assert_eq!(ev, vec![StoreEvent::Lost { id }]);
+    assert_eq!(s.record(id).unwrap().lost_since, Some(t(1.0)));
+    // Nothing finds it again: it goes when a subject is no longer
+    // expected back.
+    assert!(s.tick(t(4.9)).is_empty());
+    let ev = s.tick(t(5.0));
     assert_eq!(retired_for(&ev, RetireReason::Unconfirmed), vec![id]);
     assert!(s.is_empty());
-    // The thing turned up out of reach: the old subject goes, and what
+    // The thing turned up out of reach: the old subject is lost, and what
     // was found is admitted in the same batch.
     let (mut s, id) = held();
     let ev = s.ingest_detections(t(1.0), &[det("microphone", mic(0.8, 0.5))]);
-    assert_eq!(retired_for(&ev, RetireReason::Unconfirmed), vec![id]);
+    assert!(ev.contains(&StoreEvent::Lost { id }), "{ev:?}");
+    assert!(retired(&ev).is_empty(), "{ev:?}");
     assert_eq!(created(&ev), vec![SubjectId(2)]);
-    assert_eq!(ids(&s), vec![SubjectId(2)]);
-    // No tracker ran, so none is stopped.
-    assert!(!ev.contains(&StoreEvent::NeedsTrackerStop { id }), "{ev:?}");
+    assert_eq!(s.get(id).unwrap().state, TrackState::Lost);
+}
+
+/// The detector finds a thing at the edge of what it can see on every
+/// other pass. Retired by each pass that missed it, it was a new subject
+/// every two seconds.
+#[test]
+fn found_again_where_it_was_a_lost_look_is_the_same_subject() {
+    let (mut s, id) = held();
+    for pass in 1..=20 {
+        let now = t(f64::from(pass));
+        let ev = if pass % 2 == 0 {
+            s.ingest_detections(now, &[det("microphone", mic(0.5, 0.5))])
+        } else {
+            s.ingest_detections(now, &[])
+        };
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        if pass == 1 {
+            assert_eq!(ev, vec![StoreEvent::Lost { id }]);
+        }
+        if pass == 2 {
+            assert_eq!(recovered(&ev), vec![id]);
+        }
+        s.tracker_failed(id);
+        assert!(retired(&s.tick(now)).is_empty());
+    }
+    // The second look confirmed it: from then on a missed pass does not
+    // lose it.
+    let rec = s.record(id).unwrap();
+    assert!(rec.confirmed && rec.is_tracking());
+    assert_eq!(ids(&s), vec![id]);
 }
 
 #[test]
@@ -240,8 +276,10 @@ fn at_capacity_the_slot_it_leaves_is_the_one_its_thing_needs() {
     let mut pass = pass.to_vec();
     pass[2] = scored("microphone", mic(0.9, 0.5), 0.66);
     let ev = s.ingest_detections(t(1.0), &pass);
+    // Lost by this look, its slot is free, and its thing takes it.
+    assert!(ev.contains(&StoreEvent::Lost { id: hand }), "{ev:?}");
     assert_eq!(retired(&ev), vec![hand]);
-    assert_eq!(retired_for(&ev, RetireReason::Unconfirmed), vec![hand]);
+    assert_eq!(retired_for(&ev, RetireReason::Evicted), vec![hand]);
     assert_eq!(created(&ev), vec![SubjectId(4)]);
     assert_eq!(ids(&s), vec![SubjectId(2), SubjectId(3), SubjectId(4)]);
 }
@@ -307,7 +345,7 @@ fn the_same_frame_seen_twice_is_one_look() {
     s.tracker_failed(id);
     assert!(!s.record(id).unwrap().confirmed);
     let ev = s.ingest_detections(t(1.0), &[]);
-    assert_eq!(retired_for(&ev, RetireReason::Unconfirmed), vec![id]);
+    assert_eq!(ev, vec![StoreEvent::Lost { id }]);
 }
 
 #[test]

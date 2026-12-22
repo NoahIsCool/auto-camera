@@ -18,6 +18,10 @@
 //! * admission is fair across prompts and bounded by a configured number
 //!   of slots (at most [`HARD_CAP`]); subjects the operator hid hold none,
 //!   and are bounded separately;
+//! * a subject that is there keeps its slot: a lost one for the few
+//!   seconds it is expected back, a tracking one against anything of
+//!   another prompt that has not been found on several looks running,
+//!   and against one poor look of its own;
 //! * operator intent wins: pinned and on-air (protected) subjects never
 //!   expire and are never evicted or displaced; a hidden subject is never
 //!   evicted or displaced either, and leaves only once it has stayed lost

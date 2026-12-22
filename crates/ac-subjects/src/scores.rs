@@ -91,6 +91,11 @@ impl OwnScores {
         while self.looks.back().is_some_and(|&(_, s)| s <= score) {
             self.looks.pop_back();
         }
+        if memory.is_zero() {
+            // Nothing is remembered: a late result, recorded at the
+            // newest look's time, must not leave that look defended.
+            self.looks.clear();
+        }
         self.looks.push_back((pts, score));
         let expired = |at: Duration| at.saturating_add(memory) < pts;
         while self.looks.len() > 1 && self.looks.front().is_some_and(|&(at, _)| expired(at)) {
@@ -216,6 +221,20 @@ mod tests {
         assert_eq!(scores.newest(), Some(0.60));
         assert_eq!(scores.looks.back(), Some(&(at(5.0), 0.60)));
         assert_eq!(scores.defended(at(15.0), MEMORY), Some(0.60));
+        // A lower one is the newest too, and with a memory the better
+        // look before it is still defended.
+        let mut scores = OwnScores::of(at(5.0), 0.70);
+        scores.record(at(4.5), 0.30, MEMORY);
+        assert_eq!(scores.newest(), Some(0.30));
+        assert_eq!(scores.defended(at(5.0), MEMORY), Some(0.70));
+        // Without one, the newest is all there is, although it is
+        // recorded at the time of the look it came after.
+        let mut scores = OwnScores::of(at(5.0), 0.70);
+        scores.record(at(4.5), 0.30, Duration::ZERO);
+        assert_eq!(scores.newest(), Some(0.30));
+        for now in [4.5, 5.0, 5.1] {
+            assert_eq!(scores.defended(at(now), Duration::ZERO), Some(0.30));
+        }
     }
 
     #[test]

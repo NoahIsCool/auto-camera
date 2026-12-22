@@ -1,6 +1,7 @@
 //! Lifecycle tests: tracks, time-based transitions and operator commands.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use ac_core::{Rect, SourceId, SubjectId, TrackState};
 
@@ -13,6 +14,14 @@ fn one() -> (SubjectStore, SubjectId) {
     let mut s = store();
     let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
     (s, created(&ev)[0])
+}
+
+/// The same, confirmed as a second look of the detector would confirm it
+/// (`crate::record`, "Confirmed"), with its clocks left where they are.
+fn seen_twice() -> (SubjectStore, SubjectId) {
+    let (mut s, id) = one();
+    s.subjects.get_mut(&id).expect("live subject").confirmed = true;
+    (s, id)
 }
 
 #[test]
@@ -106,7 +115,7 @@ fn subject_is_lost_after_a_second_without_confident_observations() {
 
 #[test]
 fn lost_subject_retires_after_thirty_seconds() {
-    let (mut s, id) = one();
+    let (mut s, id) = seen_twice();
     s.tick(t(1.0));
     assert!(s.tick(t(30.9)).is_empty());
     let ev = s.tick(t(31.0));
@@ -118,6 +127,64 @@ fn lost_subject_retires_after_thirty_seconds() {
         }]
     );
     assert!(s.is_empty() && s.get(id).is_none());
+}
+
+/// One look of the detector and nothing since: the store waits for it only
+/// as long as it expects any subject back.
+#[test]
+fn a_lost_subject_that_one_look_saw_retires_after_a_few_seconds() {
+    let unconfirmed = |id| StoreEvent::Retired {
+        id,
+        reason: RetireReason::Unconfirmed,
+    };
+    let (mut s, id) = one();
+    assert!(!s.record(id).unwrap().confirmed);
+    s.tick(t(1.0));
+    let wait = s.config().reidentify_within.as_secs_f64();
+    assert!(s.tick(t(1.0 + wait - 0.1)).is_empty());
+    assert_eq!(s.tick(t(1.0 + wait)), vec![unconfirmed(id)]);
+    assert!(s.is_empty());
+    // Never longer than any lost subject is kept.
+    let mut s = store_with(StoreConfig {
+        retire_after: Duration::from_secs(2),
+        ..StoreConfig::default()
+    });
+    let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = created(&ev)[0];
+    s.tick(t(1.0));
+    assert!(s.tick(t(2.9)).is_empty());
+    assert_eq!(s.tick(t(3.0)), vec![unconfirmed(id)]);
+    // With nothing expected back, it goes as soon as it is lost.
+    let mut s = store_with(StoreConfig {
+        reidentify_within: Duration::ZERO,
+        ..StoreConfig::default()
+    });
+    let ev = s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
+    let id = created(&ev)[0];
+    let ev = s.tick(t(1.0));
+    assert_eq!(ev.len(), 3, "{ev:?}");
+    assert_eq!(ev[2], unconfirmed(id));
+    // The operator's hand confirms it: unpinned or shown again, it is
+    // kept as long as a subject seen twice.
+    for hide in [false, true] {
+        let (mut s, id) = one();
+        if hide {
+            s.set_hidden(id, true).unwrap();
+            s.set_hidden(id, false).unwrap();
+        } else {
+            s.set_pinned(id, true).unwrap();
+            s.set_pinned(id, false).unwrap();
+        }
+        assert!(s.record(id).unwrap().confirmed);
+        s.tick(t(1.0));
+        assert!(s.tick(t(30.9)).is_empty(), "hide {hide}");
+        assert_eq!(retired(&s.tick(t(31.0))), vec![id]);
+    }
+    // A hand taken off what none was on confirms nothing.
+    let (mut s, id) = one();
+    s.set_pinned(id, false).unwrap();
+    s.set_hidden(id, false).unwrap();
+    assert!(!s.record(id).unwrap().confirmed);
 }
 
 #[test]
@@ -631,7 +698,7 @@ fn a_subject_without_a_tracker_is_not_lost_between_detections() {
     // A late tick still dates the loss from the last sighting.
     let (mut s, id) = one();
     s.tracker_failed(id);
-    s.tick(ms(20_000));
+    s.tick(ms(6_000));
     assert_eq!(s.record(id).unwrap().lost_since, Some(ms(3_000)));
 }
 

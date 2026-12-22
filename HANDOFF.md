@@ -80,29 +80,103 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, all in `ac-subjects` (the reasons are in the module docs of
-`associate`, `associate/admit`, `associate/reidentify`,
-`associate/bystanders` and `scores`):
+Changed since, in two rounds, all in `ac-subjects` (the reasons are in the
+module docs of `associate`, `associate/admit`, `associate/reidentify`,
+`associate/bystanders` and `scores`).
+
+The first round (`b5149b0`):
 
 - A subject without a tracker that a pass did not find goes with the
   detection that turned up near by, as far as someone carrying it walks.
-- A subject seen by one look, without a tracker, is dropped by the next
-  pass that does not find it (`RetireReason::Unconfirmed`).
-- A lost subject's slot goes back to its own prompt first.
 - A newcomer must beat the best score a subject had in the last ten
   seconds (`score_memory`), not its newest: one poor look costs nothing.
 - A newcomer entitled to a slot takes the one of a box on nothing first.
 - A thing that already stood there without a subject (the eighth
   microphone stand) is never taken for a subject that moved.
+- A lost subject's slot went back to its own prompt first, and a subject
+  that one look admitted, without a tracker, was retired by the next pass
+  that did not find it (both reworked in the second round).
 
-On the measured stage rebuilt as a test (`associate/tests/crowded.rs`) the
-hand-held microphone keeps one subject for a minute and no other subject
-is replaced. **The rerun on the Mac with this build is the proof that
-counts and is still to come.** Reasoned, not tuned on footage: the
-narrowest bearer (2% of the frame's width) and a hand's lift (8% of its
-height) in `associate/reidentify.rs`. Seen once and not looked into: "a
-person playing drums" matched nobody in one pass of the band clip with
-Look closer on.
+The same runs again on the Mac, on `b5149b0`. Subjects created and retired
+in the minute of each clip:
+
+| Run | `e2c2df7` | `b5149b0` |
+| --- | --- | --- |
+| Sermon, Look closer on | 63 and 51 | 21 and 9 |
+| Sermon, Look closer off | 53 and 41 | 34 and 22 |
+| Sermon, 16 slots | 56 and 40 | 41 and 25 |
+| Band, Look closer on | 25 and 13 | 29 and 17 |
+| Band, Look closer off | 19 and 7 | 22 and 10 |
+
+The hand-held microphone had 15 subjects in the minute before and 2 after,
+all 2,592 tests passed on the Mac, and a look still took 0.19 s. So the
+chain above was gone, and the band clip was no better. The events of those
+runs showed two more causes:
+
+3. On the band clip "a guitar" also found two faint boxes, each for one to
+   three looks at a time. Each time one turned up it took a slot from
+   "a person" by fair share, held it for the few seconds a subject is kept
+   without being found, and lost it to one of the people waiting.
+4. On the sermon clip a subject that was lost for a moment (a guitar on
+   its stand while the speaker walked past it, the speaker missed for a
+   few looks) gave its slot to something that had stood by, and took it
+   back by its better score when it was found again: two subjects made
+   and two retired for one walk past a guitar.
+
+The second round (the head of the branch):
+
+- **Another prompt's slot is only for a thing that has been there**: found
+  by three looks running (`STEADY_LOOKS`), where it stands or as it walks.
+  A candidate of the subject's own prompt still needs only the better
+  score, and room or a free slot is still taken at once.
+- **A lost subject is expected back** for `reidentify_s` (four seconds):
+  its slot goes only to what may be its own thing (of its prompt and size,
+  and not something that stood by while it was found), and still counts
+  for its prompt.
+- **One look is not a subject, but not nothing either.** A subject that
+  one look admitted, without a tracker, is lost by the next pass that
+  does not find it. Its slot is free at once, and it is retired after
+  those four seconds (`RetireReason::Unconfirmed`) unless it is found
+  again where it was, as the same subject.
+
+The price of the first of these: someone who walks onto a stage whose
+slots are all held by *other prompts'* things gets their subject with the
+third look that finds them, two seconds after the first at one look a
+second. Whether two looks would do is to be measured on the Mac. Left as
+it is, and written down in `associate/reidentify.rs` under "Limits": a
+microphone in a hand that passes one on a stand at the same height can
+trade subjects with it, because position is all the store has.
+
+Checked in the cloud: every rule switched off in turn fails a test (118
+single changes), the measured stage is rebuilt in
+`associate/tests/crowded.rs`, and a batch of 300 boxes costs about a
+millisecond in a release build. **The run on the Mac with the head is the
+proof that counts and is still to come.** Reasoned, not tuned on footage:
+the narrowest bearer (2% of the frame's width) and a hand's lift (8% of
+its height) in `associate/reidentify.rs`, and the three looks. Seen once
+and not looked into: "a person playing drums" matched nobody in one pass
+of the band clip with Look closer on.
+
+A second independent review, of this second round, found no crash and
+nothing that the round made worse, and these gaps, **open in this commit
+and next to be fixed**. They show on a stage where small things without
+a tracker are found by fewer than about four looks in five; with
+everything found at that rate or better it measured no churn at all.
+
+- A better-scoring thing of the same prompt that is found on every other
+  look takes the weakest subject's slot on one look, loses it on the next
+  (one look is not a subject), and the two trade the slot for good.
+- A thing standing by that the detector finds only now and then is
+  forgotten after `lost_after_untracked` (3 s; 6 s in a studio) and is
+  then new again: the subject next to it can hop onto it, and it can
+  take a slot kept for a lost subject.
+- A thing left over on its way (a microphone out of reach for one look)
+  stays in the memory and bars the same thing from its own subject at
+  that spot.
+- One look that misses a walk-on starts the count of three again.
+- A score outside 0 to 1 is trusted.
+
+The tests that reproduce them come into the repository with the fixes.
 
 To check on the Mac before a show:
 

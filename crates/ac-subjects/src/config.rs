@@ -75,10 +75,14 @@ pub struct StoreConfig {
     pub lost_after_untracked: Duration,
     /// A lost subject that nothing protects is retired after this long lost.
     pub retire_after: Duration,
-    /// For this long after it was lost, a subject can be re-identified by
-    /// a detection that no longer overlaps it but lies within a walk of
-    /// where it was last seen ([`crate::associate`], re-identification).
-    /// Zero turns that off, leaving overlap as the only way back.
+    /// How long the store expects a lost subject back. For this long
+    /// after it was lost, a subject can be re-identified by a detection
+    /// that no longer overlaps it but lies within a walk of where it was
+    /// last seen ([`crate::associate`], re-identification), and its slot
+    /// goes to nothing but what may be its own entity
+    /// ([`crate::associate::admit`]); a lost subject that was never
+    /// confirmed is retired after it. Zero turns all of that off: overlap
+    /// is the only way back, and a lost subject's slot is free at once.
     pub reidentify_within: Duration,
     /// Track observations below this confidence are ignored, in `0.0..=1.0`.
     pub track_min_confidence: f32,

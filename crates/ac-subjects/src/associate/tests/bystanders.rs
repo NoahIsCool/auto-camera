@@ -2,9 +2,11 @@
 //! taken for a subject that moved, and the memory of such things is
 //! bounded.
 
+use std::collections::HashSet;
+
 use ac_core::{Point, Rect, SubjectId, TrackState};
 
-use super::{capped, retired_for, scored};
+use super::{body, capped, low_floor, retired_for, scored, second};
 use crate::associate::bystanders::MAX_BYSTANDERS;
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreEvent, SubjectStore};
@@ -128,14 +130,64 @@ fn a_displaced_subject_stands_by_from_the_time_it_was_admitted() {
     let ev = s.ingest_detections(t(2.5), &with_third[1..]);
     // The guitar that lost its slot is a step from where the first one
     // was lost, but it stood there all along: it is not the first one
-    // found again. It gets the slot that one gave up, as a subject of its
-    // own.
+    // found again, and not what the first one's slot is kept for.
+    assert!(recovered(&ev).is_empty(), "{ev:?}");
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    assert_eq!(s.get(one).unwrap().state, TrackState::Lost);
+    // Once the first one is no longer expected back, it gets that slot,
+    // as a subject of its own.
+    s.ingest_tracks(t(5.9), &[track(SubjectId(3), person(0.8, 0.5))]);
+    let ev = s.ingest_detections(t(6.0), &with_third[1..]);
     assert!(recovered(&ev).is_empty(), "{ev:?}");
     assert_eq!(retired_for(&ev, RetireReason::Evicted), vec![one]);
     assert_eq!(created(&ev), vec![SubjectId(4)]);
     assert_eq!(s.get(SubjectId(4)).unwrap().bbox, second);
     // With a subject of its own it stands by no longer.
     assert!(s.bystanders.is_empty(), "{:?}", s.bystanders);
+}
+
+/// Having been a subject, a displaced thing has been there long enough:
+/// the next look that finds it may take its prompt's fair share.
+#[test]
+fn a_displaced_subject_need_not_be_found_three_times_again() {
+    // Six slots: four guitars, and two heads in the audience that
+    // "a person" finds.
+    let mut s = low_floor(6);
+    let (head, weakest) = (Rect::new(0.30, 0.80, 0.05, 0.10), person(0.7, 0.3));
+    let mut stage = vec![
+        scored("guitar", person(0.1, 0.3), 0.79),
+        scored("guitar", person(0.3, 0.3), 0.75),
+        scored("guitar", person(0.5, 0.3), 0.70),
+        scored("guitar", weakest, 0.66),
+        body("person", Rect::new(0.10, 0.80, 0.05, 0.10), 0.30),
+        body("person", head, 0.26),
+    ];
+    for now in [0.0, 1.0] {
+        second(&mut s, now, &stage);
+    }
+    assert_eq!(s.len(), 6);
+    // A performer walks on and, scoring better, takes the weaker head's
+    // slot on the first look.
+    stage.push(body("person", person(0.6, 0.8), 0.45));
+    let ev = second(&mut s, 2.0, &stage);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced).len(), 1);
+    assert!(s.subjects().all(|x| x.bbox != head));
+    assert_eq!(s.bystanders.len(), 1);
+    assert_eq!(s.bystanders[0].bbox, head);
+    // "a person" now finds three things and holds two slots of six. The
+    // head is no newcomer that might be gone again by the next look: the
+    // look after takes its share, from the weakest guitar.
+    let ev = second(&mut s, 3.0, &stage);
+    assert_eq!(retired_for(&ev, RetireReason::Displaced).len(), 1);
+    assert!(s.subjects().all(|x| x.bbox != weakest));
+    let back = s.subjects().find(|x| x.bbox == head).expect("a subject");
+    assert_eq!(created(&ev), vec![back.id]);
+    assert!(s.record(back.id).unwrap().confirmed);
+    // And that settles it: three each.
+    for now in [4.0, 5.0, 6.0] {
+        let ev = second(&mut s, now, &stage);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    }
 }
 
 #[test]
@@ -398,4 +450,233 @@ fn one_detection_continues_one_bystander() {
     assert_eq!(known(&s), both);
     assert_eq!(s.bystanders[0].bbox, mic(0.301, 0.3));
     assert_eq!(s.bystanders[1].bbox, mic(0.303, 0.3));
+}
+
+/// Two slots, two performers, both with trackers. The singer (subject 1)
+/// walks `step` to the right; the tracker stays behind on the backdrop
+/// and keeps reporting, as a drifted template tracker does, until the
+/// engine stops believing it at t = 1.9 s. Two passes meanwhile find the
+/// singer where they now stand, and leave them over: the store is full
+/// and they beat no one. Returns the store at t = 2.9 s, the singer's
+/// subject lost, and what every pass finds.
+fn tracker_stayed_behind(step: f64) -> (SubjectStore, Vec<Detection>) {
+    let mut s = low_floor(2);
+    let other = body("person", person(0.9, 0.5), 0.5);
+    let first = [body("person", person(0.3, 0.5), 0.5), other.clone()];
+    let ev = s.ingest_detections(t(0.0), &first);
+    assert_eq!(created(&ev), vec![SubjectId(1), SubjectId(2)]);
+    let moved = vec![body("person", person(0.3 + step, 0.5), 0.5), other];
+    let both = [
+        track(SubjectId(1), person(0.3, 0.5)),
+        track(SubjectId(2), person(0.9, 0.5)),
+    ];
+    for frame in 1..30 {
+        let now = 0.1 * f64::from(frame);
+        if frame == 10 || frame == 20 {
+            let ev = s.ingest_detections(t(now), &moved);
+            assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        }
+        let tracks = if frame < 20 { &both[..] } else { &both[1..] };
+        s.ingest_tracks(t(now), tracks);
+        s.tick(t(now));
+    }
+    assert_eq!(s.get(SubjectId(1)).unwrap().state, TrackState::Lost);
+    (s, moved)
+}
+
+/// The fast tracker says where a subject's box is, not that the detector
+/// still finds something in it. Measured by the tracker's last word, the
+/// singer, left over a step away, had stood by while their own subject
+/// was "seen", and was never let back to it.
+#[test]
+fn someone_left_over_since_the_detector_last_found_the_subject_may_be_it() {
+    let (mut s, pass) = tracker_stayed_behind(0.2);
+    assert_eq!(s.bystanders.len(), 1);
+    let (singer, standing) = (s.record(SubjectId(1)).unwrap(), &s.bystanders[0]);
+    // Left over after the detector's last look at the subject, though
+    // before the tracker's.
+    assert!(singer.last_detected < standing.since && standing.since < singer.last_seen);
+    let ev = s.ingest_detections(t(3.0), &pass);
+    assert_eq!(recovered(&ev), vec![SubjectId(1)], "{ev:?}");
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    assert!((cx(&s, SubjectId(1)) - 0.5).abs() < 1e-9);
+    // Found again, they stand by no longer.
+    assert!(s.bystanders.is_empty(), "{:?}", s.bystanders);
+}
+
+#[test]
+fn on_air_or_pinned_the_subject_comes_back_to_them_one_step_aside() {
+    for on_air in [true, false] {
+        // 0.8 of a box width: too far to overlap, and "right beside" for
+        // a subject on air or pinned.
+        let (mut s, pass) = tracker_stayed_behind(0.08);
+        if on_air {
+            s.set_protected(&HashSet::from([SubjectId(1)]));
+        } else {
+            s.set_pinned(SubjectId(1), true).unwrap();
+        }
+        let ev = s.ingest_detections(t(3.0), &pass);
+        assert_eq!(recovered(&ev), vec![SubjectId(1)], "{on_air}: {ev:?}");
+        assert!((cx(&s, SubjectId(1)) - 0.38).abs() < 1e-9);
+    }
+}
+
+/// A microphone on a stand is ten pixels wide in a picture of 1280. Six
+/// pixels to the side, its box shares a fifth of its area with where it
+/// was, and by overlap alone the stand that had stood by for minutes was
+/// new on that pass, and taken for the microphone next to it.
+#[test]
+fn a_box_ten_pixels_wide_is_the_same_bystander_a_few_pixels_aside() {
+    for jitter in [0.002, 0.005, -0.005] {
+        let (mut s, pass) = three_stands();
+        // One pass misses the first microphone and finds the stand next
+        // to it a little to one side.
+        let missed = [
+            pass[1].clone(),
+            scored("microphone", mic(0.34 + jitter, 0.3), 0.56),
+        ];
+        let ev = look(&mut s, 3.0, &missed);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        let first = s.record(SubjectId(1)).unwrap();
+        assert_eq!(first.subject.bbox, mic(0.30, 0.3), "jitter {jitter}");
+        // One bystander still, known since the first pass.
+        assert_eq!(s.bystanders.len(), 1, "jitter {jitter}");
+        assert_eq!(s.bystanders[0].since, t(0.0));
+        // Nudged for good, it is still not that microphone on the
+        // passes that follow.
+        for now in 4..10 {
+            let mut nudged = pass.clone();
+            nudged[2] = missed[1].clone();
+            let ev = look(&mut s, f64::from(now), &nudged);
+            assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        }
+        assert_eq!(s.record(SubjectId(1)).unwrap().subject.bbox, mic(0.30, 0.3));
+    }
+    // Further aside than half a bearer's width, or on another level, it
+    // is another place.
+    for there in [mic(0.352, 0.3), mic(0.34, 0.36)] {
+        let (mut s, pass) = three_stands();
+        let moved = [
+            pass[0].clone(),
+            pass[1].clone(),
+            scored("microphone", there, 0.56),
+        ];
+        look(&mut s, 3.0, &moved);
+        assert_eq!(s.bystanders.len(), 2);
+        assert_eq!(s.bystanders[1].since, t(3.0));
+    }
+}
+
+/// Overlap does say something about boxes wide enough to share area: a
+/// thing found in the middle of a wide one of its prompt is another
+/// thing, however well their centres agree.
+#[test]
+fn a_box_in_the_middle_of_a_wide_one_is_another_place() {
+    let (mut s, singer) = no_room();
+    // "a guitar" makes one box of a rack of guitars.
+    let middle = Point { x: 0.3, y: 0.3 };
+    let rack = scored("guitar", Rect::from_center(middle, 0.3, 0.3), 0.6);
+    look(&mut s, 1.0, &[singer.clone(), rack]);
+    // The next look finds the guitar in the middle of the rack instead:
+    // a sixth of that box.
+    let one = scored("guitar", Rect::from_center(middle, 0.05, 0.3), 0.6);
+    look(&mut s, 2.0, &[singer, one]);
+    assert_eq!(known(&s), vec![("guitar", 1.0, 1.0), ("guitar", 2.0, 2.0)]);
+}
+
+/// One slot, held by a hand-held microphone. It turns up out of reach
+/// and is left over there, is followed there a second later, is lowered
+/// a little, and raised again to where it had been left over. The
+/// memory of that place had kept it from its own subject.
+#[test]
+fn a_thing_followed_to_where_it_was_left_over_stands_by_there_no_longer() {
+    let mut s = capped(1);
+    let at = |x: f64| [scored("microphone", mic(x, 0.5), 0.66)];
+    let id = SubjectId(1);
+    look(&mut s, 0.0, &at(0.5));
+    look(&mut s, 1.0, &at(0.5));
+    let ev = look(&mut s, 2.0, &at(0.62));
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(s.bystanders.len(), 1);
+    look(&mut s, 3.0, &at(0.62));
+    assert_eq!(s.record(id).unwrap().subject.bbox, mic(0.62, 0.5));
+    // The subject is on it now.
+    assert!(s.bystanders.is_empty(), "{:?}", s.bystanders);
+    look(&mut s, 4.0, &at(0.60));
+    assert_eq!(s.record(id).unwrap().subject.bbox, mic(0.60, 0.5));
+    for now in 5..10 {
+        let ev = look(&mut s, f64::from(now), &at(0.62));
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        assert_eq!(s.record(id).unwrap().subject.bbox, mic(0.62, 0.5));
+    }
+}
+
+/// One slot. A singer at the back of a deep stage is found by "a person"
+/// and by "a singer": one subject, two prompts. A choir member beside
+/// them, found by "a person" on every pass, stands by. Then one pass
+/// misses the singer, and "a singer" finds the choir member for the
+/// first time.
+#[test]
+fn what_one_prompt_left_over_is_not_the_subject_another_prompt_missed() {
+    let mut s = low_floor(1);
+    let far = |x: f64| Rect::from_center(Point { x, y: 0.3 }, 0.009, 0.06);
+    let all = [
+        body("person", far(0.50), 0.45),
+        body("singer", far(0.50), 0.50),
+        body("person", far(0.53), 0.40),
+    ];
+    for now in 0..4 {
+        let ev = look(&mut s, f64::from(now), &all);
+        assert_eq!(created(&ev).len(), usize::from(now == 0), "{ev:?}");
+    }
+    let id = SubjectId(1);
+    assert!(s.record(id).unwrap().answers(&q("singer")));
+    let ev = look(
+        &mut s,
+        4.0,
+        &[all[2].clone(), body("singer", far(0.53), 0.30)],
+    );
+    // "A person" would have matched that box to the subject, had it been
+    // the singer; it left it over instead.
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    assert_eq!(s.record(id).unwrap().subject.bbox, far(0.50));
+    for now in 5..10 {
+        look(&mut s, f64::from(now), &all);
+    }
+    assert_eq!(s.record(id).unwrap().subject.bbox, far(0.50));
+}
+
+/// A detector that comes round every four seconds, and a memory of
+/// three. A bystander found on every pass keeps its history: the memory
+/// is tidied when the batch has continued what it found, not when a
+/// displacement in the middle of it adds a bystander.
+#[test]
+fn a_displacement_does_not_make_a_bystander_found_by_the_same_batch_new() {
+    let mut s = capped(2);
+    let pass = vec![
+        scored("guitar", person(0.30, 0.5), 0.70),
+        scored("guitar", person(0.42, 0.5), 0.60),
+        scored("guitar", person(0.60, 0.5), 0.56),
+    ];
+    for now in [0.0, 4.0] {
+        s.ingest_detections(t(now), &pass);
+        let held: Vec<_> = s.records().map(|r| track(r.id(), r.subject.bbox)).collect();
+        s.ingest_tracks(t(now + 3.9), &held);
+    }
+    assert_eq!(s.bystanders.len(), 1);
+    assert_eq!(s.bystanders[0].since, t(0.0));
+    // A better guitar turns up and takes the weaker subject's slot.
+    let mut next = pass.clone();
+    next.push(scored("guitar", person(0.9, 0.5), 0.80));
+    let ev = s.ingest_detections(t(8.0), &next);
+    assert_eq!(
+        retired_for(&ev, RetireReason::Displaced),
+        vec![SubjectId(2)]
+    );
+    let third = s
+        .bystanders
+        .iter()
+        .find(|b| b.bbox == person(0.60, 0.5))
+        .expect("the third guitar still stands by");
+    assert_eq!((third.since, third.seen), (t(0.0), t(8.0)));
 }

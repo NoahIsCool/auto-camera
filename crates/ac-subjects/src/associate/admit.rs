@@ -10,18 +10,20 @@
 //!
 //! At capacity a candidate needs somebody's slot:
 //!
-//! 1. **Eviction.** The longest-lost subject that is not retained is
-//!    retired for it.
-//! 2. **Displacement.** Without one, the candidate *displaces* a tracking
-//!    subject that is not retained (nor admitted in this batch), if there
-//!    is one it beats: one of a query holding two or more subjects more
-//!    than the candidate's (its fair share), or one of the candidate's own
-//!    query whose defended score it beats by `displace_margin`. Once it
-//!    beats one of its own query, a subject of that query that nothing
-//!    vouches for at the moment may go in its stead (below). Among all
-//!    those, the victim comes from the query holding the most subjects, is
-//!    one nothing vouches for if there is one, then has the lowest
-//!    defended score, then the highest id.
+//! 1. **Eviction.** A lost subject that is not retained is retired for
+//!    it: one whose slot is free, the longest lost first, or else one
+//!    whose own thing the candidate may be ("A lost subject is expected
+//!    back").
+//! 2. **Displacement.** Without one, a candidate that is entitled to a
+//!    slot *displaces* a tracking subject that is not retained (nor
+//!    admitted in this batch). It is entitled when it beats a subject of
+//!    its own query, by `displace_margin` over that subject's defended
+//!    score, or when it is steady and another query holds two or more
+//!    subjects more than its own ("Fair share"). The victim is a subject
+//!    whose own thing the candidate may be, if there is one ("What may be
+//!    a subject's own thing"); otherwise one it is entitled against, from
+//!    the query holding the most subjects, with the lowest defended score
+//!    and then the highest id.
 //! 3. Otherwise the candidate is dropped, and remembered as a bystander
 //!    ([`super::bystanders`]).
 //!
@@ -63,43 +65,96 @@
 //! passes and 0.34 on one, and on that pass the fourth guitar, a steady
 //! 0.53 that had no slot, took its place, to lose it again a second later.
 //!
+//! # Fair share
+//!
+//! Slots are shared among the prompts that have things to show: a prompt
+//! holding two or more subjects fewer than another may take one of that
+//! prompt's slots, so that a prompt with no subject gets in when another
+//! holds every slot. What it takes is the slot of a subject that is
+//! there, found by every pass, so the thing it takes it for has to be
+//! there too: the candidate must be *steady*, found by this look and the
+//! two before it, where it stands or as it walks
+//! ([`super::bystanders`], "Steady").
+//!
+//! One look was enough at first, and on a real stage that let things that
+//! come and go cost steady ones their subjects. "A guitar" also found a
+//! thin box at the edge of the picture and a small one near the floor,
+//! each for a look or two at a time. "A person" held six of twelve slots
+//! and "a guitar" three, so each time one of the two turned up it took
+//! the slot of somebody who had not moved, held it for the few seconds a
+//! subject is kept without being found, and lost it to one of the people
+//! waiting: seventeen subjects made and retired in a minute, all of them
+//! in two slots, on a stage where nobody moved.
+//!
+//! The price is paid by whoever walks onto a stage whose slots are all
+//! held by other prompts' things: they get their subject with the third
+//! look that finds them, two seconds after the first at one look a
+//! second. A candidate of the subject's own prompt needs no such
+//! patience, only the better score: someone who walks on among audience
+//! heads is framed on the first look. Nor does anyone who finds room, or
+//! a free slot.
+//!
+//! # A lost subject is expected back
+//!
+//! A subject is lost because nothing has seen it for a moment: someone
+//! walked in front of the guitar on its stand, the detector missed the
+//! microphone a few times running. For `reidentify_within` after the
+//! loss the store expects its thing back, and keeps its slot for it. On a
+//! stage with more of a prompt's things than slots there is always
+//! something waiting, and when a lost subject's slot went to whatever was
+//! waiting, being lost meant being gone: a guitar hidden for three
+//! seconds by a speaker walking past lost its slot to the fourth guitar,
+//! took it back by its better score when the speaker had passed, and
+//! came out of it with a new number and new shots, as did the fourth
+//! guitar's short-lived subject. Two subjects made and two retired for
+//! one walk past a guitar.
+//!
+//! During that time only a candidate that may be the lost subject's own
+//! thing takes the slot: its thing, come back where the gates of
+//! [`super::reidentify`] do not follow it. After it, or at once when the
+//! subject was never confirmed ([`crate::record`], "Confirmed"), the slot
+//! is free: anyone may have it, and the prompt no longer counts it.
+//!
 //! # Whose slot a lost subject holds
 //!
-//! "In play" leaves out the lost subjects that eviction may take: such a
-//! slot is as good as free, and counting it for its query sent it to the
-//! wrong prompt. Four prompts shared twelve slots, three each, and
-//! "a microphone" had lost one of its subjects. All four counted three, so
-//! the tie went to the first in query order, "a guitar", whose fourth
-//! guitar had been waiting: it evicted the lost microphone. That left
-//! guitar with four and microphone with two, so in the same batch a
-//! microphone took a slot back by fair share, from the weakest guitar not
-//! admitted in that batch, which was a good one; and a second later that
-//! guitar's detection outscored the newcomer and displaced it. One lost
+//! "In play" leaves out the lost subjects whose slots are free: such a
+//! slot counted for its query sent it to the wrong prompt. Four prompts
+//! shared twelve slots, three each, and "a microphone" had lost one of
+//! its subjects. All four counted three, so the tie went to the first in
+//! query order, "a guitar", whose fourth guitar had been waiting: it
+//! evicted the lost microphone. That left guitar with four and
+//! microphone with two, so in the same batch a microphone took a slot
+//! back by fair share, from the weakest guitar not admitted in that
+//! batch, which was a good one; and a second later that guitar's
+//! detection outscored the newcomer and displaced it. One lost
 //! microphone cost two subjects on guitars that never moved. With the
-//! lost subject left out, microphone counts two, goes first and takes its
+//! free slot left out, microphone counts two, goes first and takes its
 //! own slot back, and the fourth guitar beats no one.
 //!
-//! # A box on nothing goes first
+//! # What may be a subject's own thing
 //!
 //! A subject whose fast tracker could not start is observed by the
 //! detector alone ([`crate::store`], "Two clocks"). When a pass does not
 //! find it ([`SubjectRecord::missed_at`]), nothing vouches for it until a
-//! later pass does: its box may be on nothing. If a candidate is entitled to a slot of that subject's
-//! query anyway, taking that one costs the operator least, so it goes
-//! before a subject the same pass has just found, whatever the two
-//! scored. That includes a subject the candidate does not outscore, as
-//! long as it outscores another of the query: the candidate is then most
-//! likely that subject's own thing, turned up further away than it can be
-//! followed ([`super::reidentify`]), and scores what it always scored. A
-//! microphone in a hand, the best-scoring of its prompt, took the slot of
-//! the weakest stand that way each time it got away, and left its own
-//! subject framing an empty spot until that was lost.
+//! later pass does: its box may be on nothing. And a candidate of its
+//! prompt and size that was not there before
+//! ([`SubjectStore::may_be`]) is then most likely that subject's own
+//! thing, turned up further away than it can be followed. If such a
+//! candidate is entitled to a slot anyway, that subject's is the one to
+//! take, before any subject the same pass has just found, whatever the
+//! two scored: a microphone in a hand, the best-scoring of its prompt,
+//! took the slot of the weakest stand each time it got away, or by fair
+//! share that of a guitar, and left its own subject framing an empty spot
+//! until that was lost.
 //!
 //! It is a preference among victims, never an entitlement: a candidate
-//! that beats no one displaces no one, so a thing waiting for a slot
-//! cannot take one merely because a pass missed its holder. And a victim
-//! chosen for it leaves no bystander behind: nothing says its thing is
-//! still there.
+//! that is entitled to nothing displaces no one, so a thing cannot take a
+//! slot merely because a pass missed its holder. And it holds only for a
+//! candidate that may be the subject's thing. One that stood by while the
+//! subject was found where it was, or of another size, has no more to do
+//! with the missed subject than with any other, and takes the slot its
+//! entitlement names. A victim taken as a box on nothing leaves no
+//! bystander behind: nothing says its thing is still there.
 //!
 //! # Slots
 //!
@@ -127,9 +182,14 @@
 //! * A retained subject (protected, pinned or hidden) is never evicted or
 //!   displaced, and neither is one admitted in the same batch.
 //! * A candidate is compared on score only with subjects of its own query.
+//! * A confirmed subject lost for less than `reidentify_within` gives its
+//!   slot only to a candidate that may be its own thing.
+//! * A subject that something vouches for gives its slot only to a
+//!   candidate that beats it or, steady, has a fair share against it.
 //! * Deterministic: queries in sorted order, candidates best first with
 //!   ties in detector order, victims by the order above.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
@@ -140,10 +200,21 @@ use crate::event::{RetireReason, StoreEvent};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
 
-/// True when eviction may take `rec`: it is lost, and neither retained nor
-/// an orphan.
+/// True when eviction may ever take `rec`: it is lost, and neither
+/// retained nor an orphan.
 fn evictable(rec: &SubjectRecord) -> bool {
     !rec.is_tracking() && !rec.is_retained() && !rec.orphaned
+}
+
+/// True when `rec`'s slot is free at a batch on the frame at `pts`:
+/// eviction may take it for anyone. It is lost, and was never confirmed
+/// or has been lost for `grace`, the time the store expects a subject
+/// back (module docs).
+fn free(rec: &SubjectRecord, pts: Duration, grace: Duration) -> bool {
+    let overdue = rec
+        .lost_since
+        .is_some_and(|since| pts.saturating_sub(since) >= grace);
+    evictable(rec) && (!rec.confirmed || overdue)
 }
 
 impl SubjectStore {
@@ -166,13 +237,14 @@ impl SubjectStore {
                 .make_contiguous()
                 .sort_by(|&a, &b| clean[b].score.total_cmp(&clean[a].score));
         }
-        // Subjects in play per query: a lost one that may be evicted holds
-        // a slot that is as good as free (module docs).
+        // Subjects in play per query: a free slot is nobody's (module
+        // docs, "Whose slot a lost subject holds").
+        let grace = self.config.reidentify_within;
         let mut counts: BTreeMap<&QueryId, usize> = queues
             .keys()
             .map(|&q| {
                 let held = |r: &&SubjectRecord| {
-                    !r.is_set_aside() && !evictable(r) && r.subject.query == *q
+                    !r.is_set_aside() && !free(r, pts, grace) && r.subject.query == *q
                 };
                 (q, self.subjects.values().filter(held).count())
             })
@@ -198,26 +270,39 @@ impl SubjectStore {
             }
             let exhausted = self.next_id > u64::from(u32::MAX);
             let full = self.slots_used() >= self.config.max_subjects;
-            if exhausted || (full && !self.evict(batch) && !self.displace(det, pts, batch)) {
+            // With no id left to give, nobody is retired for nothing.
+            let refused = exhausted
+                || (full && !self.evict(det, pts, batch) && !self.displace(i, det, pts, batch));
+            if refused {
                 left.push(i);
                 continue;
             }
-            if self.create(det, pts, batch) {
+            if self.create(i, det, pts, batch) {
                 *counts.entry(query).or_default() += 1;
             }
         }
         left
     }
 
-    /// Retires the longest-lost subject that is not retained; false when
-    /// there is none.
-    fn evict(&mut self, batch: &mut Batch) -> bool {
+    /// Retires a lost subject to make room for `det`, seen on the frame
+    /// at `pts`: one whose slot is free, the longest lost first, or else
+    /// the longest lost of those whose own thing `det` may be; false when
+    /// there is none. See the module docs, "A lost subject is expected
+    /// back".
+    fn evict(&mut self, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
+        let grace = self.config.reidentify_within;
         let victim = self
             .subjects
             .values()
             .filter(|r| evictable(r))
-            .min_by_key(|r| (r.lost_since, r.id()))
-            .map(SubjectRecord::id);
+            .filter_map(|r| {
+                // A slot still kept for its subject goes last, and only
+                // to what may be that subject's thing.
+                let kept = !free(r, pts, grace);
+                (!kept || self.may_be(det, r)).then_some((kept, r.lost_since, r.id()))
+            })
+            .min()
+            .map(|(_, _, id)| id);
         match victim {
             Some(id) => {
                 self.retire(id, RetireReason::Evicted, &mut batch.events);
@@ -227,10 +312,10 @@ impl SubjectStore {
         }
     }
 
-    /// Retires a tracking subject that `det`, seen on the frame at `pts`,
-    /// beats, to make room for it; false when there is none. See the
-    /// module docs.
-    fn displace(&mut self, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
+    /// Retires a tracking subject to make room for `det`, number `i` of
+    /// the batch seen on the frame at `pts`, when `det` is entitled to a
+    /// slot; false when it is not. See the module docs.
+    fn displace(&mut self, i: usize, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
         let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
         for r in self.subjects.values().filter(|r| !r.is_set_aside()) {
             *counts.entry(&r.subject.query).or_default() += 1;
@@ -249,39 +334,40 @@ impl SubjectStore {
             let defended = r.scores.defended(pts, memory);
             r.subject.query == *det.query && defended.is_some_and(|own| score >= own + margin)
         };
-        // The candidate's claim on a slot of its own query: it beats one
-        // of the subjects holding them.
-        let claim = self.subjects.values().filter(open).any(outscores);
+        // Another prompt's slot is only for a thing that has been there.
+        let steady = batch.past[i].steady();
+        let shares = |r: &SubjectRecord| steady && counts[&r.subject.query] > mine + 1;
+        let entitled = |r: &SubjectRecord| outscores(r) || shares(r);
+        if !self.subjects.values().filter(open).any(entitled) {
+            return false;
+        }
         let victim = self
             .subjects
             .values()
             .filter(open)
             .filter_map(|r| {
-                let theirs = counts[&r.subject.query];
-                let fair_share = theirs > mine + 1;
-                // Nothing observes it but the detector, which did not find
-                // it this time.
-                let vouched = !r.missed_at(pts);
-                // With a claim, the slot of a box on nothing is the one to
-                // take, whatever that subject scored while it was seen.
-                let on_nothing = claim && !vouched && r.subject.query == *det.query;
-                // A subject its own query has not scored is the last to go.
+                // Nothing observes it but the detector, which did not
+                // find it this time, and the candidate may be its thing.
+                let its_own = r.missed_at(pts) && self.may_be(det, r);
+                // A subject its own query has not scored is the last to
+                // go.
                 let own = r.scores.defended(pts, memory).unwrap_or(f64::INFINITY);
-                (fair_share || on_nothing || outscores(r)).then_some((theirs, vouched, own, r.id()))
+                let theirs = counts[&r.subject.query];
+                (its_own || entitled(r)).then_some((!its_own, Reverse(theirs), own, r.id()))
             })
-            // Most subjects, then one nothing vouches for, then the lowest
-            // score, then the newest.
+            // What may be its own subject first; then the query with the
+            // most subjects, the lowest score, the newest.
             .min_by(|a, b| {
-                b.0.cmp(&a.0)
-                    .then(a.1.cmp(&b.1))
+                (a.0, a.1)
+                    .cmp(&(b.0, b.1))
                     .then(a.2.total_cmp(&b.2))
                     .then(b.3.cmp(&a.3))
             })
-            .map(|(_, vouched, _, id)| (id, vouched));
-        let Some((id, vouched)) = victim else {
+            .map(|(_, _, _, id)| id);
+        let Some(id) = victim else {
             return false;
         };
-        if vouched {
+        if !self.subjects[&id].missed_at(pts) {
             // The thing it was on is still there: known from now on as
             // something that has no subject.
             self.stand_by(id, pts);
@@ -290,14 +376,17 @@ impl SubjectStore {
         true
     }
 
-    /// Admits a new subject for `det`; false once ids are exhausted.
-    fn create(&mut self, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
+    /// Admits a new subject for the detection `det`, number `i` of the
+    /// batch; false once ids are exhausted. A thing an earlier batch had
+    /// left over has been seen twice by now, so its subject is confirmed
+    /// from the start.
+    fn create(&mut self, i: usize, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
         let Ok(raw) = u32::try_from(self.next_id) else {
             return false;
         };
         self.next_id += 1;
         let id = ac_core::SubjectId(raw);
-        let rec = SubjectRecord::new(
+        let mut rec = SubjectRecord::new(
             id,
             self.source.clone(),
             det.query.clone(),
@@ -306,11 +395,10 @@ impl SubjectStore {
             det.score,
             pts,
         );
+        rec.confirmed = batch.past[i].known;
         self.subjects.insert(id, rec);
         // It has a subject now, so it stands by no longer.
-        let gate = self.config.match_iou;
-        self.bystanders
-            .retain(|b| b.query != *det.query || b.bbox.iou(&det.bbox) < gate);
+        batch.settled.push(i);
         batch.created.insert(id);
         batch.observed.insert(id);
         batch.applied.insert(id, det.bbox);

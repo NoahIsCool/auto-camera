@@ -57,11 +57,14 @@ pub struct SubjectSettings {
     pub lost_after_s: f64,
     /// Seconds lost before an unprotected subject is retired.
     pub retire_after_s: f64,
-    /// Seconds after a subject was lost during which a detection that no
-    /// longer overlaps it, but lies within a walk of where it was last
-    /// seen, is taken for the same subject (someone walking on while the
-    /// tracker loses them). `0` turns that off: such a detection then
-    /// becomes a new subject. See [`StoreConfig::reidentify_within`].
+    /// Seconds for which a lost subject is expected back. That long, a
+    /// detection that no longer overlaps it, but lies within a walk of
+    /// where it was last seen, is taken for the same subject (someone
+    /// walking on while the tracker loses them), and its slot is kept
+    /// for it; a lost subject that only one look of the detector ever
+    /// saw is retired after it. `0` turns all of that off: such a
+    /// detection becomes a new subject, and a lost subject's slot is
+    /// free at once. See [`StoreConfig::reidentify_within`].
     pub reidentify_s: f64,
     /// Track observations below this confidence are ignored.
     pub track_min_confidence: f32,
