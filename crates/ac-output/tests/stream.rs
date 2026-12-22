@@ -1,7 +1,7 @@
-//! The stream against a real RTMP receiver on loopback, killed and started
-//! again mid-stream, and against an ingest that accepts the connection
-//! and then says nothing (spec M11, and M14: encoder status, visible
-//! errors).
+//! The stream against a real RTMP receiver on loopback, left alone for
+//! longer than the I/O timeout, killed and started again mid-stream, and
+//! against an ingest that accepts the connection and then says nothing
+//! (spec M11, and M14: encoder status, visible errors).
 //!
 //! The receiver and the feed that pushes frames on time are the shared
 //! helpers' (`common`). Every test that runs ffmpeg returns early
@@ -216,6 +216,43 @@ fn a_restarted_receiver_is_connected_again_within_five_seconds() {
     }
 
     feed.run(Duration::from_millis(500));
+    let pushed = feed.frames;
+    let done = enc.finish().unwrap();
+    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_eq!(recorded_frames(&path), pushed);
+    drop(receiver);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_stream_that_is_taken_is_not_given_up_by_the_io_timeout() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("stream-steady");
+    let path = dir.join("program.mp4");
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", free_port());
+    let log = dir.join("receiver.log");
+    let mut receiver = Receiver::start(&url, &log);
+    // Let the receiver listen before the first connection attempt.
+    thread::sleep(Duration::from_millis(500));
+    let enc = common::start(&config(path.clone(), url)).unwrap();
+    let mut feed = Feed::new(&enc);
+    let up = connect(&mut feed, &log);
+
+    // The timeout is for an ingest that takes nothing and says nothing: a
+    // stream the receiver takes must stay up well past it.
+    let timeout = Duration::from_secs(u64::from(ac_output::args::RTMP_IO_TIMEOUT_SECONDS));
+    feed.run(timeout + Duration::from_secs(2));
+    let steady = enc.stats();
+    let health = stream(&steady);
+    assert_eq!(health.state, StreamState::Connected, "{steady:?}");
+    assert_eq!(health.outages, stream(&up).outages, "{steady:?}");
+    assert_eq!(health.reconnects, stream(&up).reconnects, "{steady:?}");
+    assert!(!health.stalled, "{steady:?}");
+    assert_eq!(steady.last_error, None, "{steady:?}");
+    assert!(receiver.is_running(), "{:?}", std::fs::read_to_string(&log));
+
     let pushed = feed.frames;
     let done = enc.finish().unwrap();
     assert_eq!(done.frames_dropped, 0, "{done:?}");
