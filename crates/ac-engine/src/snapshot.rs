@@ -505,6 +505,13 @@ pub struct EngineSnapshot {
     /// sidecar), so a source's request can wait behind another source's
     /// pass or a restart of that process.
     pub shared_detector: bool,
+    /// The detector's passes also look at magnified tiles of a wide
+    /// picture (OWLv2 with `detector.tiles` on, which the Settings switch
+    /// "Look closer for small or far-away subjects" turns off), about
+    /// three looks instead of one. The detector alarms read it: with it
+    /// set, that switch is the first thing they tell the operator to try
+    /// against a slow detector ([`crate::alarms`]).
+    pub detector_tiles: bool,
     /// The detector sidecar's host, when the detector is one: what it is
     /// doing (with the reason it is down), its process, what its hello
     /// named, and its counters since the engine started, restarts among

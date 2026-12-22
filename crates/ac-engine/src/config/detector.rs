@@ -7,8 +7,9 @@
 //! to know about the detector, read from its kind and never from a model
 //! name: the lowest score its detections carry
 //! ([`DetectorSettings::score_floor`]), whether one process serves every
-//! source ([`DetectorSettings::is_shared`]) and whether it sees actions
-//! ([`DetectorSettings::sees_actions`]).
+//! source ([`DetectorSettings::is_shared`]), whether it sees actions
+//! ([`DetectorSettings::sees_actions`]) and whether its passes also look
+//! at tiles ([`DetectorSettings::looks_at_tiles`]).
 //!
 //! # Tiles
 //!
@@ -156,6 +157,17 @@ impl DetectorSettings {
     ///   detector sees nothing.
     pub fn sees_actions(&self) -> bool {
         matches!(self, DetectorSettings::Sidecar(_))
+    }
+
+    /// True when a pass also looks at magnified tiles of a wide frame:
+    /// OWLv2 whose `tiles` key is not `"off"`, so also a table without
+    /// the key (see "Tiles" in the module docs). Such a pass is about
+    /// three looks instead of one, and the switch that turns the tiles
+    /// off is then the first way to make a slow detector faster, which
+    /// its alarms say ([`crate::alarms`]). This is the setting, not what
+    /// one frame gets: a small or narrow frame is not tiled either way.
+    pub fn looks_at_tiles(&self) -> bool {
+        matches!(self, DetectorSettings::Owl { tiles, .. } if *tiles != Some(Tiling::Off))
     }
 
     /// Checks scores and sizes, failing on the first of [`Self::problems`].

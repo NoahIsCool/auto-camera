@@ -154,6 +154,7 @@ impl EngineCore {
             program_black_since: self.program_black_since,
             program_changes: self.program_changes,
             shared_detector: self.shared_detector,
+            detector_tiles: self.detector_tiles,
             sidecar: None,
         }
     }

@@ -51,6 +51,23 @@ fn tiles_are_auto_or_off_and_unset_in_a_file_without_the_key() {
 }
 
 #[test]
+fn only_owl_with_its_tiles_not_turned_off_looks_at_tiles() {
+    // A file without the key reads as auto, so its passes look at tiles.
+    assert!(owl("").unwrap().detector.looks_at_tiles());
+    assert!(owl("tiles = \"auto\"").unwrap().detector.looks_at_tiles());
+    assert!(!owl("tiles = \"off\"").unwrap().detector.looks_at_tiles());
+    // The other kinds have no tiles to look at.
+    let sidecar = DetectorSettings::Sidecar(crate::config::SidecarSettings::new(["sam"]));
+    for other in [
+        DetectorSettings::None,
+        DetectorSettings::Synthetic { score: 0.9 },
+        sidecar,
+    ] {
+        assert!(!other.looks_at_tiles(), "{other:?}");
+    }
+}
+
+#[test]
 fn any_other_value_is_an_error_naming_the_key() {
     let bad = [
         ("tiles = \"on\"", "not \"on\""),

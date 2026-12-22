@@ -47,8 +47,12 @@ pub const OWL: &str = "OWLv2";
 pub const SAM: &str = "SAM 3.1";
 /// The label of the test pattern's own detector.
 pub const SYNTHETIC: &str = "Test pattern";
-/// The label of OWLv2's switch for small and distant subjects.
-pub const LOOK_CLOSER: &str = "Look closer for small or far-away subjects (slower)";
+/// The label of OWLv2's switch for small and distant subjects. The words
+/// are the engine's, because its alarms of a slow detector tell the
+/// operator to untick the switch by this label
+/// ([`ac_engine::alarms::LOOK_CLOSER`]): one constant, so what an alarm
+/// says and what Settings shows cannot drift apart.
+pub const LOOK_CLOSER: &str = ac_engine::alarms::LOOK_CLOSER;
 /// What [`LOOK_CLOSER`] does and costs, under it.
 pub const LOOK_CLOSER_HINT: &str = "Also searches enlarged parts of a wide picture, so each \
                                     search takes about three times as long.";
