@@ -162,6 +162,186 @@ fn operated(h: &mut Harness<'_, Shell>) -> Arc<EngineSnapshot> {
     snap
 }
 
+/// The Mac's Cmd key held, as egui reports it there.
+const CMD: egui::Modifiers = egui::Modifiers {
+    alt: false,
+    ctrl: false,
+    shift: false,
+    mac_cmd: true,
+    command: true,
+};
+
+/// Draws one frame in which `key` is pressed with `modifiers` held, and
+/// returns what that frame asked of the window.
+fn press(
+    h: &mut Harness<'_, Shell>,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Vec<egui::ViewportCommand> {
+    h.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    h.step();
+    asked(h)
+}
+
+/// What the last frame asked of the window.
+fn asked(h: &Harness<'_, Shell>) -> Vec<egui::ViewportCommand> {
+    h.output().viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .clone()
+}
+
+/// The window's close button, or the close request that the window's own
+/// `Close` command comes back as: seen by the next frame.
+fn request_close(h: &mut Harness<'_, Shell>) {
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+}
+
+#[test]
+fn the_macs_quit_and_close_keys_ask_the_window_to_close() {
+    let dir = Folder::new("shell-cmd-q");
+    let (mut h, _) = hall(&dir.0);
+    for key in [egui::Key::Q, egui::Key::W] {
+        let sent = press(&mut h, key, CMD);
+        assert!(
+            sent.contains(&egui::ViewportCommand::Close),
+            "{key:?}: {sent:?}"
+        );
+    }
+    // The keys alone ask nothing, nor does Ctrl-W, which elsewhere than on
+    // a Mac deletes a word in a text field; Ctrl-Q is the quit key there.
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    for (key, modifiers) in [
+        (egui::Key::Q, egui::Modifiers::NONE),
+        (egui::Key::W, egui::Modifiers::NONE),
+        (egui::Key::W, ctrl),
+    ] {
+        let sent = press(&mut h, key, modifiers);
+        assert!(
+            !sent.contains(&egui::ViewportCommand::Close),
+            "{key:?} with {modifiers:?}: {sent:?}"
+        );
+    }
+    let sent = press(&mut h, egui::Key::Q, ctrl);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    // With a form open over the studio they still ask: the way out of the
+    // app is never behind a dialog.
+    h.get_by_label(header::SOURCES).click();
+    h.run_steps(2);
+    assert!(h.state().picking());
+    let sent = press(&mut h, egui::Key::Q, CMD);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    // The key itself stopped nothing: closing is the window's to do.
+    assert!(h.state().running());
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn the_quit_key_closes_a_window_without_a_studio_too() {
+    let dir = Folder::new("shell-cmd-q-picker");
+    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new()).unwrap();
+    let mut h = harness(shell);
+    h.run_steps(2);
+    let sent = press(&mut h, egui::Key::Q, CMD);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    // Nothing is live, so the close request it comes back as is let
+    // through: no frame cancels it.
+    request_close(&mut h);
+    h.step();
+    assert!(!asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    assert!(!dir.0.join("default.toml").exists(), "nothing was written");
+}
+
+#[test]
+fn the_quit_key_during_a_recording_is_asked_about_like_the_close_button() {
+    use crate::ui::close_guard::{KEEP_RUNNING, Question};
+    if !(crate::testing::have("ffmpeg") && crate::testing::have("ffprobe")) {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let dir = Folder::new("shell-cmd-q-live");
+    let (mut h, _) = hall(&dir.0);
+    let handle = app(&mut h).handle();
+    handle
+        .wait_until(Duration::from_secs(10), |s| {
+            s.shots.first().is_some_and(|w| w.available)
+        })
+        .expect("the source delivers frames");
+    let recording = dir.0.join("show.mp4");
+    handle
+        .send(EngineCommand::StartOutput {
+            rtmp_url: None,
+            record_path: Some(recording.clone()),
+        })
+        .unwrap();
+    handle
+        .wait_until(Duration::from_secs(20), |s| {
+            s.output.state == ac_engine::OutputState::Running
+        })
+        .expect("the recording runs");
+    h.run_steps(2);
+    // Cmd-Q asks the window to close; the request comes back with the
+    // next frame, which cancels it and asks the operator.
+    let sent = press(&mut h, egui::Key::Q, CMD);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    request_close(&mut h);
+    h.step();
+    assert!(asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    h.run_steps(2);
+    h.get_by_label(Question::Close.title());
+    // "Keep running" keeps the show: the engine records on.
+    h.get_by_label(KEEP_RUNNING).click();
+    h.run_steps(2);
+    assert!(h.query_by_label(Question::Close.title()).is_none());
+    let before = handle.snapshot();
+    handle
+        .wait_until(Duration::from_secs(10), |s| {
+            s.output.frames_pushed > before.output.frames_pushed
+        })
+        .expect("the recording goes on");
+    // Asked again and confirmed, the window closes itself, and its own
+    // request is let through.
+    press(&mut h, egui::Key::Q, CMD);
+    request_close(&mut h);
+    h.run_steps(3);
+    h.get_by_label(Question::Close.confirm()).click();
+    h.step();
+    assert!(asked(&h).contains(&egui::ViewportCommand::Close));
+    request_close(&mut h);
+    h.step();
+    assert!(!asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    // Closing shuts the engine down, which finishes the recording.
+    h.state_mut().shutdown();
+    let size = std::fs::metadata(&recording).map_or(0, |m| m.len());
+    assert!(size > 0, "the recording was finished");
+}
+
+#[test]
+fn leaving_the_window_stops_the_engine_and_lets_the_studio_go() {
+    // What eframe calls on every way out, the Dock's Quit included, after
+    // which the process may end without dropping the shell.
+    let dir = Folder::new("shell-exit");
+    let (mut h, _) = hall(&dir.0);
+    let handle = app(&mut h).handle();
+    assert!(handle.snapshot().running);
+    eframe::App::on_exit(h.state_mut(), None);
+    assert!(!handle.snapshot().running, "the engine was shut down");
+    assert!(!h.state().running(), "nothing is left to the shell's drop");
+    // Again changes nothing (the usual way out drops the shell next).
+    eframe::App::on_exit(h.state_mut(), None);
+    assert!(!h.state().running());
+}
+
 #[test]
 fn without_a_studio_the_picker_writes_one_and_opens_it() {
     let dir = Folder::new("shell-first-run");

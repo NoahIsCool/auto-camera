@@ -62,6 +62,7 @@ use ac_engine::{Engine, EngineOptions, LoadedConfig, StudioConfig};
 use eframe::egui;
 
 use super::app::OperatorApp;
+use super::close_guard;
 use super::header;
 use super::picker::{self, Picker};
 use super::settings::{self, Panel};
@@ -315,6 +316,10 @@ impl Shell {
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         theme::ensure(&ctx);
+        // Cmd-Q and Cmd-W ask what the close button asks: the request
+        // comes back with the next frame, where the console's close guard
+        // decides on it.
+        close_guard::install_shortcuts(&ctx);
         let form = self.picker.is_some() || self.settings.is_some();
         let (mut sources, mut settings) = (false, false);
         match &mut self.studio {
@@ -431,8 +436,15 @@ impl eframe::App for Shell {
         self.frame(ui);
     }
 
+    /// The window is going: the engine is shut down in order, which ends
+    /// the stream and finishes the recording, and the studio is let go
+    /// here, which waits for a show still being saved. A quit the system
+    /// asked for (the Dock's Quit on the Mac) ends the process right after
+    /// this call, without dropping the shell, so nothing may be left to
+    /// its drop.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown();
+        self.studio = None;
     }
 }
 

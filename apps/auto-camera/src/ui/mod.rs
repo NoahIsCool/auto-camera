@@ -38,6 +38,28 @@
 //!
 //! eframe runs with the OpenGL (glow) renderer and, on Linux, X11 (Wayland
 //! sessions use XWayland); both load their system libraries at run time.
+//!
+//! # Quitting on the Mac
+//!
+//! winit's default application menu has a Quit item (Cmd-Q) whose action
+//! is AppKit's `terminate:`, and winit has no say in that (it implements
+//! no `applicationShouldTerminate:`): the app ends from inside the event
+//! loop, the window is never asked to close, so the close guard never
+//! asks, and [`run`] never returns to its caller. So the Mac's event loop
+//! is built without that menu ([`event_loop_hook`]), which leaves Cmd-Q an
+//! ordinary key press: egui turns it, and Cmd-W, into the close request
+//! the close button makes ([`close_guard::CLOSE_SHORTCUTS`]), which the
+//! guard asks about while the output is live and which otherwise ends the
+//! window the usual way, with [`run`] returning. The menu's other
+//! items go with it, on purpose: Hide and Hide Others (a hidden window is
+//! throttled like a minimized one, which a show must not be), Show All,
+//! Services and About.
+//!
+//! What still ends the app without a question is what the system itself
+//! sends `terminate:` for: Quit in the Dock's menu, logging out, shutting
+//! down. eframe then calls the app's `on_exit` on its way out, which shuts
+//! the engine down in order (the stream ended, the recording finished) and
+//! waits for a show being saved, but [`run`] does not return.
 
 mod alarms;
 mod app;
@@ -90,6 +112,7 @@ pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<(), String> {
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0])
             .with_drag_and_drop(true),
+        event_loop_builder: event_loop_hook(),
         ..eframe::NativeOptions::default()
     };
     eframe::run_native(
@@ -106,4 +129,22 @@ pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<(), String> {
         }),
     )
     .map_err(|e| format!("cannot open the operator window: {e}"))
+}
+
+/// How the Mac's event loop is built: without winit's default menu, so
+/// that Cmd-Q reaches the window as a key instead of ending the app behind
+/// its back (see the module docs).
+#[cfg(target_os = "macos")]
+fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+    use winit::platform::macos::EventLoopBuilderExtMacOS as _;
+    Some(Box::new(|builder| {
+        builder.with_default_menu(false);
+    }))
+}
+
+/// How the event loop is built where there is no application menu to
+/// leave out: as eframe builds it.
+#[cfg(not(target_os = "macos"))]
+fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+    None
 }

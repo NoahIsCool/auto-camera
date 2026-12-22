@@ -88,6 +88,12 @@ The demo is a synthetic camera with three moving subjects, so it shows the
 window, the switcher and the director without any setup. It is not changed
 from the window.
 
+To quit, close the window, or press Cmd-Q or Cmd-W. While the stream or
+the recording is running, Auto Camera asks first, so a stray key cannot end
+a show; either way it ends the stream and finishes the recording before it
+goes. The menu bar has no Auto Camera menu. Quit in the Dock's menu works
+too, but does not ask.
+
 `target/release/auto-camera --check` lists every missing file, tool or
 folder without starting anything, and exits 2 when there is a problem.
 

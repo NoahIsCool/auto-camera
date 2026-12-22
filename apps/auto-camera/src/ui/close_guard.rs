@@ -25,6 +25,14 @@
 //! close request, and the guard lets every close request through once a
 //! signal came, without asking.
 //!
+//! On the Mac the app's own way out is Cmd-Q, and a window's is Cmd-W.
+//! Neither may get past the guard, so neither is left to the system (whose
+//! Quit ends the app without asking the window; see [`super`]): both reach
+//! the window as keys, and egui turns the keys it is given as its quit
+//! shortcuts ([`CLOSE_SHORTCUTS`], installed by [`install_shortcuts`]) into
+//! the very close request the close button makes, at the end of the frame
+//! they were pressed in. That request is asked about like any other.
+//!
 //! [`CloseGuard`] is a plain state machine: each frame it is told the
 //! facts (a close was requested, the output is live, a signal came, the
 //! operator answered) and says what to do; [`show`] draws its question as
@@ -77,6 +85,29 @@ pub fn output_live(snap: &EngineSnapshot) -> bool {
 /// treat the output as idle.
 pub fn restart_pending(out: &ac_engine::OutputView) -> bool {
     matches!(out.state, OutputState::Failed(_)) && out.restart.is_some()
+}
+
+/// The keys that ask the window to close as a click on its close button
+/// does: the quit shortcut (Cmd-Q on the Mac, Ctrl-Q elsewhere; egui's own
+/// default, named here so that the guard does not hang on a default) and
+/// the Mac's close-window shortcut, Cmd-W. The second is the Mac's Cmd
+/// alone: elsewhere Ctrl-W deletes a word in a text field, and the window
+/// manager's own close shortcut already arrives as a close request.
+pub const CLOSE_SHORTCUTS: [egui::KeyboardShortcut; 2] = [
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q),
+    egui::KeyboardShortcut::new(egui::Modifiers::MAC_CMD, egui::Key::W),
+];
+
+/// Makes [`CLOSE_SHORTCUTS`] the keys `ctx` turns into close requests
+/// (`ViewportCommand::Close`, sent at the end of a frame in which one was
+/// pressed, a key held down counting each time it repeats). Changes
+/// nothing when they already are, so the window calls it every frame.
+pub fn install_shortcuts(ctx: &egui::Context) {
+    ctx.options_mut(|o| {
+        if o.quit_shortcuts != CLOSE_SHORTCUTS {
+            o.quit_shortcuts = CLOSE_SHORTCUTS.to_vec();
+        }
+    });
 }
 
 /// What the operator is asked to confirm.
@@ -349,6 +380,42 @@ mod tests {
         let mut guard = CloseGuard::default();
         assert_eq!(guard.answer(Answer::Confirm), None);
         assert_eq!(guard, CloseGuard::default());
+    }
+
+    #[test]
+    fn the_close_shortcuts_are_installed_once_and_replace_eguis_own() {
+        let ctx = egui::Context::default();
+        install_shortcuts(&ctx);
+        assert_eq!(ctx.options(|o| o.quit_shortcuts.clone()), CLOSE_SHORTCUTS);
+        // Installing again changes nothing; a list someone else set is
+        // put right.
+        install_shortcuts(&ctx);
+        assert_eq!(ctx.options(|o| o.quit_shortcuts.len()), 2);
+        ctx.options_mut(|o| o.quit_shortcuts.clear());
+        install_shortcuts(&ctx);
+        assert_eq!(ctx.options(|o| o.quit_shortcuts.clone()), CLOSE_SHORTCUTS);
+    }
+
+    #[test]
+    fn the_macs_cmd_matches_both_shortcuts_and_another_systems_ctrl_only_quit() {
+        // What each system reports with its command key held.
+        let mac = egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND;
+        let other = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        let [quit, close] = CLOSE_SHORTCUTS;
+        assert_eq!(
+            (quit.logical_key, close.logical_key),
+            (egui::Key::Q, egui::Key::W)
+        );
+        assert!(mac.matches_logically(quit.modifiers));
+        assert!(mac.matches_logically(close.modifiers));
+        assert!(other.matches_logically(quit.modifiers));
+        assert!(
+            !other.matches_logically(close.modifiers),
+            "Ctrl-W deletes a word in a text field"
+        );
+        // The keys alone are the operator's typing.
+        assert!(!egui::Modifiers::NONE.matches_logically(quit.modifiers));
+        assert!(!egui::Modifiers::NONE.matches_logically(close.modifiers));
     }
 
     #[test]

@@ -168,7 +168,13 @@ number being edited, or a control reached with `Tab`), and the status bar
 then says "shortcuts paused"; they are also ignored on key repeat and with
 Ctrl, Alt or Cmd held. While the output is starting or running, closing the
 window or clicking Stop asks first, so a stray click cannot end the show; a
-termination signal (Ctrl-C, `SIGTERM`) still quits without asking. Quitting
+termination signal (Ctrl-C, `SIGTERM`) still quits without asking. On the
+Mac, Cmd-Q and Cmd-W are the window's close button (Ctrl-Q elsewhere), so
+they ask too. The app puts no menu of its own in the Mac's menu bar (its
+Quit would end the app without asking), so there is no Hide; what macOS
+itself ends the app for (Quit in the Dock's menu, logging out, shutting
+down) does not ask either, but ends the stream and finishes the recording
+as any other way out does. Quitting
 finishes the recording first: ffmpeg has 8 s to end by itself and is
 stopped after that, and the app waits no longer than 12 s for the output
 in all, also when ffmpeg is stuck (say on a recording drive that stopped
