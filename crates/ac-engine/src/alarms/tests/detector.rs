@@ -717,6 +717,69 @@ fn the_switch_is_named_only_for_a_studio_whose_detector_has_its_tiles_on() {
     assert!(!tiles_of(DetectorSettings::None));
 }
 
+/// What a detector that is too slow is told while the output is live:
+/// Settings does not open then, so the prompts come first and the switch
+/// is for later.
+const LATER: &str = "To make it faster now, remove prompts you do not need. Once the output is \
+                     stopped, you can also untick \"Look closer for small or far-away subjects \
+                     (slower)\" in Settings.";
+
+#[test]
+fn while_the_output_is_live_the_prompts_come_first_and_the_switch_later() {
+    assert!(LATER.contains(LOOK_CLOSER), "the label, word for word");
+    /// An output state the detector is slow in, and the restart that is
+    /// under way, if any.
+    type Case = (OutputState, bool, &'static str);
+    let cases: [Case; 6] = [
+        // Settings opens: the switch first.
+        (OutputState::Idle, false, UNTICK),
+        (OutputState::Stopping, false, UNTICK),
+        (OutputState::Failed("ffmpeg exited".into()), false, UNTICK),
+        // Settings is off: the switch is for later.
+        (OutputState::Starting, false, LATER),
+        (OutputState::Running, false, LATER),
+        // Down, but about to be started again: still the operator's.
+        (OutputState::Failed("ffmpeg exited".into()), true, LATER),
+    ];
+    for (state, restart, advice) in cases {
+        let case = format!("{state:?}, restart {restart}");
+        let too_slow = sentence_after(|snap| {
+            snap.detector_tiles = true;
+            snap.output.state = state.clone();
+            snap.output.restart = restart.then(|| crate::snapshot::OutputRestart {
+                attempt: 1,
+                error: "ffmpeg exited".into(),
+                retry_in: Some(Duration::from_secs(2)),
+            });
+            snap.sources[0].discovery.last_outcome = Some(PassOutcome::Stale);
+            snap.sources[0].discovery.last_latency = Some(s(2.4));
+        });
+        assert!(too_slow.ends_with(advice), "{case}: {too_slow}");
+        // The warning takes the same turn.
+        let mut show = only_stage(looking());
+        show.snap.detector_tiles = true;
+        show.snap.output.state = state.clone();
+        show.snap.output.restart = restart.then(|| crate::snapshot::OutputRestart {
+            attempt: 1,
+            error: "ffmpeg exited".into(),
+            retry_in: Some(Duration::from_secs(2)),
+        });
+        d(&mut show, 0).last_latency = Some(s(1.5));
+        run(&mut show, 0.0, 5.0, true);
+        let warning = &show.alarms.get(&slow("stage")).expect("raised").message;
+        assert!(warning.ends_with(advice), "{case}: {warning}");
+    }
+    // Without the switch there is nothing to put off: the prompts alone,
+    // live or not.
+    let plain = sentence_after(|snap| {
+        snap.output.state = OutputState::Running;
+        snap.sources[0].discovery.last_outcome = Some(PassOutcome::Stale);
+        snap.sources[0].discovery.last_latency = Some(s(2.4));
+    });
+    assert!(plain.ends_with(PROMPTS), "{plain}");
+    assert!(!plain.contains(LOOK_CLOSER), "{plain}");
+}
+
 #[test]
 fn a_pass_that_was_not_timed_says_nothing_about_speed() {
     let mut show = only_stage(looking());

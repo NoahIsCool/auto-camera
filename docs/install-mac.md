@@ -83,7 +83,10 @@ in the window's header:
   video's own sound, an audio file, or none.
 - **Settings…**, Detector: none, OWLv2 (fast; people and objects) or
   SAM 3.1 (slower; understands longer descriptions). One this Mac cannot
-  run is greyed, with the reason: run the installer again to get it.
+  run is greyed, with the reason: run the installer again to get it. With
+  OWLv2, "Look closer for small or far-away subjects (slower)" is ticked at
+  first: it finds small and distant people and objects, and makes each
+  look about three times as long.
 - **Settings…**, Output: picture size, frame rate, video bitrate, encoder,
   and the stream address and recording file, which are remembered from
   then on. The stream address is hidden as you type, since it ends in your
@@ -174,6 +177,22 @@ detector to be ready.
   cameras; Start a fresh studio sets up a new one and keeps the file you
   had beside it (`config/show.kept.toml`); Try again reads the studio once
   more. Nothing is changed until you press a form's own button.
+- **"The detector is slow"** or **"new people and objects are not
+  found"** in the window's alarms: a look takes too long for its result to
+  be used, so new people are found late or not at all (those already
+  framed are still followed). The alarm says what to do. Removing prompts
+  you do not need works at once; with OWLv2, unticking "Look closer for
+  small or far-away subjects (slower)" in Settings… helps most, once the
+  output is stopped.
+- **The stream or the recording stopped by itself in the middle of a
+  show**: Auto Camera starts the output again after a short wait and keeps
+  trying, and the Output panel says so; Stop ends it. The recording goes
+  on in a new file beside the first (`show-2.mp4`), and what was recorded
+  before plays.
+- **"Recording stopped"** in the alarms, and REC FAILED in the header,
+  while the stream goes on: the alarm says why (the disk is full, the
+  drive was unplugged). The stream is not touched; free some space or
+  choose another recording file before the next start.
 - **"Error compiling model"** when OWLv2 loads: a first compile was
   interrupted. Delete `models/owlv2-split-onnx/coreml-cache` and start
   again.

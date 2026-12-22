@@ -69,6 +69,14 @@
 //! another detector, it names the prompts alone, as there is no such
 //! switch to find.
 //!
+//! Settings restarts the studio, so the window does not open it while the
+//! output is live ([`OutputView::live`](crate::OutputView::live)), which
+//! is when a slow detector hurts most. Advice that begins with a switch
+//! the operator cannot reach sends them to a button that is off in the
+//! middle of a show. So while the output is live the order turns around
+//! ([`Switch::Later`]): the prompts first, which can be removed at once,
+//! and the switch for when the output has been stopped.
+//!
 //! # Invariants
 //!
 //! * Pure: the readings are a function of the snapshot alone, with times
@@ -100,18 +108,47 @@ const FASTER: &str = "Remove prompts you do not need to make it faster.";
 /// they find in Settings.
 pub const LOOK_CLOSER: &str = "Look closer for small or far-away subjects (slower)";
 
-/// What the operator can do about a detector that is too slow: with
-/// `tiles` (its passes also look at tiles, see the module docs) the
-/// switch that turns them off first, then the prompts; without, the
-/// prompts.
-fn faster(tiles: bool) -> String {
-    if tiles {
-        format!(
+/// Whether the advice on a slow detector can name the Settings switch
+/// that turns its tiles off, and when the operator can reach it; see the
+/// module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    /// The detector's passes look at no tiles: there is no switch to name.
+    Absent,
+    /// The tiles are on and Settings can be opened now.
+    Now,
+    /// The tiles are on, but the output is live, so Settings opens only
+    /// once the output has been stopped.
+    Later,
+}
+
+impl Switch {
+    /// What `snap` says about the switch: whether the detector's passes
+    /// look at tiles, and whether the output is live.
+    fn of(snap: &EngineSnapshot) -> Self {
+        match (snap.detector_tiles, snap.running && snap.output.live()) {
+            (false, _) => Self::Absent,
+            (true, false) => Self::Now,
+            (true, true) => Self::Later,
+        }
+    }
+}
+
+/// What the operator can do about a detector that is too slow: the switch
+/// that turns its tiles off first and then the prompts, when the switch
+/// is there and within reach; the prompts first and the switch for later
+/// while the output is live; the prompts alone without a switch.
+fn faster(switch: Switch) -> String {
+    match switch {
+        Switch::Absent => FASTER.to_owned(),
+        Switch::Now => format!(
             "To make it faster, first untick \"{LOOK_CLOSER}\" in Settings, then remove \
              prompts you do not need."
-        )
-    } else {
-        FASTER.to_owned()
+        ),
+        Switch::Later => format!(
+            "To make it faster now, remove prompts you do not need. Once the output is \
+             stopped, you can also untick \"{LOOK_CLOSER}\" in Settings."
+        ),
     }
 }
 
@@ -184,7 +221,7 @@ fn source_readings(snap: &EngineSnapshot, source: &SourceView, turns: u32, out: 
             out.push(Read {
                 cause: not_delivering,
                 reading: Reading::Bad,
-                message: sentence(&source.name, &Why::Preparing, snap.detector_tiles),
+                message: sentence(&source.name, &Why::Preparing, Switch::of(snap)),
             });
         }
         return;
@@ -204,7 +241,7 @@ fn source_readings(snap: &EngineSnapshot, source: &SourceView, turns: u32, out: 
     out.push(Read {
         cause: not_delivering,
         reading: delivering,
-        message: sentence(&source.name, &why, snap.detector_tiles),
+        message: sentence(&source.name, &why, Switch::of(snap)),
     });
     if delivering == Reading::Bad {
         return;
@@ -234,7 +271,7 @@ fn source_readings(snap: &EngineSnapshot, source: &SourceView, turns: u32, out: 
              late. {}",
             source.name,
             seconds(latency),
-            faster(snap.detector_tiles)
+            faster(Switch::of(snap))
         ),
     });
 }
@@ -289,10 +326,10 @@ fn why(d: &DiscoveryStats, sidecar: Option<&HostStatus>, limit: Duration) -> Why
 }
 
 /// The operator's sentence for source `name` getting no results because
-/// of `why`: what is wrong, what it means on stage, what to do. `tiles`
+/// of `why`: what is wrong, what it means on stage, what to do. `switch`
 /// says whether the detector's passes also look at tiles, which a
-/// detector that is too slow can be told to stop ([`faster`]).
-fn sentence(name: &str, why: &Why, tiles: bool) -> String {
+/// detector that is too slow can be told to stop, and when ([`faster`]).
+fn sentence(name: &str, why: &Why, switch: Switch) -> String {
     match why {
         Why::Preparing => format!(
             "{name}: the detector is still getting ready after {:.0} minutes, so nobody is \
@@ -309,11 +346,11 @@ fn sentence(name: &str, why: &Why, tiles: bool) -> String {
              {EFFECT}. {}",
             if *at_least { "more than " } else { "" },
             seconds(*per_look),
-            faster(tiles)
+            faster(switch)
         ),
         Why::TooLate => format!(
             "{name}: the detector's results come too late to use, so {EFFECT}. {}",
-            faster(tiles)
+            faster(switch)
         ),
         Why::Failing(error) => format!(
             "{name}: the detector is failing, so {EFFECT}. If it began with a new prompt, \

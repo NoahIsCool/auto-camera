@@ -436,6 +436,26 @@ pub struct OutputView {
     pub keep_awake: KeepAwakeState,
 }
 
+impl OutputView {
+    /// True while the output's session is the operator's to lose: it is
+    /// starting or running, or it stopped by itself and the engine is
+    /// about to start it again ([`Self::restart_pending`]). A finishing
+    /// output (`Stopping`) is already ending. This says nothing of the
+    /// engine: in the last snapshot of one that has stopped, nothing is
+    /// live whatever the state reads ([`EngineSnapshot::running`]).
+    pub fn live(&self) -> bool {
+        matches!(self.state, OutputState::Starting | OutputState::Running) || self.restart_pending()
+    }
+
+    /// True while the output is down but not over: the encoder died in
+    /// the middle of a show and the engine waits to start it again. The
+    /// session is still the operator's, so nothing may treat the output
+    /// as idle.
+    pub fn restart_pending(&self) -> bool {
+        matches!(self.state, OutputState::Failed(_)) && self.restart.is_some()
+    }
+}
+
 /// Master-clock timing.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TimingView {

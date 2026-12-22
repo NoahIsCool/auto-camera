@@ -237,10 +237,7 @@ pub(super) fn apply(
                 None => Refused::Kept(format!("the studio did not start: {change}")),
                 Some(Ok(studio)) => {
                     shell.studio = Some(studio);
-                    Refused::Kept(format!(
-                        "the studio did not start: {change}. Nothing was changed, and the \
-                         studio runs as it was."
-                    ))
+                    Refused::Kept(resumed_notice(&change, restored))
                 }
                 Some(Err(before)) => Refused::Stopped {
                     change,
@@ -249,6 +246,29 @@ pub(super) fn apply(
                 },
             })
         }
+    }
+}
+
+/// What the form says when the changed studio did not start and the
+/// studio as it was before runs again: why the change did not start
+/// (`change`, which ends with why the file could not be put back when it
+/// could not), and what the operator is left with. With the file
+/// `restored` that is nothing to do. With a file that still holds the
+/// change, the studio on screen is fine, but the next launch would read
+/// the change that does not start, so the form says what to do before the
+/// window is closed.
+fn resumed_notice(change: &str, restored: bool) -> String {
+    if restored {
+        format!(
+            "the studio did not start: {change}. Nothing was changed, and the studio runs \
+             as it was."
+        )
+    } else {
+        format!(
+            "the studio did not start: {change}. The studio runs as it was, but its file \
+             still holds the change. Apply settings that work before you close the window, \
+             or the studio will not open next time."
+        )
     }
 }
 
@@ -345,4 +365,29 @@ pub(super) fn opening_notice(said: Vec<String>, warnings: &[String]) -> Option<S
     let warned = warnings_notice(warnings).map(|(text, _)| text);
     let said: Vec<String> = said.into_iter().chain(warned).collect();
     (!said.is_empty()).then(|| said.join(" · "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_that_did_not_start_says_nothing_was_changed_only_when_that_is_true() {
+        let restored = resumed_notice("the detector did not load", true);
+        assert_eq!(
+            restored,
+            "the studio did not start: the detector did not load. Nothing was changed, and \
+             the studio runs as it was."
+        );
+        // The file could not be put back: the reason says so already, and
+        // the form must not contradict it.
+        let change = "the detector did not load; and show.toml could not be put back as it \
+                      was: the disk is full";
+        let kept = resumed_notice(change, false);
+        assert!(kept.starts_with(&format!("the studio did not start: {change}. ")));
+        assert!(!kept.contains("Nothing was changed"), "{kept}");
+        assert!(kept.contains("The studio runs as it was"), "{kept}");
+        assert!(kept.contains("its file still holds the change"), "{kept}");
+        assert!(kept.contains("before you close the window"), "{kept}");
+    }
 }

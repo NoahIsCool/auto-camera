@@ -55,7 +55,7 @@
 //! * Cancelling (the safe answer, also Escape and a click beside the
 //!   dialog) changes nothing.
 
-use ac_engine::{EngineCommand, EngineSnapshot, OutputState};
+use ac_engine::{EngineCommand, EngineSnapshot};
 use eframe::egui::{self, Color32, RichText};
 
 /// The safe answer's button label.
@@ -72,11 +72,7 @@ const DANGER_RED: Color32 = super::theme::RED_TEXT;
 /// is about to start it again ([`restart_pending`]). A finishing output
 /// (`Stopping`) is already ending, and shutting down waits for it.
 pub fn output_live(snap: &EngineSnapshot) -> bool {
-    snap.running
-        && (matches!(
-            snap.output.state,
-            OutputState::Starting | OutputState::Running
-        ) || restart_pending(&snap.output))
+    snap.running && snap.output.live()
 }
 
 /// True while the output is down but not over: the encoder died in the
@@ -84,7 +80,7 @@ pub fn output_live(snap: &EngineSnapshot) -> bool {
 /// still the operator's, so Stop must stay within reach and nothing may
 /// treat the output as idle.
 pub fn restart_pending(out: &ac_engine::OutputView) -> bool {
-    matches!(out.state, OutputState::Failed(_)) && out.restart.is_some()
+    out.restart_pending()
 }
 
 /// The keys that ask the window to close as a click on its close button
@@ -252,6 +248,8 @@ pub fn show(ctx: &egui::Context, question: Question) -> Option<Answer> {
 
 #[cfg(test)]
 mod tests {
+    use ac_engine::OutputState;
+
     use super::*;
     use crate::ui::fixtures::snapshot;
 

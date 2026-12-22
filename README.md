@@ -6,6 +6,10 @@ source, every subject gets smoothly framed virtual shots, and an operator
 (A/B) setup. Program goes out as an RTMP stream and a local MP4 recording from
 one encode.
 
+To set up a Mac and run a show, read
+[`docs/install-mac.md`](docs/install-mac.md): it is the short guide, and
+everything in it is done in the window. This README is the reference.
+
 Status: rebuild in progress. The full pipeline runs end to end on synthetic
 and file sources: discovery, tracking, framing, switching, the director,
 compositing and output, driven by a native operator window or headless.
@@ -1016,8 +1020,8 @@ cargo run -p auto-camera -- --config config/sam3-sidecar.example.toml
   then about one pass old whatever the number of sources, so the 3 s
   `max_result_age_s` default fits; each source gets a pass about every
   N × the pass time, and a subject the model misses is kept until three
-  of those passes in a row have missed it (or `max_undetected_s`, if that
-  is longer).
+  of those passes in a row have missed it (or for `max_undetected_s`, if
+  that is longer; never for more than four times `max_undetected_s`).
 - Measured at 672 px: 0.48 s per pass for 1 prompt, 0.64 s for 3, 1.05 s
   for 9. "a person speaking" found the speaker in 10 of 20 labelled frames
   at a 0.5 threshold and 14 of 20 at 0.3. The subject store's floor follows
