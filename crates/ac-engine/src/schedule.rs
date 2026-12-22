@@ -31,7 +31,20 @@
 //! `n · period`); only the clock readings at which ticks are due move. A
 //! cooldown stops jitter from shifting it back and forth, and a source at a
 //! slightly different rate (29.97 against 30) drifts back into collision only
-//! every few tens of seconds, costing one skipped frame each time. The ticks
+//! every few tens of seconds.
+//!
+//! A delay makes one tick last a period and a half on the clock while media
+//! time advances by one period, so every delay leaves the program half a
+//! period behind the clock. Left alone that adds up: a 29.97 fps camera
+//! under a 30 fps program shifts about every 17 s, which is seven seconds
+//! over a two-hour show, while the sources' audio keeps arriving in real
+//! time and the output's pacer has to cut it to fit. So the schedule keeps
+//! count of the time it was delayed by, and as soon as that reaches a whole
+//! period it *repays* it: the next tick index is skipped (reported like any
+//! skipped tick, so the encoder repeats one frame) and the origin moves
+//! back by a period, which leaves every due time where the delay put it.
+//! Media time therefore never trails the clock by more than one period
+//! because of the phase lock, however many shifts a long show makes. The ticks
 //! can sit midway between one source's frames only: every other source is
 //! aligned by its presentation buffer instead ([`crate::presentation`]),
 //! which picks frames by PTS for the clock reading at which the tick was due
@@ -72,6 +85,11 @@ pub struct TickSchedule {
     next: u64,
     /// Falling further behind than this skips ticks.
     max_lag: Duration,
+    /// Time the schedule was delayed by and has not repaid yet: always less
+    /// than one period.
+    owed: Duration,
+    /// Tick indexes skipped to repay delays, not yet reported by a tick.
+    repaid: u64,
 }
 
 impl TickSchedule {
@@ -82,6 +100,8 @@ impl TickSchedule {
             origin,
             next: 0,
             max_lag: max_lag.max(period),
+            owed: Duration::ZERO,
+            repaid: 0,
         }
     }
 
@@ -107,11 +127,14 @@ impl TickSchedule {
         if now < due {
             return TickDecision::Wait(due - now);
         }
-        let mut skipped = 0;
+        // Indexes skipped to repay delays are due no earlier than the
+        // tick that follows them, so they are reported with it.
+        let mut skipped = std::mem::take(&mut self.repaid);
         if now - due > self.max_lag {
             let behind = (now - due).as_nanos() / self.period.as_nanos().max(1);
-            skipped = u64::try_from(behind).unwrap_or(u64::MAX);
-            self.next = self.next.saturating_add(skipped);
+            let behind = u64::try_from(behind).unwrap_or(u64::MAX);
+            skipped = skipped.saturating_add(behind);
+            self.next = self.next.saturating_add(behind);
         }
         let index = self.next;
         let due = self.due(index);
@@ -124,10 +147,24 @@ impl TickSchedule {
         }
     }
 
-    /// Moves every future tick `by` later on the clock without changing
-    /// media time; see [`PhaseLock`].
+    /// Moves every future tick `by` later on the clock; see [`PhaseLock`].
+    ///
+    /// The media time of the ticks is unchanged while the delays add up to
+    /// less than one period. Once they reach a period, the schedule repays
+    /// it: the next tick index is skipped and the origin moves back by a
+    /// period, so the due times stay where the delay put them and media
+    /// time catches up with the clock (see the module docs). The tick that
+    /// follows reports the skipped index.
     pub fn delay(&mut self, by: Duration) {
         self.origin = self.origin.saturating_add(by);
+        self.owed = self.owed.saturating_add(by);
+        while self.owed >= self.period {
+            self.owed -= self.period;
+            // At least a period of delays went into the origin above.
+            self.origin = self.origin.saturating_sub(self.period);
+            self.next = self.next.saturating_add(1);
+            self.repaid = self.repaid.saturating_add(1);
+        }
     }
 }
 
@@ -275,242 +312,4 @@ impl TickTimer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Tick period of the tests (25 fps).
-    const P: Duration = Duration::from_millis(40);
-
-    /// `v` milliseconds.
-    fn ms(v: u64) -> Duration {
-        Duration::from_millis(v)
-    }
-
-    /// `frame` as the (sequence, PTS) pair of a 25 fps source.
-    fn f(seq: u64) -> Option<(u64, Duration)> {
-        Some((seq, P * u32::try_from(seq).unwrap()))
-    }
-
-    #[test]
-    fn delay_moves_due_times_but_not_media_time() {
-        let mut s = TickSchedule::new(ms(0), P, Duration::from_secs(1));
-        assert!(matches!(s.poll(ms(0)), TickDecision::Tick { index: 0, .. }));
-        s.delay(ms(20));
-        assert_eq!(s.poll(ms(40)), TickDecision::Wait(ms(20)));
-        match s.poll(ms(60)) {
-            TickDecision::Tick {
-                index,
-                media_time,
-                late,
-                ..
-            } => assert!(index == 1 && media_time == P && !late && s.due(index) == ms(60)),
-            other => panic!("expected a tick, got {other:?}"),
-        }
-        assert_eq!(
-            s.due(0),
-            ms(20),
-            "the delay moves past ticks' due times too"
-        );
-    }
-
-    #[test]
-    fn phase_lock_shifts_half_a_period_on_a_same_rate_skip() {
-        let mut lock = PhaseLock::new(P);
-        assert_eq!(lock.observe(f(0)), None);
-        assert_eq!(lock.observe(f(1)), None);
-        assert_eq!(lock.observe(f(1)), None); // a repeat alone is no proof
-        assert_eq!(lock.observe(f(3)), Some(ms(20)));
-        assert_eq!(lock.shifts(), 1);
-    }
-
-    /// A same-rate source advances during a stall. Both skipped ticks and
-    /// a catch-up burst must leave future due times on the original grid.
-    #[test]
-    fn an_engine_stall_preserves_the_phase_of_later_ticks() {
-        let period = Duration::from_nanos(33_333_333);
-        let origin = period / 2; // Every tick starts midway between source frames.
-        for (max_lag, expected_skips) in [(2 * period, 3), (Duration::from_secs(1), 0)] {
-            let mut schedule = TickSchedule::new(origin, period, max_lag);
-            let mut phase = PhaseLock::new(period);
-            let mut skips = 0;
-            for seq in 0..=60 {
-                if (1..4).contains(&seq) {
-                    continue; // Engine asleep; the source keeps publishing.
-                }
-                let pts = period * seq;
-                let now = origin + pts;
-                while let TickDecision::Tick { index, skipped, .. } = schedule.poll(now) {
-                    skips += skipped;
-                    let late_by = now - schedule.due(index);
-                    if let Some(by) =
-                        phase.observe_tick(Some((u64::from(seq), pts)), skipped, late_by)
-                    {
-                        schedule.delay(by);
-                    }
-                }
-            }
-            assert_eq!(skips, expected_skips);
-            assert_eq!(schedule.due(60), origin + 60 * period);
-            assert_eq!(phase.shifts(), 0);
-        }
-    }
-
-    /// Work after an on-time poll can delay the actual frame read. The
-    /// next timely frame seeds a new pair, and a genuine skip still shifts.
-    #[test]
-    fn a_late_reference_read_breaks_the_pair_until_two_timely_samples() {
-        let mut lock = PhaseLock::new(P);
-        assert_eq!(lock.observe_tick(f(0), 0, Duration::ZERO), None);
-        assert_eq!(
-            lock.observe_tick(f(2), 0, P / 2 + Duration::from_nanos(1)),
-            None
-        );
-        assert_eq!(lock.observe_tick(f(4), 0, Duration::ZERO), None);
-        assert_eq!(lock.observe_tick(f(6), 0, P / 2), Some(P / 2));
-    }
-
-    #[test]
-    fn phase_lock_waits_out_its_cooldown() {
-        let mut lock = PhaseLock::new(P);
-        lock.observe(f(0));
-        assert_eq!(lock.observe(f(2)), Some(ms(20)));
-        // 1 s of 40 ms ticks: 25 ticks of cooldown, the shifting tick included.
-        let mut seq = 2;
-        for _ in 0..24 {
-            seq += 2;
-            assert_eq!(lock.observe(f(seq)), None);
-        }
-        assert_eq!(lock.observe(f(seq + 2)), Some(ms(20)));
-        assert_eq!(lock.shifts(), 2);
-    }
-
-    #[test]
-    fn phase_lock_ignores_sources_at_other_rates() {
-        // A 50 fps source always advances two frames per 25 Hz tick.
-        let mut lock = PhaseLock::new(P);
-        for i in 0..10u32 {
-            let seq = u64::from(i) * 2;
-            assert_eq!(lock.observe(Some((seq, ms(20) * i * 2))), None);
-        }
-        // A 12.5 fps source never skips; a 30 fps one is outside the
-        // tolerance of a 25 Hz tick.
-        let mut lock = PhaseLock::new(P);
-        lock.observe(Some((0, ms(0))));
-        assert_eq!(lock.observe(Some((2, ms(67)))), None);
-    }
-
-    #[test]
-    fn phase_lock_ignores_missing_frames_restarts_and_loops() {
-        let mut lock = PhaseLock::new(P);
-        assert_eq!(lock.observe(None), None);
-        lock.observe(f(10));
-        assert_eq!(lock.observe(None), None);
-        assert_eq!(lock.observe(f(12)), None); // returned after a missing reference
-        assert_eq!(lock.observe(f(2)), None); // restarted: sequence went back
-        assert_eq!(lock.observe(Some((5, ms(0)))), None); // looped: PTS went back
-        assert_eq!(lock.shifts(), 0);
-    }
-
-    #[test]
-    fn on_time_ticks_follow_the_period() {
-        let mut s = TickSchedule::new(ms(1000), P, Duration::from_secs(1));
-        assert_eq!(s.poll(ms(990)), TickDecision::Wait(ms(10)));
-        for i in 0..5u64 {
-            let now = ms(1000 + 40 * i);
-            match s.poll(now) {
-                TickDecision::Tick {
-                    index,
-                    media_time,
-                    late,
-                    skipped,
-                } => {
-                    assert_eq!(index, i);
-                    assert_eq!(media_time, ms(40 * i));
-                    assert_eq!(s.due(index), now, "due on the clock, after the origin");
-                    assert!(!late && skipped == 0);
-                }
-                other => panic!("expected a tick, got {other:?}"),
-            }
-            assert_eq!(s.poll(now), TickDecision::Wait(P));
-        }
-    }
-
-    #[test]
-    fn a_tick_more_than_half_a_period_late_is_flagged() {
-        let mut s = TickSchedule::new(Duration::ZERO, P, Duration::from_secs(1));
-        assert!(matches!(
-            s.poll(ms(25)),
-            TickDecision::Tick { late: true, .. }
-        ));
-        // Catching up: the next tick is already due, and on time relative to
-        // its own due time.
-        assert!(matches!(
-            s.poll(ms(41)),
-            TickDecision::Tick {
-                index: 1,
-                late: false,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn falling_far_behind_skips_ticks_but_keeps_media_time() {
-        let mut s = TickSchedule::new(Duration::ZERO, P, ms(200));
-        assert!(matches!(s.poll(Duration::ZERO), TickDecision::Tick { .. }));
-        match s.poll(ms(1000)) {
-            TickDecision::Tick {
-                index,
-                media_time,
-                skipped,
-                ..
-            } => {
-                assert_eq!(skipped, 24);
-                assert_eq!(index, 25);
-                assert_eq!(media_time, ms(1000));
-                assert_eq!(s.due(index), ms(1000));
-            }
-            other => panic!("expected a tick, got {other:?}"),
-        }
-        assert_eq!(s.poll(ms(1000)), TickDecision::Wait(P));
-    }
-
-    #[test]
-    fn small_lag_is_caught_up_without_skipping() {
-        let mut s = TickSchedule::new(Duration::ZERO, P, ms(500));
-        let mut ticks = 0;
-        while let TickDecision::Tick { skipped, .. } = s.poll(ms(150)) {
-            assert_eq!(skipped, 0);
-            ticks += 1;
-        }
-        assert_eq!(ticks, 4); // due at 0, 40, 80 and 120 ms
-    }
-
-    #[test]
-    fn rate_meter_counts_within_the_window() {
-        let mut m = RateMeter::new(Duration::from_secs(1));
-        assert_eq!(m.rate(Duration::ZERO), 0.0);
-        for i in 0..60 {
-            m.record(ms(i * 33));
-        }
-        let r = m.rate(ms(59 * 33));
-        assert!((29.0..=31.0).contains(&r), "{r}");
-        assert_eq!(m.rate(ms(10_000)), 0.0);
-    }
-
-    #[test]
-    fn tick_timer_tracks_last_average_and_max() {
-        let mut t = TickTimer::default();
-        t.record(ms(10));
-        assert_eq!(
-            (t.count, t.last_ms, t.avg_ms, t.max_ms),
-            (1, 10.0, 10.0, 10.0)
-        );
-        t.record(ms(40));
-        assert_eq!(t.max_ms, 40.0);
-        assert!(t.avg_ms > 10.0 && t.avg_ms < 40.0);
-        t.record(ms(5));
-        assert_eq!(t.last_ms, 5.0);
-        assert_eq!(t.max_ms, 40.0);
-    }
-}
+mod tests;

@@ -592,7 +592,7 @@ fn the_same_detector_keeps_the_operators_tuning() {
 fn the_note_of_a_detector_left_off_goes_when_one_is_chosen() {
     let why = "The OWLv2 model files are not installed.";
     let made = without_detector(TEMPLATE, why).unwrap();
-    let note = "# person_words = [\"organist\"]\n\n# The detector was turned off when this file \
+    let note = "# person_words = [\"puppeteer\"]\n\n# The detector was turned off when this file \
                 was made:\n# The OWLv2 model files are not installed.\n# Without a detector only \
                 the wide shots exist. Turn one on in the window with\n# Settings… once it is \
                 installed.\n[detector]\nkind = \"none\"\n";

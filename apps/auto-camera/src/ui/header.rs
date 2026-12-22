@@ -76,7 +76,13 @@ pub fn pills(snap: &EngineSnapshot, fps: u32) -> Vec<Pill> {
     });
     let out = &snap.output;
     if let OutputState::Failed(_) = out.state {
-        pills.push(Pill::new("OUTPUT FAILED", Look::Warning));
+        // A restart that waits is not the end of the session.
+        let label = if super::close_guard::restart_pending(out) {
+            "OUTPUT RESTARTING"
+        } else {
+            "OUTPUT FAILED"
+        };
+        pills.push(Pill::new(label, Look::Warning));
         return pills;
     }
     let live = matches!(out.state, OutputState::Running | OutputState::Stopping);
@@ -89,6 +95,8 @@ pub fn pills(snap: &EngineSnapshot, fps: u32) -> Vec<Pill> {
     });
     pills.push(match &out.record_path {
         Some(_) if starting => Pill::new("REC STARTING", Look::Warning),
+        // The stream can outlive a recording that could not be written.
+        Some(_) if live && out.recording_failed.is_some() => Pill::new("REC FAILED", Look::Warning),
         Some(_) if live => Pill::new(format!("REC {elapsed}"), Look::Live),
         _ => Pill::new("REC", Look::Idle),
     });
@@ -350,6 +358,15 @@ mod tests {
         );
         assert_eq!(look(&snap, "ON AIR"), Look::Live);
         assert_eq!(look(&snap, "REC"), Look::Live);
+        // A recording that could not be written does not count on: the
+        // stream goes on without it.
+        snap.output.recording_failed = Some("No space left on device".into());
+        assert_eq!(
+            texts(&snap),
+            ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC FAILED"]
+        );
+        assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
+        snap.output.recording_failed = None;
         // A recording alone leaves the stream lamp off.
         snap.output.rtmp_url = None;
         assert_eq!(look(&snap, "OFF AIR"), Look::Idle);
@@ -383,6 +400,15 @@ mod tests {
         let mut snap = snapshot();
         snap.output.state = OutputState::Failed("ffmpeg exited".into());
         assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OUTPUT FAILED"]);
+        // One the engine is starting again says that instead.
+        snap.output.restart = Some(ac_engine::OutputRestart {
+            attempt: 1,
+            error: "ffmpeg exited".into(),
+            retry_in: Some(std::time::Duration::from_secs(1)),
+        });
+        assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OUTPUT RESTARTING"]);
+        assert_eq!(look(&snap, "OUTPUT RESTARTING"), Look::Warning);
+        snap.output.restart = None;
         snap.running = false;
         assert_eq!(texts(&snap)[0], "ENGINE STOPPED");
         assert_eq!(look(&snap, "ENGINE"), Look::Live);

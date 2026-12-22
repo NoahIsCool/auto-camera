@@ -73,7 +73,8 @@ pub struct Cli {
         value_parser = parse_seconds
     )]
     pub seconds: f64,
-    /// Record program to this MP4 during a headless run; it must not exist.
+    /// Record program to this MP4 during a headless run; a file already
+    /// there is kept and the recording takes the next free name beside it.
     #[arg(long, value_name = "PATH", requires = "headless")]
     pub record: Option<PathBuf>,
     /// Write one JSON line per engine tick (subjects, shot targets and

@@ -144,7 +144,7 @@ fn a_run_with_the_auto_director_switches_by_itself() {
 }
 
 #[test]
-fn unusable_setups_fail_with_a_summary() {
+fn unusable_setups_fail_with_a_summary_and_recordings_are_kept() {
     // A missing file only keeps its source offline (see `no_picture`); a
     // pattern that cannot be made stops the start.
     let unusable = StudioConfig::with_source(
@@ -176,14 +176,19 @@ fn unusable_setups_fail_with_a_summary() {
         &options(1.0, Some(existing.clone())),
         &QuitSignal::new(),
     );
-    assert!(!s.ok);
-    assert!(
-        s.error.as_deref().unwrap().contains("already exists"),
-        "{:?}",
-        s.error
-    );
+    // A recording that exists is never overwritten and no longer stops the
+    // show: the run records beside it, under the next free name.
+    assert!(s.ok, "{:?}", s.error);
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+    let beside = existing.with_file_name(format!(
+        "{}-2.mp4",
+        existing.file_stem().unwrap().to_str().unwrap()
+    ));
+    let written = s.output.as_ref().and_then(|o| o.record_path.as_deref());
+    assert_eq!(written, Some(beside.as_path()));
+    assert!(std::fs::metadata(&beside).unwrap().len() > 0);
     std::fs::remove_file(existing).unwrap();
+    std::fs::remove_file(beside).unwrap();
 }
 
 /// Real time, except that the engine thread's clock reading number `fuse`

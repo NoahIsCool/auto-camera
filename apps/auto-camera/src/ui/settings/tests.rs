@@ -526,7 +526,7 @@ fn the_stream_address_is_checked_and_its_key_never_shown() {
 }
 
 #[test]
-fn a_recording_file_needs_a_folder_and_a_free_name() {
+fn a_recording_file_needs_a_file_name_not_a_free_one() {
     let dir = temp_path("settings-recordings");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = harness(stored(), facts(), two);
@@ -537,12 +537,20 @@ fn a_recording_file_needs_a_folder_and_a_free_name() {
         h.state().panel.output.value().unwrap().recording,
         file.display().to_string()
     );
+    // A recording that exists and a folder that does not are both fine:
+    // the output records beside the one and makes the other.
     std::fs::write(&file, b"an earlier show").unwrap();
+    assert!(h.state().panel.settings().is_ok());
+    let deeper = dir.join("no-such/show.mp4");
+    h.state_mut().panel.output.recording = deeper.display().to_string();
+    assert_eq!(
+        h.state().panel.output.value().unwrap().recording,
+        deeper.display().to_string()
+    );
+    // A folder is not a recording.
+    h.state_mut().panel.output.recording = dir.display().to_string();
     let why = h.state().panel.settings().unwrap_err();
-    assert!(why.contains("already exists"), "{why}");
-    h.state_mut().panel.output.recording = dir.join("no-such/show.mp4").display().to_string();
-    let why = h.state().panel.settings().unwrap_err();
-    assert!(why.starts_with("There is no folder"), "{why}");
+    assert!(why.contains("is a folder"), "{why}");
     // A relative name is stored whole, so it means the same from anywhere.
     h.state_mut().panel.output.recording = "next-show.mp4".into();
     let stored_as = h.state().panel.output.value().unwrap().recording;

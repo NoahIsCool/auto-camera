@@ -24,8 +24,10 @@
 //! * A changed stream address is one the encoder takes
 //!   ([`ac_output::config::validate_rtmp_url`]) or empty for none; the
 //!   reason it is not never repeats what was typed.
-//! * A changed recording path is in a folder that exists and names no file
-//!   that does, since recordings are never overwritten.
+//! * A changed recording path names a file, not a folder. Its folder need
+//!   not exist and the file may: starting the output makes the folder and
+//!   records beside a file that is already there, under the next free name
+//!   ([`ac_output::record_path`]), so recordings are never overwritten.
 
 use std::path::{Path, PathBuf};
 
@@ -194,18 +196,9 @@ impl Form {
         if path == Path::new(&self.stored.recording) {
             return Ok(self.stored.recording.clone());
         }
-        if let Some(dir) = path.parent()
-            && !dir.is_dir()
-        {
+        if path.is_dir() {
             return Err(format!(
-                "There is no folder {} to record into.",
-                dir.display()
-            ));
-        }
-        if path.exists() {
-            return Err(format!(
-                "{} already exists, and recordings are never overwritten. Give the recording \
-                 another name.",
+                "{} is a folder. Add a file name to it, such as show.mp4.",
                 path.display()
             ));
         }
@@ -291,8 +284,8 @@ impl Form {
         hint(
             ui,
             "The Output panel starts with these two destinations. Recordings are never \
-             overwritten: once the file exists, give the next recording another name there \
-             before pressing Start.",
+             overwritten: when the file already exists, the next recording is saved beside \
+             it as show-2.mp4, show-3.mp4 and so on.",
         );
     }
 }

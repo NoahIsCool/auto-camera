@@ -60,14 +60,23 @@ const DIALOG_WIDTH: f32 = 340.0;
 const DANGER_RED: Color32 = super::theme::RED_TEXT;
 
 /// True while the output has something to lose: the engine runs and the
-/// output is starting or running. A finishing output (`Stopping`) is
-/// already ending, and shutting down waits for it.
+/// output is starting or running, or it stopped by itself and the engine
+/// is about to start it again ([`restart_pending`]). A finishing output
+/// (`Stopping`) is already ending, and shutting down waits for it.
 pub fn output_live(snap: &EngineSnapshot) -> bool {
     snap.running
-        && matches!(
+        && (matches!(
             snap.output.state,
             OutputState::Starting | OutputState::Running
-        )
+        ) || restart_pending(&snap.output))
+}
+
+/// True while the output is down but not over: the encoder died in the
+/// middle of a show and the engine waits to start it again. The session is
+/// still the operator's, so Stop must stay within reach and nothing may
+/// treat the output as idle.
+pub fn restart_pending(out: &ac_engine::OutputView) -> bool {
+    matches!(out.state, OutputState::Failed(_)) && out.restart.is_some()
 }
 
 /// What the operator is asked to confirm.
@@ -232,6 +241,22 @@ mod tests {
         snap.output.state = OutputState::Running;
         snap.running = false;
         assert!(!output_live(&snap), "a dead engine has nothing to lose");
+    }
+
+    #[test]
+    fn an_output_waiting_to_restart_is_still_live() {
+        let mut snap = snapshot();
+        snap.output.state = OutputState::Failed("ffmpeg exited".into());
+        assert!(!restart_pending(&snap.output) && !output_live(&snap));
+        snap.output.restart = Some(ac_engine::OutputRestart {
+            attempt: 1,
+            error: "ffmpeg exited".into(),
+            retry_in: Some(std::time::Duration::from_secs(2)),
+        });
+        assert!(restart_pending(&snap.output) && output_live(&snap));
+        // Once the restarted encoder is up, the state says so by itself.
+        snap.output.state = OutputState::Running;
+        assert!(!restart_pending(&snap.output) && output_live(&snap));
     }
 
     #[test]

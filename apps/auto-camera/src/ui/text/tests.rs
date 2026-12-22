@@ -200,6 +200,23 @@ fn output_text_covers_every_state_and_stat() {
         output_state(&OutputState::Failed("ffmpeg exited".into())),
         "failed: ffmpeg exited"
     );
+    // The panel's line is the state, except while a restart waits or runs.
+    let mut out = crate::ui::fixtures::snapshot().output;
+    out.state = OutputState::Failed("ffmpeg exited".into());
+    assert_eq!(output_status(&out), "failed: ffmpeg exited");
+    out.restart = Some(ac_engine::OutputRestart {
+        attempt: 2,
+        error: "ffmpeg exited".into(),
+        retry_in: Some(Duration::from_millis(1500)),
+    });
+    assert_eq!(
+        output_status(&out),
+        "stopped · starting again in 2 s (try 2)"
+    );
+    out.restart.as_mut().unwrap().retry_in = None;
+    assert_eq!(output_status(&out), "starting again… (try 2)");
+    out.state = OutputState::Running;
+    assert_eq!(output_status(&out), "running");
     let mut stats = encoder_stats();
     let lines = encoder_lines(&stats);
     assert_eq!(lines[0], "encoder libx264");

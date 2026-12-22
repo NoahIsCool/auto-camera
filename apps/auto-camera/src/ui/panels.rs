@@ -22,7 +22,7 @@ use super::output_form::OutputForm;
 use super::query_form::{self, QueryForm};
 use super::text::{
     Tone, destinations, drift_line, drift_notice, dropped_line, encoder_lines, match_lines,
-    output_state, percent, query_hover, query_line, shot_name, source_hover, source_line,
+    output_status, percent, query_hover, query_line, shot_name, source_hover, source_line,
     source_tone, stream_status, timing_line,
 };
 use super::theme;
@@ -351,10 +351,14 @@ pub fn output(
 ) -> Vec<EngineCommand> {
     let mut commands = Vec::new();
     let out = &snap.output;
-    let idle = matches!(
-        out.state,
-        OutputState::Idle | OutputState::Finished | OutputState::Failed(_)
-    );
+    // An output that died and waits for its automatic restart is not idle:
+    // the session goes on, and Stop is how the operator ends it.
+    let waiting = close_guard::restart_pending(out);
+    let idle = !waiting
+        && matches!(
+            out.state,
+            OutputState::Idle | OutputState::Finished | OutputState::Failed(_)
+        );
     // The fields fill the card past their labels.
     let width = (ui.available_width() - FIELD_LABEL).max(120.0);
     ui.add_enabled_ui(idle, |ui| {
@@ -401,7 +405,7 @@ pub fn output(
             }
         } else if ui
             .add_enabled(
-                out.state == OutputState::Running,
+                out.state == OutputState::Running || waiting,
                 egui::Button::new(theme::semibold(ui, "Stop", theme::BODY))
                     .min_size(egui::vec2(96.0, 30.0)),
             )
@@ -414,11 +418,7 @@ pub fn output(
             OutputState::Failed(_) => AMBER,
             _ => ui.visuals().text_color(),
         };
-        ui.label(
-            RichText::new(output_state(&out.state))
-                .strong()
-                .color(color),
-        );
+        ui.label(RichText::new(output_status(out)).strong().color(color));
     });
     if !idle || out.stats.is_some() {
         ui.label(RichText::new(destinations(out)).weak());

@@ -236,11 +236,17 @@ fn every_example_config_is_ready_on_a_machine_with_its_files() {
 fn a_config_with_three_problems_lists_all_three() {
     let studio = Studio::new("three");
     let config = studio.path("config/broken.toml");
+    // A recording whose folder is missing is no problem (starting the
+    // output makes it); one that names a folder is.
+    let folder = studio.path("config");
     fs::write(
         &config,
-        "schema = 1\n\n[[sources]]\nid = \"cam-1\"\nkind = \"file\"\n\
-         path = \"../media/missing.mp4\"\n\n[output]\nkeyframe_seconds = 30\n\
-         record_path = \"no-such-folder/show.mp4\"\n",
+        format!(
+            "schema = 1\n\n[[sources]]\nid = \"cam-1\"\nkind = \"file\"\n\
+             path = \"../media/missing.mp4\"\n\n[output]\nkeyframe_seconds = 30\n\
+             record_path = {:?}\n",
+            folder.to_str().unwrap()
+        ),
     )
     .unwrap();
     let (code, report) = studio.check(&config);
@@ -258,7 +264,7 @@ fn a_config_with_three_problems_lists_all_three() {
         found[1]
     );
     assert!(
-        found[2].contains("no-such-folder (from the working folder) does not exist"),
+        found[2].contains("is a folder; it needs a file name too"),
         "{}",
         found[2]
     );
