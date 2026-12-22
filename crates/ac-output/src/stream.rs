@@ -27,6 +27,16 @@
 //! reopens at once shows only `Recovery successful`. The canned stderr of
 //! each case, captured from ffmpeg, is in `tests/fixtures/stderr`.
 //!
+//! # The other fifo
+//!
+//! Beside a stream the recording runs behind a fifo too (see
+//! [`crate::args`]), and ffmpeg's log names both `fifo`. The recording's
+//! neither drops nor recovers, so of the lines above it can log one alone:
+//! `Error opening file:<path>: <why>`, when it cannot open the file. The
+//! stream's URL never starts with `file:`, so that line is the recording's
+//! ([`is_recording_line`]) and says nothing about the connection; every
+//! other `fifo` line is the stream's.
+//!
 //! # Connected is inferred
 //!
 //! Nothing is logged when the first connection succeeds, so the monitor
@@ -210,7 +220,13 @@ pub fn settle_time(fps: u32, audio: bool) -> Duration {
 /// an error in it is the stream's. The audio input is a TCP connection
 /// too, but its errors come only while ffmpeg starts, which they end.
 pub fn is_stream_line(line: &LogLine) -> bool {
-    line.context.is_some_and(|c| STREAM_CONTEXTS.contains(&c))
+    line.context.is_some_and(|c| STREAM_CONTEXTS.contains(&c)) && !is_recording_line(line)
+}
+
+/// True when `line` is the recording's fifo saying that it cannot open
+/// the file; see "The other fifo" in the module docs.
+pub fn is_recording_line(line: &LogLine) -> bool {
+    line.context == Some("fifo") && line.message.starts_with("Error opening file:")
 }
 
 /// The slave index a `Slave muxer #<k> failed` message names (the
@@ -246,6 +262,9 @@ impl StreamMonitor {
 
     /// What `line` says about the connection, if anything.
     pub fn event(&self, line: &LogLine) -> Option<StreamEvent> {
+        if is_recording_line(line) {
+            return None;
+        }
         let m = line.message;
         match line.context? {
             "fifo" if m.starts_with("Error opening ") => Some(StreamEvent::OpenFailed),

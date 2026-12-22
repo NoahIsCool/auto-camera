@@ -437,7 +437,11 @@ path typed at Start Output, are taken from the working folder (a bare
 `ffmpeg` from `PATH`). A recording path may start with `~` for the home
 folder (`~/Movies/show.mp4`); its folder is made when the output starts,
 and a recording that is already there is kept (the new one becomes
-`show-2.mp4`). A studio fed by a local video
+`show-2.mp4`). Beside a stream, the recording's drive may stop answering
+for up to half a minute without the stream noticing (the recording
+catches up, with nothing missing, when the drive answers again); a
+longer stall holds the stream up as well, and a drive that fails ends the
+recording with an alarm while the stream goes on. A studio fed by a local video
 file ([`config/file-source.example.toml`](config/file-source.example.toml)):
 
 ```toml

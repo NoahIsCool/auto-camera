@@ -41,8 +41,11 @@
 //! # What the log cannot say
 //!
 //! * A disk that stops answering without an error (a drive that hangs):
-//!   ffmpeg waits in the write, and the engine sees the encoder fall
-//!   behind and drop frames instead.
+//!   ffmpeg waits in the write and says nothing. Beside a stream the
+//!   recording's fifo takes the program meanwhile, for half a minute (see
+//!   [`crate::args`]); after that, and at once in an encode that only
+//!   records, ffmpeg as a whole waits, and the engine sees the encoder
+//!   fall behind and drop frames.
 //! * A file removed or renamed while it is written: the writes go on into
 //!   the open file.
 //!

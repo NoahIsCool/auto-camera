@@ -342,19 +342,19 @@ fn dropping_a_running_encoder_kills_ffmpeg() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Records noise to a scratch directory named `name`, also streaming to
+/// `rtmp_url` if there is one, kills ffmpeg once a megabyte is on the
+/// disk, and checks that what was written plays.
 #[cfg(unix)]
-#[test]
-fn a_killed_ffmpeg_leaves_what_it_had_written_playable() {
-    if !common::have_ffmpeg() {
-        return;
-    }
-    let dir = common::scratch_dir("killed");
+fn kill_mid_recording(name: &str, rtmp_url: Option<String>) {
+    let dir = common::scratch_dir(name);
     let path = dir.join("program.mp4");
     // Noise at a show's kind of bitrate: megabytes reach the disk within
     // seconds, as they do in a real recording (ffmpeg writes a file in
     // pieces of 256 KiB, so a trickle would still be in its buffer).
     let enc = common::start(&OutputConfig {
         video_bitrate_kbps: 4000,
+        rtmp_url,
         ..small(path.clone())
     })
     .unwrap();
@@ -393,6 +393,32 @@ fn a_killed_ffmpeg_leaves_what_it_had_written_playable() {
     let frames = common::num(&video, "nb_read_frames");
     assert!(frames >= 30.0, "{frames} frames survive");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_ffmpeg_leaves_what_it_had_written_playable() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    kill_mid_recording("killed", None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_ffmpeg_leaves_a_recording_beside_a_stream_playable_too() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    // Beside a stream the recording is written by a thread of its own,
+    // from a queue (see `ac_output::args`); the stream goes nowhere here.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("rtmp://127.0.0.1:{port}/live/test-stream-key");
+    kill_mid_recording("killed-streaming", Some(url));
 }
 
 #[test]

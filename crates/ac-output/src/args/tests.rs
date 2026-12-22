@@ -133,12 +133,15 @@ fn tee_records_first_and_isolates_rtmp() {
     assert_eq!(values(&args, "-f").last(), Some(&"tee"));
     let tee = args.last().unwrap();
     let (mp4, rtmp) = tee.split_once('|').unwrap();
-    // Beside a stream, a failed recording must not end the tee.
+    // Beside a stream, a failed recording must not end the tee, and its
+    // writes wait on a thread of their own, behind thirty seconds of the
+    // 60 fps program's packets, which are never dropped.
     assert_eq!(
         mp4,
-        "'[f=mp4:onfail=ignore:movflags=+frag_keyframe+empty_moov+default_base_moof]\
-         file:/rec/program.mp4'"
+        "'[f=mp4:onfail=ignore:use_fifo=1:fifo_options=queue_size=3210:\
+         movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
     );
+    assert!(!mp4.contains("drop_pkts_on_overflow") && !mp4.contains("attempt_recovery"));
     // The I/O timeout is the slave's own option, in microseconds: the
     // tee hands it on to the connection; the fifo would not know it.
     assert!(
@@ -201,7 +204,8 @@ fn only_a_recording_beside_a_stream_is_isolated() {
         ..config()
     };
     assert_eq!(isolated_recording_slave(&record_only), None);
-    // Alone, its failure ends ffmpeg as before: no `onfail`.
+    // Alone, its failure ends ffmpeg as before: no `onfail`, and no fifo,
+    // as nothing else waits behind its writes.
     assert_eq!(
         tee_outputs(&record_only),
         "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
@@ -211,6 +215,23 @@ fn only_a_recording_beside_a_stream_is_isolated() {
         ..config()
     };
     assert_eq!(isolated_recording_slave(&stream_only), None);
+}
+
+#[test]
+fn the_recordings_queue_is_thirty_seconds_of_packets() {
+    assert_eq!(RECORDING_QUEUE_SECONDS, 30);
+    // Video frames and 47 AAC packets a second.
+    assert_eq!(recording_queue_packets(30), 2310);
+    assert_eq!(recording_queue_packets(60), 3210);
+    // Rates no valid config has: never nothing, never past what ffmpeg
+    // takes for a queue's size.
+    assert_eq!(recording_queue_packets(0), 1410);
+    assert_eq!(recording_queue_packets(u32::MAX), i32::MAX as u32);
+    let c = OutputConfig {
+        fps: 30,
+        ..config()
+    };
+    assert!(tee_outputs(&c).contains("use_fifo=1:fifo_options=queue_size=2310:movflags="));
 }
 
 #[test]
@@ -247,6 +268,18 @@ fn tee_escapes_awkward_paths() {
         tee,
         "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]\
          file:/rec/it'\\''s a|b [1]:x.mp4'"
+    );
+    // Beside a stream the same path follows the fifo's options: the tee
+    // hands a slave's target on as it is.
+    let both = OutputConfig {
+        rtmp_url: config().rtmp_url,
+        ..c
+    };
+    let tee = tee_outputs(&both);
+    let (mp4, _) = tee.split_once("'|'").unwrap();
+    assert!(
+        mp4.ends_with("default_base_moof]file:/rec/it'\\''s a|b [1]:x.mp4"),
+        "{mp4}"
     );
     assert_eq!(quote_tee_token(""), "''");
     assert_eq!(quote_tee_token("'"), r"''\'''");

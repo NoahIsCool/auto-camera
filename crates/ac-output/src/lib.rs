@@ -34,8 +34,13 @@
 //!   slave has `onfail=ignore` too: when the disk fills or the drive goes
 //!   away, ffmpeg gives the recording up, says so in its log and goes on
 //!   streaming, and [`ProgramEncoder::recording_failure`] has the reason in
-//!   plain words. An encode that only records ends instead. See
-//!   [`recording`].
+//!   plain words. An encode that only records ends instead, with the reason
+//!   as its error. See [`recording`].
+//! * **A drive that stalls does not hold the stream.** Beside a stream the
+//!   recording is written on a thread of its own, behind a queue of half a
+//!   minute of packets (a second `fifo`, which never drops): a drive that
+//!   answers again in that time costs neither destination a frame. See
+//!   [`args`].
 //! * **Stream health from the log.** ffmpeg's log lines say when the
 //!   stream's connection fails, is being reopened and is open again; the
 //!   [`stream`] monitor turns them into [`StreamState`]s (connecting,

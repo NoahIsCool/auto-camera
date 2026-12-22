@@ -42,7 +42,8 @@
 //!    unreachable, slow or dropped ingest never blocks or ends the recording.
 //!    Its queue length is set explicitly ([`FIFO_QUEUE_PACKETS`], ffmpeg's
 //!    default) because the stream monitor infers a working connection from
-//!    the queue not overflowing.
+//!    the queue not overflowing. Beside a stream the MP4 slave has a fifo
+//!    as well, of another kind (see "Neither destination ends the other").
 //!
 //! # A silent network is an error
 //!
@@ -77,6 +78,31 @@
 //! on with: the tee fails and ffmpeg exits, which ends the session (the
 //! recording module reads the reason for that from the log as well).
 //!
+//! A drive that stops answering is the other way a recording can take the
+//! stream with it. Its write does not fail, it just does not return, and
+//! the tee writes its slaves in turn on one thread: a plain MP4 slave that
+//! waits for its drive keeps every packet from the stream too (measured
+//! with a recording whose writes block: the stream stops within a second).
+//! Beside a stream the MP4 slave therefore runs behind a fifo of its own
+//! (`use_fifo=1`), so that its writes wait on another thread, behind a
+//! queue of [`RECORDING_QUEUE_SECONDS`] of packets
+//! ([`recording_queue_packets`]). A drive that answers again within that
+//! time (a disk that spins up, a busy USB bus) costs neither destination
+//! anything: the stream never notices, the queue is written out, and the
+//! file is the same as without the fifo (byte for byte, in a comparison
+//! made with ffmpeg 6.1). Unlike the stream's, this fifo neither drops nor
+//! reconnects (ffmpeg's defaults, left alone). A recording with holes
+//! would be the worse loss, a file cannot be reconnected to, and ffmpeg's
+//! log names both fifos alike, so an overflow could not be told from the
+//! stream's. Once the queue is full the tee waits for the drive after
+//! all, and the stream with it (the engine then sees the encoder fall
+//! behind and drop frames, as it does for any ffmpeg that waits). A write
+//! that fails is still the tee's to report, in the same line, one packet
+//! later: the fifo's thread ends with the error and the tee is told at its
+//! next packet. The one line of its own this fifo can log, that the file
+//! cannot be opened, is the recording's and not the stream's (the stream
+//! module keeps them apart by the `file:` in it).
+//!
 //! Tee slave strings are escaped for ffmpeg's two parsing levels: each slave
 //! is wrapped in single quotes for the `|`-separated list, and the `:` inside
 //! `fifo_options` is backslash-escaped for the slave option parser. Recording
@@ -97,6 +123,18 @@ pub const FIFO_QUEUE_PACKETS: u32 = 60;
 /// enough for an ingest that answers slowly, short enough that a silent
 /// network is reported, and retried, within seconds instead of minutes.
 pub const RTMP_IO_TIMEOUT_SECONDS: u32 = 5;
+
+/// Seconds of the program the recording's fifo queues, beside a stream,
+/// while the recording's drive takes nothing: how long a drive may stall
+/// before the stream is held up as well (see the module docs). The queue
+/// holds encoded packets, so a full one is this many seconds of the
+/// program's bitrate in memory (23 MB at 6 Mbit/s), and it is only ever
+/// filled by a drive that has stopped answering.
+pub const RECORDING_QUEUE_SECONDS: u32 = 30;
+
+/// AAC packets in a second of the program's audio (48 kHz, 1024 samples a
+/// packet), rounded up.
+const AUDIO_PACKETS_PER_SECOND: u32 = 47;
 
 /// ffmpeg's log level and flags: severity tags, no folding of repeated
 /// lines, and the info-level reconnection messages (see the module docs).
@@ -126,12 +164,28 @@ pub fn quote_tee_token(token: &str) -> String {
     format!("'{}'", token.replace('\'', r"'\''"))
 }
 
+/// Packets the recording's fifo queues beside a stream:
+/// [`RECORDING_QUEUE_SECONDS`] of a program with `fps` video frames a
+/// second. Audio packets are always counted, so a program without audio
+/// has a little longer.
+pub fn recording_queue_packets(fps: u32) -> u32 {
+    // ffmpeg takes a queue's size as an `int`.
+    fps.saturating_add(AUDIO_PACKETS_PER_SECOND)
+        .saturating_mul(RECORDING_QUEUE_SECONDS)
+        .min(i32::MAX as u32)
+}
+
 /// The MP4 recording slave: options plus `file:` target. Beside a stream
-/// (`isolated`) the tee is told to go on without it should it fail; see
-/// the module docs.
-fn mp4_slave(path: &str, isolated: bool) -> String {
-    let onfail = if isolated { "onfail=ignore:" } else { "" };
-    format!("[f=mp4:{onfail}movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
+/// (`queue` is then the length of its fifo's queue in packets) the tee is
+/// told to go on without it should it fail, and its writes wait on a
+/// thread of their own; see the module docs. The fifo hands the options
+/// the tee does not know (`movflags`) on to the MP4 muxer.
+fn mp4_slave(path: &str, queue: Option<u32>) -> String {
+    let isolated = match queue {
+        Some(packets) => format!("onfail=ignore:use_fifo=1:fifo_options=queue_size={packets}:"),
+        None => String::new(),
+    };
+    format!("[f=mp4:{isolated}movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
 }
 
 /// The RTMP slave: FLV behind a dropping, self-recovering fifo, whose
@@ -173,11 +227,8 @@ pub fn isolated_recording_slave(config: &OutputConfig) -> Option<usize> {
 pub fn tee_outputs(config: &OutputConfig) -> String {
     let mut slaves = Vec::new();
     if let Some(path) = &config.record_path {
-        let isolated = isolated_recording_slave(config).is_some();
-        slaves.push(quote_tee_token(&mp4_slave(
-            &path.to_string_lossy(),
-            isolated,
-        )));
+        let queue = isolated_recording_slave(config).map(|_| recording_queue_packets(config.fps));
+        slaves.push(quote_tee_token(&mp4_slave(&path.to_string_lossy(), queue)));
     }
     if let Some(url) = &config.rtmp_url {
         slaves.push(quote_tee_token(&rtmp_slave(url)));
