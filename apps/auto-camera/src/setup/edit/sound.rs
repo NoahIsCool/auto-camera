@@ -1,5 +1,5 @@
-//! The Sound setting as the studio file spells it: one `[[audio_inputs]]`
-//! entry and `[output] audio_source`.
+//! The Sound setting as the studio file spells it: one `audio_inputs` entry
+//! and `[output] audio_source`.
 //!
 //! # Theory
 //!
@@ -18,18 +18,34 @@
 //! Moving to a device or a file reuses what is there, in this order: an
 //! entry that already names the same device (or the same file) is pointed
 //! at; else the program input is rewritten in place, keeping its id, so the
-//! key and anything else naming it stay right; else a new entry is added
-//! after the sources. A rewritten entry loses the keys of its old kind and,
-//! when its device or file changed, the channel numbers that described the
-//! old one.
+//! key and anything else naming it stay right; else a new entry is added,
+//! at the end of the list the file has or, in a file without one, after
+//! the sources. A rewritten entry loses the keys of its old kind and, when
+//! its device or file changed, the channel numbers that described the old
+//! one.
 //!
-//! A new entry goes right after the sources. TOML comments belong to what
-//! follows them, so the lines under the last source (the template's
-//! commented-out `start_s`, say) are, to the parser, the top of the next
-//! table's comment. They are about the source, so they stay under it: the
-//! new entry takes them as its own leading comment ([`trailing_comment`]),
-//! and removing an entry hands such lines on to the table after it. Adding
-//! an input and removing it again therefore gives back the same text.
+//! The first entry of a new list goes right after the sources. TOML
+//! comments belong to what follows them, so the lines under the last source
+//! (the template's commented-out `start_s`, say) are, to the parser, the
+//! top of the next table's comment. They are about the source, so they stay
+//! under it: the new entry takes them as its own leading comment
+//! ([`trailing_comment`]), and removing an entry hands such lines on to the
+//! table after it. Adding an input and removing it again therefore gives
+//! back the same text.
+//!
+//! # Two spellings
+//!
+//! TOML writes a list of tables in two ways, and the engine reads both:
+//! `[[audio_inputs]]` headers, every entry a table on lines of its own,
+//! or one `audio_inputs = [ { .. }, { .. } ]` key whose entries are inline
+//! tables. The window writes headers; a file written by hand may have the
+//! key. Everything here reads whichever the file has ([`entries`]) and
+//! edits it as it is spelled: a new entry joins the list that is there, as
+//! one more inline table when the list is inline ([`inline`]), so the other
+//! inputs, their order and their comments stay. Replacing the key with
+//! headers instead would drop every input the operator wrote in it. Only a
+//! file without the list gets headers, after the sources. An inline list
+//! whose last entry goes stays as `[]`, under the comment above its key.
 //!
 //! # Invariants
 //!
@@ -37,18 +53,29 @@
 //!   that exists, or is absent: never a camera, never an id that is gone.
 //! * An entry's keys always fit its `kind` (the engine refuses a device
 //!   entry with a `path`, or a file entry with a `uid`).
-//! * A new entry's id is one no source or audio input has.
+//! * A new entry's id is one no source or audio input has, in either
+//!   spelling.
+//! * The list keeps the spelling the file gave it, and an entry that
+//!   program sound neither moves to nor away from keeps its keys, its
+//!   values and its comments.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use toml_edit::{
+    Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value, value,
+};
 
 use super::super::{Device, Sound};
 use super::set_value;
 
+mod inline;
+
 /// The id a new audio input gets; `sound-2` and so on when it is taken.
 const NEW_ID: &str = "sound";
+
+/// The key of the audio input list.
+const INPUTS: &str = "audio_inputs";
 
 /// Where program sound comes from in `doc`, a studio file in the folder
 /// `dir`: silent without `audio_source`, the audio input the key names, or
@@ -57,7 +84,8 @@ pub fn current(doc: &DocumentMut, dir: &Path) -> Sound {
     let Some(id) = audio_source(doc) else {
         return Sound::Silent;
     };
-    let Some(table) = input_index(doc, &id).and_then(|i| inputs(doc)?.get(i)) else {
+    let inputs = entries(doc, INPUTS);
+    let Some(table) = input_index(doc, &id).and_then(|i| inputs.get(i).copied().flatten()) else {
         return Sound::Video;
     };
     let text = |key| table.get(key).and_then(Item::as_str);
@@ -116,9 +144,29 @@ fn audio_source(doc: &DocumentMut) -> Option<String> {
     output.get("audio_source")?.as_str().map(str::to_owned)
 }
 
-/// The audio inputs of `doc`.
-fn inputs(doc: &DocumentMut) -> Option<&ArrayOfTables> {
-    doc.get("audio_inputs")?.as_array_of_tables()
+/// The entries of the list `key` of `doc` (`sources` or `audio_inputs`) in
+/// file order, in either spelling (module docs, "Two spellings"). `None`
+/// stands for a value of an inline list that is not a table, so that an
+/// entry's place here is its place in the file.
+fn entries<'a>(doc: &'a DocumentMut, key: &str) -> Vec<Option<&'a dyn TableLike>> {
+    match doc.get(key) {
+        Some(Item::ArrayOfTables(list)) => {
+            let tables = list.iter().map(|t| Some(t as &dyn TableLike));
+            tables.collect()
+        }
+        Some(Item::Value(Value::Array(list))) => {
+            let tables = list.iter().map(Value::as_inline_table);
+            tables.map(|t| t.map(|t| t as &dyn TableLike)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The ids the entries of the list `key` of `doc` have, in either spelling.
+pub(super) fn ids(doc: &DocumentMut, key: &str) -> BTreeSet<String> {
+    let id = |table: &dyn TableLike| table.get("id").and_then(Item::as_str).map(str::to_owned);
+    let tables = entries(doc, key).into_iter().flatten();
+    tables.filter_map(id).collect()
 }
 
 /// Where the audio input with the id `id` is among the inputs.
@@ -127,25 +175,26 @@ fn input_index(doc: &DocumentMut, id: &str) -> Option<usize> {
 }
 
 /// Where the first audio input that `is` is among the inputs.
-fn position(doc: &DocumentMut, is: impl Fn(&Table) -> bool) -> Option<usize> {
-    inputs(doc)?.iter().position(is)
+fn position(doc: &DocumentMut, is: impl Fn(&dyn TableLike) -> bool) -> Option<usize> {
+    let inputs = entries(doc, INPUTS);
+    inputs.iter().position(|t| t.is_some_and(&is))
 }
 
 /// Whether `table` is the device input with the UID `uid`.
-fn is_device(table: &Table, uid: &str) -> bool {
+fn is_device(table: &dyn TableLike, uid: &str) -> bool {
     let text = |key| table.get(key).and_then(Item::as_str);
     text("kind") == Some("device") && text("uid") == Some(uid)
 }
 
 /// Whether `table` is the file input of `path`, its own path read against
 /// `dir`.
-fn is_file(table: &Table, path: &Path, dir: &Path) -> bool {
+fn is_file(table: &dyn TableLike, path: &Path, dir: &Path) -> bool {
     let text = |key| table.get(key).and_then(Item::as_str);
     text("kind") == Some("file") && text("path").is_some_and(|p| dir.join(p) == path)
 }
 
 /// The channel pick `table` gives: two numbers, or one for both sides.
-fn channels(table: &Table) -> Option<(u16, u16)> {
+fn channels(table: &dyn TableLike) -> Option<(u16, u16)> {
     let numbers: Vec<u16> = table
         .get("channels")?
         .as_array()?
@@ -183,25 +232,25 @@ fn video_source(doc: &mut DocumentMut) -> Result<String, String> {
         .ok_or_else(|| "the video file source has no id".into())
 }
 
-/// Removes the audio input at `index`, and the whole list with its last
-/// entry. The comment lines the entry held for the table before it (see
-/// the module docs) go to the table after it.
+/// Removes the audio input at `index`. Under headers the whole list goes
+/// with its last entry, and the comment lines the entry held for the table
+/// before it (see the module docs) go to the table after it; an inline
+/// list keeps its key and the comments of its other entries ([`inline`]).
 fn remove_input(doc: &mut DocumentMut, index: Option<usize>) {
     let Some(index) = index else {
         return;
     };
-    let Some(list) = doc
-        .get_mut("audio_inputs")
-        .and_then(Item::as_array_of_tables_mut)
-    else {
-        return;
+    let list = match doc.get_mut(INPUTS) {
+        Some(Item::ArrayOfTables(list)) => list,
+        Some(Item::Value(Value::Array(list))) => return inline::remove(list, index),
+        _ => return,
     };
     if index >= list.len() {
         return;
     }
     let removed = list.remove(index);
     if list.is_empty() {
-        doc.remove("audio_inputs");
+        doc.remove(INPUTS);
     }
     let above = above(&removed);
     let (kept, _) = trailing_comment(&above);
@@ -276,70 +325,85 @@ fn entry(doc: &mut DocumentMut, same: Option<usize>, old: Option<usize>) -> usiz
     }
 }
 
-/// Adds an empty audio input with a free id and returns where it is. The
-/// first one goes right after the sources (see [`super`] on positions, and
-/// the module docs on the comments there).
+/// Adds an empty audio input with a free id and returns where it is: at
+/// the end of the list the file has, in that list's spelling, or as the
+/// first entry of a new one ([`first_input`]).
 fn add_input(doc: &mut DocumentMut) -> usize {
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    let mut after_sources = None;
-    for key in ["sources", "audio_inputs"] {
-        let tables = doc.get(key).and_then(Item::as_array_of_tables);
-        for table in tables.into_iter().flat_map(ArrayOfTables::iter) {
-            used.extend(table.get("id").and_then(Item::as_str).map(str::to_owned));
-            if key == "sources" {
-                after_sources = table.position().or(after_sources);
-            }
-        }
-    }
+    let mut used = ids(doc, "sources");
+    used.append(&mut ids(doc, INPUTS));
     let id = std::iter::once(NEW_ID.to_owned())
         .chain((2..).map(|n| format!("{NEW_ID}-{n}")))
         .find(|id| !used.contains(id))
         .unwrap_or_default();
-    let mut table = Table::new();
-    table.insert("id", value(id));
-    if inputs(doc).is_none() {
-        table.set_position(after_sources);
-        // The comment lines under the last source stay under it.
-        if let Some(next) = after_sources.and_then(|p| following(doc, p)) {
-            let all = above(next);
-            let (kept, rest) = trailing_comment(&all);
-            if !kept.is_empty() {
-                table.decor_mut().set_prefix(format!("{kept}\n"));
-                next.decor_mut().set_prefix(rest);
-            }
+    match doc.get_mut(INPUTS) {
+        Some(Item::ArrayOfTables(list)) => {
+            let mut table = Table::new();
+            table.insert("id", value(id));
+            list.push(table);
+            list.len() - 1
         }
-        doc.insert("audio_inputs", Item::ArrayOfTables(ArrayOfTables::new()));
+        Some(Item::Value(Value::Array(list))) => {
+            let mut table = InlineTable::new();
+            table.insert("id", id.into());
+            inline::push(list, table)
+        }
+        _ => first_input(doc, id),
     }
-    let list = doc
-        .get_mut("audio_inputs")
-        .and_then(Item::as_array_of_tables_mut);
-    list.map_or(0, |list| {
-        list.push(table);
-        list.len() - 1
-    })
 }
 
-/// Writes the audio input at `at` with `keys` and returns its id.
-fn fill(doc: &mut DocumentMut, at: usize, keys: impl FnOnce(&mut Table)) -> String {
-    let table = doc
-        .get_mut("audio_inputs")
-        .and_then(Item::as_array_of_tables_mut)
-        .and_then(|list| list.get_mut(at));
-    let Some(table) = table else {
-        return String::new();
+/// Gives `doc`, a file without the list, its first audio input, with the
+/// id `id`, and returns where it is: under a header, right after the
+/// sources (see [`super`] on positions, and the module docs on the comments
+/// there).
+fn first_input(doc: &mut DocumentMut, id: String) -> usize {
+    let sources = doc.get("sources").and_then(Item::as_array_of_tables);
+    let sources = sources.into_iter().flat_map(ArrayOfTables::iter);
+    let after_sources = sources.filter_map(Table::position).last();
+    let mut table = Table::new();
+    table.insert("id", value(id));
+    table.set_position(after_sources);
+    // The comment lines under the last source stay under it.
+    if let Some(next) = after_sources.and_then(|p| following(doc, p)) {
+        let all = above(next);
+        let (kept, rest) = trailing_comment(&all);
+        if !kept.is_empty() {
+            table.decor_mut().set_prefix(format!("{kept}\n"));
+            next.decor_mut().set_prefix(rest);
+        }
+    }
+    let mut list = ArrayOfTables::new();
+    list.push(table);
+    doc.insert(INPUTS, Item::ArrayOfTables(list));
+    0
+}
+
+/// Writes the audio input at `at` with `keys` and returns its id; nothing
+/// is written, and the id is empty, when the list has no table there.
+fn fill(doc: &mut DocumentMut, at: usize, keys: impl FnOnce(&mut dyn TableLike)) -> String {
+    let id = |table: &dyn TableLike| {
+        let id = table.get("id").and_then(Item::as_str);
+        id.unwrap_or_default().to_owned()
     };
-    keys(table);
-    table
-        .get("id")
-        .and_then(Item::as_str)
-        .unwrap_or_default()
-        .to_owned()
+    match doc.get_mut(INPUTS) {
+        Some(Item::ArrayOfTables(list)) => list.get_mut(at).map_or_else(String::new, |table| {
+            keys(table);
+            id(table)
+        }),
+        Some(Item::Value(Value::Array(list))) => match list.get_mut(at) {
+            Some(Value::InlineTable(table)) => {
+                inline::rewrite(table, keys);
+                id(table)
+            }
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
 }
 
 /// Makes `table` the input of `device`: its UID and channel pick, without
 /// a file input's keys, and, when it was another device or a file, with the
 /// new device's name and without the old one's channel count.
-fn device_keys(table: &mut Table, device: &Device) {
+fn device_keys(table: &mut dyn TableLike, device: &Device) {
     if !is_device(table, &device.uid) {
         set_value(table, "name", value(device.name.as_str()));
         table.remove("channel_count");
@@ -365,7 +429,7 @@ fn device_keys(table: &mut Table, device: &Device) {
 /// played in a loop when the entry is new, without a device input's keys,
 /// and, when it was another file or a device, named after the file and
 /// without the channel numbers that described the old input.
-fn file_keys(table: &mut Table, text: &str, path: &Path, dir: &Path) {
+fn file_keys(table: &mut dyn TableLike, text: &str, path: &Path, dir: &Path) {
     if is_file(table, path, dir) {
         return;
     }
