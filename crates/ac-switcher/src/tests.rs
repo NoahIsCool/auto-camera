@@ -1,7 +1,11 @@
 //! Unit tests: takes, transitions, the T-bar, the queue of presses made
-//! during a transition, Cut and Cut now cutting one short, and tally.
+//! during a transition, Cut and Cut now cutting one short, and tally. The
+//! numbers given from outside (positions, time steps, durations) are in
+//! [`numbers`].
 
 use super::*;
+
+mod numbers;
 
 /// A shot id.
 fn id(s: &str) -> ShotId {

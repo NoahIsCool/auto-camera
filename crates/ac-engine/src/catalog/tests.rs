@@ -183,6 +183,58 @@ fn tracking_shots_follow_their_subject_and_settle() {
 }
 
 #[test]
+fn a_crop_never_leaves_the_source_picture() {
+    // A subject at the right edge of the picture steps toward the camera
+    // and grows 10%: enough to make its shots zoom out, too little to make
+    // them pan. Their crops hug the edge, and used to hang 4.5% of their
+    // width over it for as long as the subject stood there.
+    let p = presets();
+    let source = SourceId("cam".into());
+    let at_the_edge = |scale: f64| Rect::new(0.9, 0.3, 0.08, 0.3 * scale);
+    let mut c = Catalog::new();
+    let specs = desired_shots(&[SourceShots {
+        id: &source,
+        name: "Stage",
+        subjects: vec![SubjectShots {
+            id: SubjectId(1),
+            bbox: at_the_edge(1.0),
+            extent: Extent::Object,
+            plans: plans(&p, Basis::Object),
+        }],
+    }]);
+    c.sync(specs, &[A], A, &FramerConfig::default());
+    let medium = ShotId("cam/1/medium".into());
+    let before = c.get(&medium).unwrap().crop;
+    assert!((before.right() - 1.0).abs() < 1e-12, "{before:?}");
+    let facts = |_: usize, _: SubjectId| {
+        Some(SubjectFacts {
+            bbox: at_the_edge(1.1),
+            extent: Extent::Object,
+            tracking: true,
+            confidence: 0.9,
+        })
+    };
+    for tick in 0..300 {
+        c.step(1.0 / 30.0, &[live(0)], facts, A);
+        for e in c.entries() {
+            let r = e.crop;
+            let outside = [-r.x, -r.y, r.right() - 1.0, r.bottom() - 1.0]
+                .into_iter()
+                .fold(0.0, f64::max);
+            assert!(outside < 1e-12, "tick {tick}, {:?}: {r:?}", e.shot.id);
+        }
+    }
+    // The shot did zoom out, and its crop still hugs the edge, like its
+    // ideal crop.
+    let after = c.get(&medium).unwrap();
+    let ideal = after.ideal.unwrap();
+    assert!((after.crop.w - 1.1 * before.w).abs() < 1e-3, "{after:?}");
+    assert!((after.crop.w - ideal.w).abs() < 1e-3, "{after:?}");
+    assert!((after.crop.x - ideal.x).abs() < 1e-3, "{after:?}");
+    assert!((after.crop.right() - 1.0).abs() < 1e-12, "{after:?}");
+}
+
+#[test]
 fn whole_people_too_small_for_their_size_are_flagged_from_the_start() {
     let p = presets();
     let source = SourceId("cam".into());

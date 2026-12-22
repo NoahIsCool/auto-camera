@@ -23,7 +23,12 @@
 //! shot fixed, so removing or promoting a query never changes how a live
 //! shot is measured). Per tick, [`Catalog::step`] asks the framer to aim at
 //! the subject's box ([`ShotFramer::aim`]) while the subject is tracking,
-//! and feeds it nothing while it is lost (the framer then holds). The box
+//! and feeds it nothing while it is lost (the framer then holds). The
+//! framer keeps its smoothed crop inside the source picture, so no
+//! [`ShotEntry::crop`] asks the compositor for pixels the source does not
+//! have: the catalog makes each crop's rectangle with the aspect ratios the
+//! framer was made with (a source's aspect is settled by its first frame,
+//! before it has a subject to frame). The box
 //! is framed as a whole person, cut at body lines with the shot's
 //! remembered head height, only when the shot's basis is a person and the
 //! detector marked the box a whole person ([`Basis::framing_extent`]);
@@ -239,7 +244,8 @@ pub struct ShotEntry {
     pub basis: Basis,
     /// Smooth framing state, for subject shots.
     framer: Option<ShotFramer>,
-    /// Current crop in normalized source coordinates.
+    /// Current crop in normalized source coordinates; inside the source
+    /// picture (see the module docs).
     pub crop: Rect,
     /// The ideal crop of the newest step, in the same coordinates: what
     /// [`ShotFramer::aim`] gave for the subject's box while it tracks (the

@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7fbde953a23b12812bf8b816c500af686e7b8acbced9829ce8b6dfc14e9b61f2 # shrinks to dead = 0, steps = [Step { op: TBar(NaN), failing: 0 }]
+cc 7a552ecceeb03368a3c5aff0500884bb4652ccfe94f02333dade78e69a634d75 # shrinks to dead = 0, steps = [Step { op: TBar(inf), failing: 0 }]
+cc c5c8120993ced511c676ad0773a9b575176e804fc208b3bfdfd08489f7c98df7 # shrinks to dead = 0, steps = [Step { op: Stage(0), failing: 0 }, Step { op: Auto, failing: 0 }, Step { op: Tick(inf), failing: 0 }]
+cc 22204536a5e0a736812da0ddf7771b4e82cc2791ae218cc0d6a7712367552cf9 # shrinks to dead = 0, steps = [Step { op: Select(Mix, inf), failing: 0 }]

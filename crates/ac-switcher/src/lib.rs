@@ -72,6 +72,33 @@
 //! Nothing is ever queued while no transition runs, so a queued take fires
 //! at most once.
 //!
+//! # Numbers from outside
+//!
+//! Three numbers reach the switcher from outside, and none is trusted:
+//!
+//! * A T-bar **position** ([`Switcher::set_tbar`]). One out of range is the
+//!   nearer end, as a lever against its stop. One that is not a finite
+//!   number is no position, and the move is refused
+//!   ([`SwitchError::InvalidPosition`]) with nothing changed. Clamped like
+//!   the others, NaN stays NaN: it would become the progress of the held
+//!   transition and stay until the next move, the shares of the picture and
+//!   the opacities NaN with it, the red lamps out, and a dip drawn on the
+//!   incoming shot. An infinite position would be read as a throw to an
+//!   end, which takes the preview or abandons the transition.
+//! * A **time step** ([`Switcher::tick`]). One that is not a positive
+//!   finite number of seconds changes nothing.
+//! * A transition's **duration** ([`Switcher::set_transition`]). A mix or a
+//!   dip is refused unless it lasts a positive finite number of seconds
+//!   ([`SwitchError::InvalidDuration`]). The duration of a cut may be
+//!   anything, because it is never read: a cut has no clock to run, and the
+//!   mix the T-bar runs by hand while a cut is selected is moved by the
+//!   lever alone.
+//!
+//! **Invariant.** The progress of a running transition is a finite number:
+//! in `0.0..1.0` when the clock runs it, and strictly between the two when
+//! the T-bar holds it. Every exposure and every opacity of
+//! [`Switcher::output`] is therefore a number in `0.0..=1.0`.
+//!
 //! # Exposure and tally
 //!
 //! [`Switcher::exposure`] is the share of the program picture a shot makes
@@ -141,6 +168,9 @@ pub enum SwitchError {
     /// The duration is not a positive number of seconds.
     #[error("invalid transition duration {0}")]
     InvalidDuration(f64),
+    /// The T-bar position is not a finite number.
+    #[error("invalid T-bar position {0}")]
+    InvalidPosition(f64),
 }
 
 /// What the compositor should draw this frame.
@@ -364,11 +394,19 @@ impl Switcher {
     /// on a hardware T-bar. Reaching the far end completes the transition;
     /// returning to the start abandons it with program unchanged. Either end
     /// resolves the queue (see the module docs).
+    ///
+    /// A position out of range is the nearer end. One that is not a finite
+    /// number is refused ([`SwitchError::InvalidPosition`]) before anything
+    /// else and moves nothing (see "Numbers from outside" in the module
+    /// docs).
     pub fn set_tbar(
         &mut self,
         position: f64,
         available: impl Fn(&ShotId) -> bool,
     ) -> Result<(), SwitchError> {
+        if !position.is_finite() {
+            return Err(SwitchError::InvalidPosition(position));
+        }
         let position = position.clamp(0.0, 1.0);
         let progress = if self.tbar_reversed {
             1.0 - position
@@ -409,7 +447,7 @@ impl Switcher {
 
     /// Advances an automatic transition by `dt` seconds; at its end, a take
     /// queued during it fires if `available` passes its shot. A `dt` that is
-    /// not a positive number of seconds changes nothing.
+    /// not a positive finite number of seconds changes nothing.
     pub fn tick(&mut self, dt: f64, available: impl Fn(&ShotId) -> bool) {
         if !(dt.is_finite() && dt > 0.0) {
             return;
