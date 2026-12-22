@@ -36,7 +36,9 @@
 //! when the operator presses Sources, shows the Settings panel
 //! ([`settings`]: sound, detector, output) when they press Settings, and
 //! restarts the engine on what either changed, with what the operator had
-//! built in the window carried over. So nothing an operator has to choose
+//! built in the window carried over (and with a notice painted a frame
+//! ahead, since the window does not answer while the engines change
+//! over). So nothing an operator has to choose
 //! needs the studio file opened in an editor. A studio that does not load
 //! or does not start opens the window all the same, on a card that says
 //! why and offers those two forms, a fresh studio, or another try, so a

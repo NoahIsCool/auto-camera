@@ -90,7 +90,9 @@ in the window's header:
   stream key.
 
 Sources… and Settings… restart the studio, so both are off while the
-output is live. Your prompts, the director's mode, the transition and what
+output is live. The window says "Restarting the studio…" and does not
+answer for the few seconds that takes: wait for it rather than clicking
+again. Your prompts, the director's mode, the transition and what
 you typed in the Output panel are kept across the restart, and a change
 that does not start leaves the studio as it was.
 

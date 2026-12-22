@@ -51,7 +51,9 @@ given with `--config`), changing only what they are about and keeping the
 rest of it, comments included. Applying restarts the studio, so both are
 off while the output is live; the prompts you added, the director's mode,
 the transition and what you typed in the Output panel are carried over the
-restart. If the changed studio does not start, the file is put back and the
+restart. The window says "Restarting the studio…" and does not answer for
+the few seconds that takes (cameras and the detector are opened again). If
+the changed studio does not start, the file is put back and the
 studio runs on as it was. The demo studio (`--demo`) is not changed from
 the window. When a new studio is made on a machine without the detector's
 model files, its detector is left off: the window says so once, and the

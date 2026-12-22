@@ -23,6 +23,11 @@
 //!    output is live, so no recording is cut short), and a new one is
 //!    started with a console of its own, which gets back what was typed.
 //!
+//! Steps 2 to 4 run on the window's thread and can take seconds, so the
+//! frame in which Apply was pressed only says that the studio is
+//! restarting, and the next one does the work ([`busy`]); Try again on the
+//! trouble card, which starts an engine too, goes the same way.
+//!
 //! Until step 4 the old studio runs on, so a mistake in a form never takes
 //! the program off. If the new engine does not start, the studio file is
 //! put back as it was ([`crate::setup::restore`]) and the old studio is
@@ -67,6 +72,7 @@
 //!   studio takes the card away.
 //! * The window always has a way on: the console, a form, or the card.
 
+mod busy;
 mod card;
 mod open;
 mod recover;
@@ -89,8 +95,9 @@ use crate::logs::Watch;
 use crate::setup::{self, Change};
 use crate::show::ShowTarget;
 use crate::signals::QuitSignal;
+use busy::{Job, Pending};
 use card::{caution, dialog};
-use trouble::Trouble;
+use trouble::{Trouble, Way};
 
 pub use open::{Launch, Opened, Start, load};
 pub use trouble::Kind;
@@ -178,6 +185,9 @@ pub struct Shell {
     /// The open picker is making a fresh studio: the studio file there now
     /// is moved aside when it applies.
     fresh: bool,
+    /// What the next frame does before it draws, which the frame that
+    /// asked for it says on its notice ([`busy`]).
+    job: Pending,
     /// The studio file Sources and Settings write, or why the window
     /// cannot change it.
     file: Result<PathBuf, String>,
@@ -201,6 +211,7 @@ impl std::fmt::Debug for Shell {
             .field("settings", &self.settings)
             .field("trouble", &self.trouble)
             .field("fresh", &self.fresh)
+            .field("job", &self.job)
             .field("file", &self.file)
             .field("setup", &self.setup)
             .finish()
@@ -219,6 +230,7 @@ impl Shell {
             settings: None,
             trouble: None,
             fresh: false,
+            job: Pending::default(),
             file: Ok(setup.launch.config.clone()),
             setup,
             quit,
@@ -352,6 +364,29 @@ impl Shell {
         recover::apply(self, &path, change, now)
     }
 
+    /// Does `job`, which the frame before announced. A change that could
+    /// not be applied leaves its form open with the reason.
+    fn work(&mut self, job: Job, ctx: &egui::Context) {
+        let change = match job {
+            Job::Apply(change) => change,
+            Job::Retry => return recover::take(self, Way::Retry, ctx.input(|i| i.time)),
+        };
+        match self.open(&change, ctx) {
+            Ok(()) => self.close_forms(),
+            Err(e) => {
+                eprintln!("auto-camera: {e}");
+                tracing::error!("{e}");
+                // Cancel stays while there is something to go back to.
+                let back = self.studio.is_some() || self.trouble.is_some();
+                if let Some(picker) = &mut self.picker {
+                    picker.fail(e, back);
+                } else if let Some(panel) = &mut self.settings {
+                    panel.fail(e, back);
+                }
+            }
+        }
+    }
+
     /// Draws one frame into `ui`: the console, a form over it, or, in a
     /// window without a studio, a form or the trouble card alone.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
@@ -361,6 +396,13 @@ impl Shell {
         // comes back with the next frame, where the console's close guard
         // decides on it.
         close_guard::install_shortcuts(&ctx);
+        // The frame before said so; a window that is closing lets it be.
+        let frame = ctx.cumulative_frame_nr();
+        if let Some(job) = self.job.due(frame)
+            && !self.quit.requested()
+        {
+            self.work(job, &ctx);
+        }
         let form = self.picker.is_some() || self.settings.is_some();
         let (mut sources, mut settings) = (false, false);
         match &mut self.studio {
@@ -394,9 +436,14 @@ impl Shell {
             // The card filled this frame; a form it opened is drawn from
             // the next one on.
             Some(way) => {
-                if let Some(way) = way {
-                    recover::take(self, way, ctx.input(|i| i.time));
-                    ctx.request_repaint();
+                match way {
+                    // Starts an engine, which the next frame does.
+                    Some(Way::Retry) => self.job.ask(Job::Retry, frame),
+                    Some(way) => {
+                        recover::take(self, way, ctx.input(|i| i.time));
+                        ctx.request_repaint();
+                    }
+                    None => {}
                 }
                 None
             }
@@ -404,21 +451,13 @@ impl Shell {
         };
         match answer {
             Some(Answer::Cancel) => self.close_forms(),
-            Some(Answer::Apply(change)) => match self.open(&change, &ctx) {
-                Ok(()) => self.close_forms(),
-                Err(e) => {
-                    eprintln!("auto-camera: {e}");
-                    tracing::error!("{e}");
-                    // Cancel stays while there is something to go back to.
-                    let back = self.studio.is_some() || self.trouble.is_some();
-                    if let Some(picker) = &mut self.picker {
-                        picker.fail(e, back);
-                    } else if let Some(panel) = &mut self.settings {
-                        panel.fail(e, back);
-                    }
-                }
-            },
+            Some(Answer::Apply(change)) => self.job.ask(Job::Apply(change), frame),
             None => {}
+        }
+        if self.job.waits() {
+            // Said before the window stops answering: see `busy`.
+            busy::veil(&ctx, busy::notice(self.studio.is_some()));
+            ctx.request_repaint();
         }
         let title = self.title();
         if title != self.titled {
