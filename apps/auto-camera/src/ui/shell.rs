@@ -38,7 +38,10 @@
 //! put back as it was ([`crate::setup::restore`]) and the old studio is
 //! started again with what the operator had built, so a setting that does
 //! not work here (a detector that will not load) costs a restart and
-//! nothing else; the form stays open with the reason.
+//! nothing else; the form stays open with the reason. Should the old
+//! studio not start again either, the window goes to its trouble card,
+//! which says that no studio runs now and gives both reasons
+//! ([`recover`]).
 //!
 //! # Which file
 //!

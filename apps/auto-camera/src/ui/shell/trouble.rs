@@ -32,6 +32,14 @@
 //! (their Sources and Settings are off in the console too), so they get
 //! Try again and the reason.
 //!
+//! The card has a third beginning besides a launch: a change applied over
+//! a running studio that left none running, because neither the changed
+//! studio nor the old one started ([`Trouble::stopped`]). The program is
+//! off then, so the card says that first, and gives the two reasons under
+//! names of their own ([`WITH_CHANGE`], [`AS_BEFORE`]): which of the two
+//! is about the change and which about the studio as it was is what tells
+//! the operator where to look.
+//!
 //! What the shell does when a way out is pressed is in [`super::recover`].
 //!
 //! # Invariants
@@ -62,6 +70,19 @@ pub const NOT_OPENED: &str = "The studio did not open";
 pub const NOT_STARTED: &str = "The studio did not start";
 /// What the card says after Try again came to the same.
 pub const STILL: &str = "Tried again: it is still as it was.";
+/// What comes before the reason the changed studio did not start, on the
+/// card of a change that left no studio running.
+pub const WITH_CHANGE: &str = "With the change: ";
+/// What comes before the reason the studio as it was did not start again,
+/// on the same card.
+pub const AS_BEFORE: &str = "As it was before: ";
+/// What the card of a change that left no studio running says first.
+pub const STOPPED: &str = "The studio did not start with the change, and it did not start \
+                           again as it was before either. No studio is running now.";
+/// What that card says of the studio file when it was put back.
+pub const FILE_AS_BEFORE: &str = "The studio file is as it was before the change.";
+/// What that card says of what the stopped engine held.
+pub const SHOW_NOT_KEPT: &str = "The prompts and choices made in the window were not kept.";
 
 /// What stands in the way; it decides the exit status of a window closed
 /// on the card.
@@ -177,6 +198,27 @@ impl Trouble {
                     computer as it is set up."
             .to_owned();
         Self::new(Kind::Engine, text, error.to_owned(), file)
+    }
+
+    /// The card for a change applied over a running studio that left none
+    /// running: the changed studio did not start for the reason `change`,
+    /// and the studio as it was did not start again for the reason
+    /// `before`. `restored` says whether the studio `file` was put back as
+    /// it was before the change (when it was not, `change` says why).
+    pub fn stopped(
+        change: &str,
+        before: &str,
+        restored: bool,
+        file: &Result<PathBuf, String>,
+    ) -> Self {
+        let said = [
+            Some(STOPPED),
+            restored.then_some(FILE_AS_BEFORE),
+            Some(SHOW_NOT_KEPT),
+        ];
+        let text = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let detail = format!("{WITH_CHANGE}{change}\n{AS_BEFORE}{before}");
+        Self::new(Kind::Engine, text, detail, file)
     }
 
     /// A card of `kind` saying `text` over the reason `detail`, with the

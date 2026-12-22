@@ -191,6 +191,37 @@ fn an_engine_that_did_not_start_keeps_every_way_out_and_a_locked_studio_only_ano
 }
 
 #[test]
+fn a_change_that_left_no_studio_running_names_both_reasons_and_keeps_every_way_out() {
+    let dir = Folder::new("trouble-stopped");
+    let file = Ok(dir.write("hall.toml", "[output]\nfps = 30\n"));
+    let card = Trouble::stopped("the new one", "the old one", true, &file);
+    assert_eq!(card.kind(), Kind::Engine);
+    assert_eq!(card.title(), NOT_STARTED);
+    assert_eq!(
+        card.text,
+        format!("{STOPPED} {FILE_AS_BEFORE} {SHOW_NOT_KEPT}")
+    );
+    assert_eq!(
+        card.detail(),
+        format!("{WITH_CHANGE}the new one\n{AS_BEFORE}the old one")
+    );
+    assert_eq!(buttons(&card), ALL);
+    // A file that could not be put back is not said to be as it was: the
+    // reason given for the change says what became of it.
+    let unrestored = Trouble::stopped("the new one; and no", "the old one", false, &file);
+    assert_eq!(unrestored.text, format!("{STOPPED} {SHOW_NOT_KEPT}"));
+    assert!(unrestored.detail().contains("the new one; and no"));
+    // The card's own words send nobody to a file or a command line.
+    for word in ["edit", "command", "terminal", "toml"] {
+        assert!(!card.text.to_lowercase().contains(word), "{word}");
+    }
+    // A studio the window cannot change still gets the reasons and Try
+    // again.
+    let locked = Trouble::stopped("a", "b", true, &Err("It is the demo.".into()));
+    assert_eq!(buttons(&locked), [TRY_AGAIN]);
+}
+
+#[test]
 fn another_try_that_changes_nothing_says_so_and_one_that_changes_something_does_not() {
     let file = Err("locked".to_owned());
     let before = Trouble::start("the detector did not start", &file);
