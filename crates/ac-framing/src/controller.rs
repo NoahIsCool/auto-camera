@@ -6,13 +6,14 @@
 //! [`ShotFramer::step`] follows it:
 //!
 //! * **Head memory.** The framer owns its shot's [`HeadMemory`] and is its
-//!   only writer: every person box passed to `aim` is folded in (smoothed
-//!   with [`FramerConfig::head_half_life`]; a truncated box can only raise
-//!   it, toward what the box shows). An untruncated box is framed on its own
-//!   proportions, so Full is always the whole box; the memory sizes only
-//!   truncated boxes, so a person whose legs go behind a lectern keeps their
-//!   zoom instead of falling back to the fill rule (see [`crate::person`]).
-//!   The memory lives and dies with the shot.
+//!   only writer: every person box passed to `aim` is folded in (untruncated
+//!   boxes are averaged, plainly while the memory is young and with
+//!   [`FramerConfig::head_half_life`] once it is old; a truncated box can
+//!   only raise it, toward what the box shows). An untruncated box is framed
+//!   on its own proportions, so Full is always the whole box; the memory
+//!   sizes only truncated boxes, so a person whose legs go behind a lectern
+//!   keeps their zoom instead of falling back to the fill rule (see
+//!   [`crate::person`]). The memory lives and dies with the shot.
 //! * **Dead zone with hysteresis.** The camera starts moving only when the
 //!   ideal centre leaves an engage band (a fraction of the current crop size)
 //!   and stops once the error is below a quarter of that band. Small sway gives
@@ -127,7 +128,9 @@ pub struct FramerConfig {
     pub dead_zone_zoom: f64,
     /// Half-life of a shot's remembered head height, in seconds. Long, so
     /// box jitter, raised hands and an instrument above the head barely move
-    /// the scale (an inferred default; tune on footage).
+    /// the scale (an inferred default; tune on footage). It rules once the
+    /// memory holds more than `head_half_life / ln 2` seconds of untruncated
+    /// boxes; a younger memory is their plain average ([`crate::person`]).
     #[serde(default = "default_head_half_life")]
     pub head_half_life: f64,
 }

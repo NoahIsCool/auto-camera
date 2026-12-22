@@ -52,17 +52,37 @@
 //! # Truncated boxes
 //!
 //! The canon holds only for a whole standing body. A box [looks
-//! truncated](looks_truncated) when it touches the bottom edge of the source
-//! (the legs leave the picture) or the top edge (the crown may have), or
-//! when it is too squat in pixels for a standing body: pixel height over
-//! pixel width, `b.h / (b.w * source_aspect)`, below [`MIN_STANDING_ASPECT`]
-//! (1.6, an inferred threshold: seated, behind a lectern or a drum kit).
+//! truncated](looks_truncated) when the frame cuts it or when it is too
+//! squat in pixels for a standing body: pixel height over pixel width,
+//! `b.h / (b.w * source_aspect)`, below [`MIN_STANDING_ASPECT`] (1.6, an
+//! inferred threshold: seated, behind a lectern or a drum kit).
+//!
+//! The frame cuts a box that reaches into a band along the top or bottom
+//! edge of the source:
+//!
+//! * the top [`TOP_MARGIN`] (1% of the height), where the crown may have
+//!   left the picture;
+//! * the bottom [`BOTTOM_MARGIN`] (3%), where the legs have. This band is
+//!   the wider one for two reasons. A box drawn around a body the frame
+//!   cuts has no feet to end on and stops short of the edge (1.5% short on
+//!   the footage that showed this), and the tracker's scale steps (5% by
+//!   default) move its edges further. And the legs are more than half of
+//!   the body: read as whole, a person cut at the knees measures a head a
+//!   quarter too small. With the standard 4x ceiling, Medium and Medium
+//!   close of such a box under 0.575 of the frame high then ask for more
+//!   zoom than there is, and both are drawn at the ceiling, flagged, for as
+//!   long as the person stands there.
+//!
+//! A whole person whose feet are in the bottom band reads as cut too. Once
+//! the shot remembers them, the rule below sizes them by a head at least as
+//! large as their own box shows, and by exactly that while the memory is no
+//! larger; until then they are framed by the fill rule.
 //!
 //! An untruncated box is always measured on its own proportions, so Full is
 //! always the whole box, crown to feet. A truncated box falls back to the
-//! fill rule, unless the shot remembers a head height from an earlier
-//! untruncated box: then the crown is still the box top and the scale comes
-//! from
+//! fill rule, unless the shot remembers a head height from earlier
+//! untruncated boxes: then the crown is still the box top and the scale
+//! comes from
 //!
 //! ```text
 //! head = max(remembered, b.h / 7.5)
@@ -77,18 +97,54 @@
 //! # Head memory
 //!
 //! [`HeadMemory`] is where a remembered head height comes from. It holds one
-//! value, seeded by the first untruncated box and then smoothed over every
-//! later untruncated box with a long half-life
-//! ([`FramerConfig::head_half_life`](crate::FramerConfig::head_half_life)).
-//! While boxes look truncated it never falls (the box says nothing about how
-//! tall the hidden body is) but rises toward the visible lower bound with
-//! the same half-life, so it does not stay stuck below what the picture
-//! shows. The memory is per shot: each shot's
-//! [`ShotFramer`](crate::ShotFramer) owns one and is its only writer, and it
-//! lives and dies with the shot. Shots of one subject made together see the
-//! same boxes and remember the same value; a shot made later starts from the
-//! boxes it sees. The long half-life keeps a raised hand or a box spike just
-//! before the legs disappear from setting the scale.
+//! value: an average of the heads measured on untruncated boxes, each
+//! weighted by the time it was seen for. The first untruncated box seeds
+//! it. Each later one, seen for `dt` seconds, moves it toward the head it
+//! measures by the larger of two fractions of the difference:
+//!
+//! ```text
+//! dt / (seen + dt)            seen: seconds of untruncated boxes so far
+//! 1 - 2^(-dt / half_life)     half_life: FramerConfig::head_half_life
+//! ```
+//!
+//! The first makes a young memory the plain average of what it has seen, so
+//! a first box counts for no more than any other. A memory one frame old is
+//! all but replaced by the next second of untruncated boxes, upward or
+//! downward (one part in 31 is left at 30 frames a second), and one a
+//! second old is half replaced by the next. The second fraction takes over
+//! once the memory holds as much as the half-life lets it keep
+//! (`half_life / ln 2` seconds, 7.2 s by default, where the two fractions
+//! meet): from then on it forgets with a long half-life
+//! ([`FramerConfig::head_half_life`](crate::FramerConfig::head_half_life)),
+//! which keeps a raised hand or a box spike just before the legs disappear
+//! from setting the scale.
+//!
+//! While boxes look truncated the memory never falls (the box says nothing
+//! about how tall the hidden body is) but rises toward the visible lower
+//! bound with the half-life, so it does not stay stuck below what the
+//! picture shows. Truncated boxes measure no head and add nothing to `seen`:
+//! however long a lectern hides the legs, the memory weighs what its
+//! untruncated boxes gave it.
+//!
+//! The memory is per shot: each shot's [`ShotFramer`](crate::ShotFramer)
+//! owns one and is its only writer, and it lives and dies with the shot.
+//! Shots of one subject made together see the same boxes and remember the
+//! same value; a shot made later starts from the boxes it sees.
+//!
+//! # Why the width is not used
+//!
+//! A box's width looks like a second witness: shoulders are about two heads
+//! wide, so a bound such as `head >= pixel width / 2.5` would keep a cut
+//! body from measuring a tiny head. But a box is as wide as the pose, not
+//! the shoulders: arms out, a guitar, a wide stance. The whole-person boxes
+//! of this crate's and the engine's tests are 2.1 to 3.4 times as high as
+//! wide in pixels, and that bound enlarges the head of five of the eight, by
+//! 7% to 42%. The largest bound that changes no box passing as a standing
+//! body is `MIN_STANDING_ASPECT * pixel width / HEADS_PER_BODY` (the width
+//! over 4.7), which for the same reason cannot bind on such a box, cut at
+//! the knees or not. On a squat one it would follow arms spread wider than
+//! that: a speaker gesturing behind a lectern, whose memory holds the truth,
+//! would pump the zoom. So the head is measured on the height alone.
 //!
 //! # Limits
 //!
@@ -97,8 +153,17 @@
 //! the box centre, not the torso. The memory lags a person who walks toward
 //! the camera and is then hidden at once (a speaker arriving at a lectern):
 //! the shot is sized from the head the memory has reached, tighter than
-//! true. All of these wait for a head source (a head detector, masks or
-//! pose).
+//! true.
+//!
+//! A body cut by something on the stage, or by the frame with its box
+//! ending above the bottom band, still passes as whole when it is not squat,
+//! and measures a head too small. One such box can make a memory, and while
+//! only truncated boxes follow nothing corrects it, since they measure no
+//! head; the first untruncated boxes that come do. A person the frame cuts
+//! who was never seen whole is framed by the fill rule, looser than the
+//! size's name.
+//!
+//! All of these wait for a head source (a head detector, masks or pose).
 
 use ac_core::{Preset, Rect, ShotSize};
 
@@ -111,9 +176,15 @@ pub const HEADS_PER_BODY: f64 = 7.5;
 /// body; squatter boxes look truncated (inferred threshold).
 pub const MIN_STANDING_ASPECT: f64 = 1.6;
 
-/// Distance from the top or bottom edge of the source, as a fraction of its
-/// height, within which a box counts as touching that edge.
-pub const EDGE_MARGIN: f64 = 0.01;
+/// Distance from the top edge of the source, as a fraction of its height,
+/// within which a box counts as cut by that edge.
+pub const TOP_MARGIN: f64 = 0.01;
+
+/// Distance from the bottom edge of the source, as a fraction of its height,
+/// within which a box counts as cut by that edge: wider than [`TOP_MARGIN`],
+/// see "Truncated boxes" in the module docs (an inferred width; tune on
+/// footage).
+pub const BOTTOM_MARGIN: f64 = 0.03;
 
 /// The lower cut line of `size`, in head heights below the crown; see the
 /// module docs. `None` for [`ShotSize::Wide`], which frames the source.
@@ -128,9 +199,9 @@ pub fn cut_heads(size: ShotSize) -> Option<f64> {
 }
 
 /// True when `bbox` cannot be a whole, standing person in a source of
-/// `source_aspect` (width over height; `1` when invalid): it touches the top
-/// or bottom edge, is too squat in pixels, or is empty or not finite. See
-/// the module docs.
+/// `source_aspect` (width over height; `1` when invalid): it reaches into
+/// the top or bottom band of the source, is too squat in pixels, or is empty
+/// or not finite. See the module docs.
 pub fn looks_truncated(bbox: &Rect, source_aspect: f64) -> bool {
     let aspect = if source_aspect.is_finite() && source_aspect > 0.0 {
         source_aspect
@@ -140,8 +211,8 @@ pub fn looks_truncated(bbox: &Rect, source_aspect: f64) -> bool {
     !is_finite(bbox)
         || bbox.w <= 0.0
         || bbox.h <= 0.0
-        || bbox.y <= EDGE_MARGIN
-        || bbox.bottom() >= 1.0 - EDGE_MARGIN
+        || bbox.y <= TOP_MARGIN
+        || bbox.bottom() >= 1.0 - BOTTOM_MARGIN
         || bbox.h < MIN_STANDING_ASPECT * bbox.w * aspect
 }
 
@@ -189,6 +260,9 @@ pub fn compose_person(
 pub struct HeadMemory {
     /// The remembered head height, as a fraction of the source height.
     head: Option<f64>,
+    /// Seconds of untruncated boxes behind `head`: what it weighs against
+    /// the next one.
+    seen: f64,
 }
 
 impl HeadMemory {
@@ -206,12 +280,16 @@ impl HeadMemory {
     /// of `source_aspect`) `dt` seconds after the previous call, and returns
     /// the remembered value.
     ///
-    /// The first untruncated box seeds the memory; later ones move it by
-    /// `1 - 2^(-dt / half_life)` of the difference. A truncated box cannot
-    /// seed it nor lower it, but moves it the same way toward the box's
-    /// [`visible_head`] when that is larger. A `dt` that is not positive
-    /// moves nothing, and a `half_life` that is not positive follows each
-    /// box at once.
+    /// The first untruncated box seeds the memory, whatever `dt`. Later ones
+    /// move it by the larger of `dt / (seen + dt)` and
+    /// `1 - 2^(-dt / half_life)` of the difference, where `seen` is the time
+    /// untruncated boxes were seen for before this one: a plain average
+    /// while the memory is young, the half-life once it is old (see "Head
+    /// memory" in the module docs). A truncated box cannot seed it nor lower
+    /// it and adds nothing to `seen`, but moves it by the second fraction
+    /// toward the box's [`visible_head`] when that is larger. A `dt` that is
+    /// not positive moves nothing and counts for nothing, and a `half_life`
+    /// that is not positive follows each box at once.
     pub fn observe(
         &mut self,
         bbox: &Rect,
@@ -220,9 +298,13 @@ impl HeadMemory {
         dt: f64,
     ) -> Option<f64> {
         let alpha = smoothing(dt, half_life);
-        match (head_height(bbox, source_aspect), self.head) {
+        let measured = head_height(bbox, source_aspect);
+        match (measured, self.head) {
             (Some(measured), None) => self.head = Some(measured),
-            (Some(measured), Some(m)) => self.head = Some(m + alpha * (measured - m)),
+            (Some(measured), Some(m)) => {
+                let gain = alpha.max(share(dt, self.seen));
+                self.head = Some(m + gain * (measured - m));
+            }
             (None, Some(m)) => {
                 if let Some(bound) = visible_head(bbox).filter(|b| *b > m) {
                     self.head = Some(m + alpha * (bound - m));
@@ -230,19 +312,39 @@ impl HeadMemory {
             }
             (None, None) => {}
         }
+        if measured.is_some() && dt > 0.0 {
+            self.seen += dt;
+        }
         self.head
     }
 }
 
 /// Fraction of the distance to a new value an exponential filter with
-/// `half_life` covers in `dt`; always in `0..=1`.
+/// `half_life` covers in `dt`; always in `0..=1`. Nothing in a `dt` that is
+/// not positive or with an infinite half-life, everything with a half-life
+/// that is not positive.
 fn smoothing(dt: f64, half_life: f64) -> f64 {
     if dt.is_nan() || dt <= 0.0 {
         0.0
     } else if half_life.is_nan() || half_life <= 0.0 {
         1.0
+    } else if half_life.is_infinite() {
+        0.0
     } else {
         1.0 - (-dt / half_life).exp2()
+    }
+}
+
+/// The part a box seen for `dt` seconds has in the plain average of it and
+/// the `seen` seconds before it; always in `0..=1`. None for a `dt` that is
+/// not positive, all of it for an endless one.
+fn share(dt: f64, seen: f64) -> f64 {
+    if dt.is_nan() || dt <= 0.0 {
+        0.0
+    } else if dt.is_infinite() {
+        1.0
+    } else {
+        dt / (seen + dt)
     }
 }
 

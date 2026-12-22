@@ -206,6 +206,35 @@ on program or preview, removing that query (the subject becomes an orphan)
 or promoting an alias with another basis never changes how the shot on air
 is measured; once off air, it follows its current query.
 
+Update (2026-12-22): on real footage a person the frame cut at the knees,
+in a box that ended 1.5% above the bottom edge, passed as a whole standing
+body. The head measured on the visible part was a quarter too small, so
+Medium and Medium close stayed at the 4x ceiling, marked LIMITED, for as
+long as the person stood there. Three things follow.
+
+- A box now counts as cut by the frame when it reaches into the bottom 3%
+  of the source; the top band stays 1%. A person the frame cuts who was
+  never seen whole is therefore framed by the fill rule, looser than the
+  size's name. A whole person whose feet are in the band is framed as
+  before once the shot remembers them.
+- The head memory is an average of the untruncated boxes, each weighted by
+  the time it was seen: a plain average while the memory is young, the 5 s
+  half-life once it holds more than about 7 s of them. A first box counts
+  for no more than any other, and a memory made by one box is all but
+  replaced by the next second of whole boxes, up or down. Truncated boxes
+  still only raise it.
+- The box's width is not used. A bound such as "the head is at least the
+  pixel width over 2.5" enlarges the head of five of the eight whole-person
+  boxes in the tests, by 7% to 42%, because a box is as wide as the pose
+  (arms out, a guitar), and it would make the zoom follow gestures. The
+  largest bound that changes no box passing as a standing body cannot bind
+  on such a box, cut at the knees or not.
+
+What remains: a body cut by something on the stage, or by the frame with
+its box ending above the band, still measures a head too small, and a
+memory made by one such box stands while only truncated boxes follow. Both
+wait for a head source.
+
 An object prompt keeps the fill rule even when people-first matching
 answers it with the person holding the object: "guitar close-up" frames the
 guitarist's whole box with the fill rule, as before this change, rather
