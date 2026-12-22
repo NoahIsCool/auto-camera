@@ -5,13 +5,21 @@
 //! and decodes the outputs with the pure functions in [`crate::owl`], so only
 //! the runtime calls live here.
 //!
+//! A pass is [`crate::owl::pass::run`] with the session as its model: one
+//! inference on the whole frame and, for a wide frame unless
+//! [`OwlConfig::tiles`] is off, one more on each magnified tile of it
+//! ([`crate::owl::tiles`]), merged by one NMS. The text side is prepared once
+//! per pass and fed to every one of those inferences by reference, and the
+//! input and output buffers are reused from view to view and pass to pass.
+//!
 //! Two export layouts are supported (see the crate README for how to make
 //! them):
 //!
 //! * [`OwlModel::Combined`]: one graph with inputs `input_ids`,
 //!   `attention_mask` and `pixel_values` and outputs `logits` and `pred_boxes`,
 //!   as produced by `optimum-cli export onnx --task zero-shot-object-detection`.
-//!   The text tower runs on every call; tokenizations are cached per prompt.
+//!   The text tower runs with every inference; tokenizations are cached per
+//!   prompt.
 //! * [`OwlModel::Split`]: a text encoder (`input_ids`, `attention_mask` ->
 //!   `text_embeds`) and an image detector (`pixel_values`, `query_embeds` ->
 //!   `logits`, `pred_boxes`). Text embeddings are cached per normalized prompt,
@@ -19,8 +27,10 @@
 //!
 //! By default (`OwlConfig::people_first`) the detector returns whole people
 //! (`Extent::Person`): each pass asks for people and the prompts' objects, and
-//! [`crate::matching`] picks, per prompt, the people holding its object. With
-//! `people_first` off it returns each prompt's own boxes (`Extent::Object`).
+//! [`crate::matching`] picks, per prompt, the people holding its object, from
+//! the merged detections of the pass, so someone found only in a tile is
+//! still matched with what they hold. With `people_first` off it returns each
+//! prompt's own boxes (`Extent::Object`).
 //!
 //! The execution provider is CoreML on macOS when the loaded ONNX Runtime has
 //! it, and the CPU elsewhere; the `coreml` submodule says how CoreML is set
@@ -28,167 +38,29 @@
 //!
 //! Status: exercised in tests against synthetic graphs with the documented
 //! names and shapes; not yet validated against a real OWLv2 export on a Mac.
+//! That holds for tiled passes too: what they find on a real stage and how
+//! long they take there are not yet measured.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use ac_core::QueryId;
 use ac_media::VideoFrame;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::value::{Tensor, TensorRef};
 use tokenizers::Tokenizer;
 
+mod config;
 mod coreml;
+
+pub use config::{OwlConfig, OwlModel, OwlTensorNames};
 
 use crate::api::{Detection, Detector, PromptQuery};
 use crate::error::VisionError;
 use crate::matching::{MatchParams, MatchPlan};
-use crate::owl::{
-    DecodeParams, OWL_MAX_TOKENS, OwlOutputs, decode, normalize_prompt, pack_tokens,
-    preprocess_into,
-};
+use crate::owl::pass::{self, RawOutputs, Scratch};
+use crate::owl::{DecodeParams, normalize_prompt, pack_tokens};
 use coreml::{cache_in_use, execution_providers, provider_name, with_cache_hint};
-
-/// Where the exported graphs are.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OwlModel {
-    /// One graph taking token ids and pixels.
-    Combined {
-        /// Path of the `.onnx` file.
-        model: PathBuf,
-    },
-    /// A text encoder plus an image detector that takes query embeddings.
-    Split {
-        /// Path of the text encoder `.onnx` file.
-        text_encoder: PathBuf,
-        /// Path of the detector `.onnx` file.
-        detector: PathBuf,
-    },
-}
-
-/// Tensor names in the exported graphs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwlTensorNames {
-    /// Token ids, `[queries, tokens]` `i64`.
-    pub input_ids: String,
-    /// Attention mask, `[queries, tokens]` `i64`.
-    pub attention_mask: String,
-    /// Normalized image, `[1, 3, side, side]` `f32`.
-    pub pixel_values: String,
-    /// Detector input of the split layout, `[1, queries, dim]` `f32`.
-    pub query_embeds: String,
-    /// Text encoder output of the split layout, `[queries, dim]` `f32`.
-    pub text_embeds: String,
-    /// Logits, `[1, patches, queries]` `f32`.
-    pub logits: String,
-    /// Boxes, `[1, patches, 4]` `f32` as `(cx, cy, w, h)`.
-    pub pred_boxes: String,
-}
-
-impl Default for OwlTensorNames {
-    fn default() -> Self {
-        Self {
-            input_ids: "input_ids".into(),
-            attention_mask: "attention_mask".into(),
-            pixel_values: "pixel_values".into(),
-            query_embeds: "query_embeds".into(),
-            text_embeds: "text_embeds".into(),
-            logits: "logits".into(),
-            pred_boxes: "pred_boxes".into(),
-        }
-    }
-}
-
-/// Tuning for [`OnnxOwlDetector`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct OwlConfig {
-    /// Side of the square model input: 960 for OWLv2 base, 1008 for large, 768 for OWL-ViT B/32.
-    pub input_size: u32,
-    /// Token positions per query.
-    pub max_tokens: usize,
-    /// Padding token id; `None` uses the tokenizer's `!` (OWL's pad token), else 0.
-    pub pad_token_id: Option<u32>,
-    /// Score threshold for queries without their own (default 0.3). With
-    /// `people_first` it applies to the object a prompt names; everyone and
-    /// described-person prompts use `person_threshold` (see
-    /// [`crate::matching`]).
-    pub score_threshold: f32,
-    /// Per-query score thresholds.
-    pub query_thresholds: HashMap<QueryId, f32>,
-    /// IoU above which a lower-scored box of the same query is suppressed.
-    pub nms_iou: f64,
-    /// Largest number of detections kept per query.
-    pub max_per_query: usize,
-    /// Try the CoreML execution provider on macOS.
-    pub use_coreml: bool,
-    /// Intra-op CPU threads; `None` lets ONNX Runtime decide.
-    pub intra_threads: Option<usize>,
-    /// Most prompts kept in the tokenization/embedding caches.
-    pub max_cached_prompts: usize,
-    /// Tensor names in the graphs.
-    pub names: OwlTensorNames,
-    /// Return whole people chosen by each prompt instead of the prompt's
-    /// own boxes ([`crate::matching`]).
-    pub people_first: bool,
-    /// The prompt that finds people when `people_first` is set.
-    pub person_prompt: String,
-    /// Lowest person score kept when `people_first` is set, and the
-    /// threshold of everyone and described-person prompts without their own.
-    pub person_threshold: f32,
-    /// Fraction of the smaller of an object's and a person's box that must
-    /// lie inside the other for the person to be chosen, when `people_first`
-    /// is set.
-    pub min_overlap: f64,
-}
-
-impl Default for OwlConfig {
-    fn default() -> Self {
-        let matching = MatchParams::default();
-        Self {
-            input_size: 960,
-            max_tokens: OWL_MAX_TOKENS,
-            pad_token_id: None,
-            score_threshold: matching.object_threshold,
-            query_thresholds: HashMap::new(),
-            nms_iou: 0.3,
-            max_per_query: 16,
-            use_coreml: true,
-            intra_threads: None,
-            max_cached_prompts: 256,
-            names: OwlTensorNames::default(),
-            people_first: true,
-            person_prompt: matching.person_prompt,
-            person_threshold: matching.person_threshold,
-            min_overlap: matching.min_overlap,
-        }
-    }
-}
-
-impl OwlConfig {
-    /// Checks that every value is in range.
-    pub fn validate(&self) -> Result<(), VisionError> {
-        let unit = |v: f32| (0.0..=1.0).contains(&v);
-        let ok = self.input_size >= 16
-            && self.max_tokens >= 2
-            && unit(self.score_threshold)
-            && self.query_thresholds.values().all(|&t| unit(t))
-            && (0.0..=1.0).contains(&self.nms_iou)
-            && self.max_per_query >= 1
-            && self.max_cached_prompts >= 1
-            && unit(self.person_threshold)
-            && self.min_overlap > 0.0
-            && self.min_overlap <= 1.0
-            && !self.person_prompt.trim().is_empty();
-        if ok {
-            Ok(())
-        } else {
-            Err(VisionError::InvalidConfig(format!(
-                "out-of-range OWL configuration: {self:?}"
-            )))
-        }
-    }
-}
 
 /// The loaded graphs.
 enum Graphs {
@@ -201,6 +73,22 @@ enum Graphs {
         /// Image detector.
         detector: Session,
     },
+}
+
+/// The text side of one pass: built once, then fed to every inference of
+/// the pass by reference.
+enum TextInputs {
+    /// Packed tokens for the combined graph, whose text tower runs with
+    /// every image.
+    Tokens {
+        /// Token ids, `[queries, tokens]`.
+        ids: Tensor<i64>,
+        /// Attention mask, `[queries, tokens]`.
+        mask: Tensor<i64>,
+    },
+    /// The queries' cached embeddings, `[1, queries, dim]`, for the split
+    /// layout's detector.
+    Embeds(Tensor<f32>),
 }
 
 /// OWLv2 / OWL-ViT detector on ONNX Runtime; see the [module docs](self).
@@ -219,8 +107,8 @@ pub struct OnnxOwlDetector {
     tokens: HashMap<String, Vec<u32>>,
     /// Text embeddings per normalized prompt (split layout).
     embeddings: HashMap<String, Vec<f32>>,
-    /// Reused input buffer.
-    pixels: Vec<f32>,
+    /// The input and output buffers, reused by every view of every pass.
+    scratch: Scratch,
 }
 
 impl std::fmt::Debug for OnnxOwlDetector {
@@ -275,13 +163,16 @@ fn load_session(
     Ok(session)
 }
 
-/// Copies an `f32` output and its shape.
-fn output(outputs: &SessionOutputs<'_>, name: &str) -> Result<(Vec<i64>, Vec<f32>), VisionError> {
+/// Borrows an `f32` output and its shape.
+fn tensor<'a>(
+    outputs: &'a SessionOutputs<'_>,
+    name: &str,
+) -> Result<(&'a [i64], &'a [f32]), VisionError> {
     let value = outputs
         .get(name)
         .ok_or_else(|| VisionError::Shape(format!("missing output {name:?}")))?;
     let (shape, data) = value.try_extract_tensor::<f32>().map_err(model_err)?;
-    Ok((shape.to_vec(), data.to_vec()))
+    Ok((shape, data))
 }
 
 /// Checks `[1, patches, queries]` logits and `[1, patches, 4]` boxes; returns
@@ -348,7 +239,7 @@ impl OnnxOwlDetector {
             provider,
             tokens: HashMap::new(),
             embeddings: HashMap::new(),
-            pixels: Vec::new(),
+            scratch: Scratch::default(),
         })
     }
 
@@ -420,8 +311,8 @@ impl OnnxOwlDetector {
         let outputs = text
             .run(ort::inputs![n.input_ids.as_str() => ids, n.attention_mask.as_str() => mask])
             .map_err(model_err)?;
-        let (shape, data) = output(&outputs, &n.text_embeds)?;
-        let dim = match shape.as_slice() {
+        let (shape, data) = tensor(&outputs, &n.text_embeds)?;
+        let dim = match shape {
             [m, d] if *m as usize == missing.len() && *d > 0 => *d as usize,
             _ => {
                 return Err(VisionError::Shape(format!(
@@ -436,62 +327,72 @@ impl OnnxOwlDetector {
         Ok(())
     }
 
-    /// Runs the image side; returns logits, boxes and the number of patches.
-    fn run_image(&mut self, keys: &[String]) -> Result<(Vec<f32>, Vec<f32>, usize), VisionError> {
-        let side = self.config.input_size as usize;
-        let q = keys.len();
-        let text = match &self.graphs {
-            Graphs::Combined(_) => {
-                let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-                Some(self.text_tensors(&refs)?)
-            }
-            Graphs::Split { .. } => {
-                self.embed_missing(keys)?;
-                None
-            }
-        };
-        let Self {
-            graphs,
-            pixels,
-            embeddings,
-            config,
-            ..
-        } = self;
-        let n = &config.names;
-        let image = TensorRef::from_array_view(([1usize, 3, side, side], pixels.as_slice()))
-            .map_err(model_err)?;
-        let outputs = match (graphs, text) {
-            (Graphs::Combined(session), text) => {
-                let (ids, mask) =
-                    text.ok_or_else(|| VisionError::Model("missing text tensors".into()))?;
-                session
-                    .run(ort::inputs![
-                        n.input_ids.as_str() => ids,
-                        n.attention_mask.as_str() => mask,
-                        n.pixel_values.as_str() => image,
-                    ])
-                    .map_err(model_err)?
-            }
-            (Graphs::Split { detector, .. }, _) => {
-                let rows: Vec<&Vec<f32>> = keys.iter().filter_map(|k| embeddings.get(k)).collect();
-                let dim = rows.first().map_or(0, |r| r.len());
-                if rows.len() != q || rows.iter().any(|r| r.len() != dim) {
-                    return Err(VisionError::Shape(
-                        "inconsistent cached text embeddings".into(),
-                    ));
-                }
-                let flat: Vec<f32> = rows.into_iter().flatten().copied().collect();
-                let query = Tensor::from_array(([1, q, dim], flat)).map_err(model_err)?;
-                detector
-                    .run(ort::inputs![n.pixel_values.as_str() => image, n.query_embeds.as_str() => query])
-                    .map_err(model_err)?
-            }
-        };
-        let (logit_shape, logits) = output(&outputs, &n.logits)?;
-        let (box_shape, boxes) = output(&outputs, &n.pred_boxes)?;
-        let patches = check_shapes(&logit_shape, &box_shape, q)?;
-        Ok((logits, boxes, patches))
+    /// The text side of a pass for the normalized prompts `keys`: their
+    /// packed tokens for the combined graph; for the split layout their
+    /// embeddings, running the text encoder for those not yet cached.
+    fn text_inputs(&mut self, keys: &[String]) -> Result<TextInputs, VisionError> {
+        if matches!(self.graphs, Graphs::Combined(_)) {
+            let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let (ids, mask) = self.text_tensors(&refs)?;
+            return Ok(TextInputs::Tokens { ids, mask });
+        }
+        self.embed_missing(keys)?;
+        let rows: Vec<&Vec<f32>> = keys.iter().filter_map(|k| self.embeddings.get(k)).collect();
+        let dim = rows.first().map_or(0, |r| r.len());
+        if rows.len() != keys.len() || rows.iter().any(|r| r.len() != dim) {
+            return Err(VisionError::Shape(
+                "inconsistent cached text embeddings".into(),
+            ));
+        }
+        let flat: Vec<f32> = rows.into_iter().flatten().copied().collect();
+        Tensor::from_array(([1, keys.len(), dim], flat))
+            .map(TextInputs::Embeds)
+            .map_err(model_err)
     }
+}
+
+/// Runs the image side once, for one view of a pass.
+///
+/// `pixels` is the view's normalized `[3, side, side]` input and `text` the
+/// pass's text side for `queries` queries. Appends the logits and the boxes
+/// to `raw`'s buffers, which the pass hands over empty, and sets its number
+/// of patches; nothing is written when the outputs are missing or misshapen.
+fn run_view(
+    graphs: &mut Graphs,
+    names: &OwlTensorNames,
+    side: usize,
+    text: &TextInputs,
+    queries: usize,
+    pixels: &[f32],
+    raw: &mut RawOutputs,
+) -> Result<(), VisionError> {
+    let image = TensorRef::from_array_view(([1usize, 3, side, side], pixels)).map_err(model_err)?;
+    let outputs = match (graphs, text) {
+        (Graphs::Combined(session), TextInputs::Tokens { ids, mask }) => session
+            .run(ort::inputs![
+                names.input_ids.as_str() => ids,
+                names.attention_mask.as_str() => mask,
+                names.pixel_values.as_str() => image,
+            ])
+            .map_err(model_err)?,
+        (Graphs::Split { detector, .. }, TextInputs::Embeds(query)) => detector
+            .run(ort::inputs![
+                names.pixel_values.as_str() => image,
+                names.query_embeds.as_str() => query,
+            ])
+            .map_err(model_err)?,
+        _ => {
+            return Err(VisionError::Model(
+                "text inputs built for the other export layout".into(),
+            ));
+        }
+    };
+    let (logit_shape, logits) = tensor(&outputs, &names.logits)?;
+    let (box_shape, boxes) = tensor(&outputs, &names.pred_boxes)?;
+    raw.patches = check_shapes(logit_shape, box_shape, queries)?;
+    raw.logits.extend_from_slice(logits);
+    raw.boxes.extend_from_slice(boxes);
+    Ok(())
 }
 
 impl Detector for OnnxOwlDetector {
@@ -543,8 +444,9 @@ impl Detector for OnnxOwlDetector {
 const MAX_PEOPLE: usize = 64;
 
 impl OnnxOwlDetector {
-    /// Runs the model for `queries` and decodes each query's boxes at its
-    /// threshold, keeping at most `max_per_query` per query.
+    /// Runs one pass for `queries` ([`pass::run`]): the model on every view
+    /// of the frame, each query's boxes decoded at its threshold, and the
+    /// views merged, keeping at most `max_per_query` per query.
     fn detect_queries(
         &mut self,
         frame: &VideoFrame,
@@ -552,24 +454,33 @@ impl OnnxOwlDetector {
         thresholds: Vec<f32>,
         max_per_query: usize,
     ) -> Result<Vec<Detection>, VisionError> {
-        let letterbox = preprocess_into(frame, self.config.input_size, &mut self.pixels)?;
         let keys: Vec<String> = queries
             .iter()
             .map(|q| normalize_prompt(&q.prompt))
             .collect();
-        let (logits, boxes, patches) = self.run_image(&keys)?;
+        // Once per pass, whatever the number of views.
+        let text = self.text_inputs(&keys)?;
         let params = DecodeParams {
             thresholds,
             nms_iou: self.config.nms_iou,
             max_per_query,
         };
-        let outputs = OwlOutputs {
-            logits: &logits,
-            boxes: &boxes,
-            num_boxes: patches,
-            num_queries: queries.len(),
-        };
-        decode(&outputs, queries, &letterbox, &params)
+        let Self {
+            graphs,
+            scratch,
+            config,
+            ..
+        } = self;
+        let (side, names) = (config.input_size as usize, &config.names);
+        pass::run(
+            frame,
+            config.input_size,
+            config.tiles,
+            queries,
+            &params,
+            scratch,
+            |pixels, raw| run_view(graphs, names, side, &text, queries.len(), pixels, raw),
+        )
     }
 }
 
