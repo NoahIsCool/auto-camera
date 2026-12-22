@@ -107,8 +107,9 @@ from the window.
 To quit, close the window, or press Cmd-Q or Cmd-W. While the stream or
 the recording is running, Auto Camera asks first, so a stray key cannot end
 a show; either way it ends the stream and finishes the recording before it
-goes. The menu bar has no Auto Camera menu. Quit in the Dock's menu works
-too, but does not ask.
+goes, and the window says "Closing Auto Camera…" while it does. The menu
+bar has no Auto Camera menu. Quit in the Dock's menu works too, but does
+not ask.
 
 `target/release/auto-camera --check` lists every missing file, tool or
 folder without starting anything, and exits 2 when there is a problem.
@@ -162,8 +163,9 @@ detector to be ready.
   of the window: the pictures have frozen and nothing new is going out.
   Quit (Cmd-Q) and start Auto Camera again. Closing can take up to half a
   minute this once, while Auto Camera waits for the engine to let go of the
-  recording. If the banner goes away by itself, the engine was only held up
-  for a moment and is running again.
+  recording. The window says "Closing Auto Camera…" for that time: wait for
+  it rather than using Force Quit. If the banner goes away by itself, the
+  engine was only held up for a moment and is running again.
 - **"The studio did not open"** or **"The studio did not start"** in the
   window: the card says why, in a grey box, and offers what can be done
   about it. Settings… turns the detector off or chooses another when the
