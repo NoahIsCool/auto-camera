@@ -16,7 +16,10 @@
 //! its own ([`sound`], [`detector`], [`output`]). [`current_settings`]
 //! reads all three and [`settings_text`] writes back only the sections
 //! whose value differs from what the file gives, so a panel that changed
-//! the frame rate rewrites one number and nothing else.
+//! the frame rate rewrites one number and nothing else. The detector
+//! section is two values: which detector, whose change replaces the
+//! `[detector]` table, and whether OWLv2 looks closer, whose change writes
+//! that table's `tiles` key and nothing else.
 //!
 //! # Invariants
 //!
@@ -144,6 +147,7 @@ fn settings_of(doc: &DocumentMut, dir: &Path) -> Settings {
     Settings {
         sound: sound::current(doc, dir),
         detector: detector::current(doc),
+        look_closer: detector::look_closer(doc),
         output: output::current(doc),
     }
 }
@@ -168,6 +172,11 @@ pub fn settings_text(
     }
     if settings.detector != now.detector {
         detector::write(&mut doc, settings.detector, dir, home)?;
+    }
+    // Asked of the table as it now is: a new OWLv2 table comes with the
+    // example's own `tiles`.
+    if settings.look_closer != detector::look_closer(&doc) {
+        detector::set_look_closer(&mut doc, settings.look_closer);
     }
     if settings.output != now.output {
         output::write(&mut doc, &settings.output, &now.output);

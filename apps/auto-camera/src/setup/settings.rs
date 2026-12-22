@@ -14,6 +14,12 @@
 //! UID with the name shown for it, a detector is one of the kinds the
 //! installer sets up, and an empty destination means none.
 //!
+//! OWLv2 has one switch of its own, [`Settings::look_closer`]: whether each
+//! of its passes also searches enlarged parts of a wide picture, which finds
+//! people far from the camera and small objects and takes about three times
+//! as long (`ac_vision::owl::tiles`; `tiles` in the studio's `[detector]`).
+//! It is on unless the studio file turns it off.
+//!
 //! What can be chosen depends on the machine, and the panel must say why a
 //! choice is greyed instead of failing after Apply: [`Detectors`] holds, for
 //! each detector, whether it can run here ([`super::detectors`]), and
@@ -26,6 +32,9 @@
 //!   file's text byte for byte: only a section whose value differs from the
 //!   file's is written.
 //! * A [`Device`] is identified by its UID alone; its name is for showing.
+//! * [`Settings::look_closer`] is `true` whenever the detector is not OWLv2:
+//!   a detector without the switch has one value for it, so it never counts
+//!   as a change.
 //! * Every reason in [`Detectors`] and [`Unlisted`] is a sentence for the
 //!   operator, in plain words, that never asks them to edit a file.
 //! * The stream address ends in the stream key, a password: an [`Output`]
@@ -44,6 +53,10 @@ pub struct Settings {
     pub sound: Sound,
     /// Which detector finds the subjects.
     pub detector: Detector,
+    /// Whether OWLv2 also looks closer, at enlarged parts of a wide picture,
+    /// for small or far-away subjects (slower). Only OWLv2 has the switch:
+    /// with any other detector this is `true` (see the module docs).
+    pub look_closer: bool,
     /// The program's picture, encoder and destinations.
     pub output: Output,
 }

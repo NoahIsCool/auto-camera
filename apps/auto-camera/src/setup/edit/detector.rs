@@ -22,10 +22,21 @@
 //! except the note this app wrote there when it turned the detector off at
 //! first run ([`NOTE_START`]), which a detector chosen later makes untrue.
 //!
+//! One of OWLv2's tuning keys is the window's to set by itself: `tiles`,
+//! whether a pass also looks closer at enlarged parts of a wide picture
+//! (`"auto"`) or only at the whole picture (`"off"`). The engine reads a
+//! table without the key as `"auto"`, and so does [`look_closer`]; turning
+//! the switch writes that one key into the table as it stands
+//! ([`set_look_closer`]), whoever wrote the rest of it.
+//!
 //! # Invariants
 //!
 //! * The table is replaced only when the kind changes: the same kind chosen
 //!   again keeps the operator's tuning keys, paths and comments.
+//! * `tiles` is written only into an OWLv2 table, and only when the switch
+//!   differs from what the table gives: a studio file from before the key
+//!   existed keeps its table as it is until the operator turns the switch
+//!   off.
 //! * The paths written are read by the engine as files that exist exactly
 //!   when the example's, read against `home`, exist.
 
@@ -60,6 +71,33 @@ pub fn current(doc: &DocumentMut) -> Detector {
         Some("synthetic") => Detector::Synthetic,
         _ => Detector::Off,
     }
+}
+
+/// Whether the detector of `doc` looks closer for small or far-away
+/// subjects: an OWLv2 table does unless its `tiles` is `"off"` (the engine
+/// reads a table without the key as `"auto"`), and any other detector, which
+/// has no such key, is said to (see [`Settings::look_closer`]).
+///
+/// [`Settings::look_closer`]: super::super::Settings::look_closer
+pub fn look_closer(doc: &DocumentMut) -> bool {
+    let table = doc.get("detector").and_then(Item::as_table_like);
+    let text = |key| table.and_then(|t| t.get(key)).and_then(Item::as_str);
+    !(text("kind") == Some("owl") && text("tiles") == Some("off"))
+}
+
+/// Writes whether the OWLv2 detector of `doc` looks closer as its `tiles`
+/// key: in place, keeping its comment, when the key is there, and as the
+/// table's last key when it is not. A detector of another kind has no such
+/// key and is left as it is.
+pub fn set_look_closer(doc: &mut DocumentMut, on: bool) {
+    let Some(table) = doc
+        .get_mut("detector")
+        .and_then(Item::as_table_like_mut)
+        .filter(|t| t.get("kind").and_then(Item::as_str) == Some("owl"))
+    else {
+        return;
+    };
+    set_value(table, "tiles", value(if on { "auto" } else { "off" }));
 }
 
 /// Replaces the `[detector]` table of `doc`, a studio file in the folder

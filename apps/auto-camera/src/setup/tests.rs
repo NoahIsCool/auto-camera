@@ -443,6 +443,54 @@ fn settings_are_saved_into_the_studio_file_and_put_back() {
 }
 
 #[test]
+fn looking_closer_is_saved_as_one_key_and_loads_as_a_launch_reads_it() {
+    use ac_vision::owl::tiles::Tiling;
+    let dir = temp_path("look-closer-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("studio.toml");
+    // A studio whose OWLv2 table was written before the key existed.
+    let table = "kind = \"owl\"\nmodel = \"m.onnx\" # ours\ntokenizer = \"t.json\"\n";
+    let studio = TWO_CAMERAS.replace("kind = \"none\"\n", table);
+    assert_ne!(studio, TWO_CAMERAS);
+    std::fs::write(&path, &studio).unwrap();
+    let tiles_of = |path: &Path| match StudioConfig::load_with_warnings(path).unwrap().config {
+        StudioConfig {
+            detector: DetectorSettings::Owl { tiles, .. },
+            ..
+        } => tiles,
+        other => panic!("not OWLv2: {:?}", other.detector),
+    };
+    assert_eq!(tiles_of(&path), None, "unset: the detector's default, auto");
+    let mut settings = current_settings(&studio, &dir);
+    assert_eq!(
+        (settings.detector, settings.look_closer),
+        (Detector::Owl, true)
+    );
+
+    // Turned off in the window: one line more, and the engine's own loader
+    // reads it.
+    settings.look_closer = false;
+    save(&path, &Change::Settings(settings.clone()), None).unwrap();
+    let off = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        off,
+        studio.replace(table, &format!("{table}tiles = \"off\"\n"))
+    );
+    assert_eq!(tiles_of(&path), Some(Tiling::Off));
+    assert_eq!(current_settings(&off, &dir), settings);
+
+    // And on again: the key says so.
+    settings.look_closer = true;
+    let saved = save(&path, &Change::Settings(settings.clone()), None).unwrap();
+    assert_eq!(saved.before.as_deref(), Some(off.as_str()));
+    let on = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(on, off.replace("tiles = \"off\"", "tiles = \"auto\""));
+    assert_eq!(tiles_of(&path), Some(Tiling::Auto));
+    assert_eq!(current_settings(&on, &dir), settings);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn what_the_operator_built_is_laid_over_the_file_as_it_restarts() {
     let base = config_of(TWO_CAMERAS);
     let mut show = exported(&base);
