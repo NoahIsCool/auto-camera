@@ -37,7 +37,7 @@ channels, and the operator sees it only through immutable snapshots.
 | `ac-output-start`, `ac-output-finish` | `OutputController` | Start ffmpeg (probing encoders, taking a free name for the recording) and finish it (flushing the recording) off the engine thread, since both can take seconds. A start is the operator's, or the controller's own restart of an encoder that stopped by itself in the middle of a show (after 1 s, doubling to 30 s, in engine ticks, until the operator stops the output). |
 | `ac-output-video/-audio/-progress/-stderr` and the `ffmpeg` child | `ProgramEncoder` | Feed and watch the single program encode (RTMP and MP4 from one encode, ADR 0001). |
 | `ac-trace`, with `--trace` | `apps/auto-camera` `TraceFile` | Writes the engine's per-tick trace records to the trace file as JSON Lines; nothing else writes to that file. |
-| the `caffeinate` child (macOS) | `KeepAwake`, held by the `OutputController` while a session is live, or by the headless runner for the whole run | Keeps the system (and, when the monitors show program, the display) awake; killed and reaped when the session or run ends, and tied to the app by `-w`. |
+| the `caffeinate` child (macOS) | `KeepAwake`, held by the `OutputController` while a session is live, or by the headless runner for the whole run | Keeps the system (and, when the monitors show program, the display) awake; killed and reaped when the session or run ends, and tied to the app by `-w`. The controller replaces one that ends while its session is live (at once, then with the restarts' growing waits). |
 | rayon pool | process | Data-parallel per-pixel kernels (tracker pyramid, compositor) *inside* a tick; holds no state. |
 
 ### Mailboxes and channels

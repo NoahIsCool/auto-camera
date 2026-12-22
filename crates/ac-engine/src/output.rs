@@ -61,8 +61,8 @@
 //! While a session is live (from its start until it is finished or failed)
 //! the controller also holds the machine awake (macOS `caffeinate`), when
 //! the engine asked it to ([`OutputController::with_keep_awake`]); the hold
-//! is released after the encoder has finished, and it never affects the
-//! output.
+//! is released after the encoder has finished, a hold that is lost on the
+//! way is taken again, and none of it ever affects the output.
 //!
 //! The controller's methods are split by their part in a session: the state
 //! machine above (start, stop, poll) here, starting a stopped encoder
@@ -191,6 +191,7 @@ impl OutputController {
     /// environment (see [`OutputController::with_home`]).
     pub fn new(settings: OutputSettings) -> Self {
         let (sender, events) = channel();
+        let awake = SessionAwake::new(Caffeinate::Off, AwakeMode::System, settings.fps);
         Self {
             settings,
             home: paths::home_from_env(),
@@ -214,7 +215,7 @@ impl OutputController {
             events,
             sender,
             helpers: Vec::new(),
-            awake: SessionAwake::new(Caffeinate::Off, AwakeMode::System),
+            awake,
         }
     }
 
@@ -272,7 +273,7 @@ impl OutputController {
         // A restart that waited is replaced by this start.
         self.wanted = Some(wanted);
         self.recovery = None;
-        self.awake.hold();
+        self.awake.hold(self.ticks);
         Ok(CommandReply::OutputStarting)
     }
 
@@ -425,7 +426,7 @@ impl OutputController {
         self.watch_encoder();
         self.poll_restart();
         self.helpers.retain(|h| !h.is_finished());
-        self.awake.check(self.live());
+        self.awake.check(self.live(), self.ticks);
     }
 
     /// Notices that the running encoder's ffmpeg has exited by itself:

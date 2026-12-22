@@ -126,11 +126,17 @@ pub(super) fn start_again(
     }
 }
 
+/// `time` of engine time in ticks, `fps` of them to the second, rounded
+/// up.
+pub(super) fn ticks(time: Duration, fps: u32) -> u64 {
+    let ticks = (time.as_millis() * u128::from(fps)).div_ceil(1000);
+    u64::try_from(ticks).unwrap_or(u64::MAX)
+}
+
 impl OutputController {
-    /// `time` of engine time in ticks, rounded up.
+    /// `time` of engine time in this controller's ticks, rounded up.
     fn ticks_in(&self, time: Duration) -> u64 {
-        let ticks = (time.as_millis() * u128::from(self.settings.fps)).div_ceil(1000);
-        u64::try_from(ticks).unwrap_or(u64::MAX)
+        ticks(time, self.settings.fps)
     }
 
     /// Ticks the current encoder has been running for.

@@ -329,7 +329,12 @@ run ends, and `-w` ends it if the app dies. Other platforms have no
 `caffeinate`; the app says so on stderr and in its log and runs on, as it
 does when `caffeinate` cannot start or ends early (the window when an
 output session turns out not to be held, a headless run at its start or
-its end). The engine's output view (`keep_awake`) says whether a live
+its end). A `caffeinate` that ends in the middle of an output session in
+the window is replaced at once, so the Mac does not fall asleep later in
+the show; one that does not last five seconds, or cannot start, is tried
+again after a second, then after twice as long each time up to thirty,
+until the session ends. A headless run's own `caffeinate` is not
+replaced. The engine's output view (`keep_awake`) says whether a live
 session is held, by the engine's own `caffeinate` or by the headless
 run's, and if not, why. This does not stop App Nap from throttling a
 minimized window: that takes `LSAppNapIsDisabled` in an app bundle's

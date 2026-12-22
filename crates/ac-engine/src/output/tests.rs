@@ -13,7 +13,7 @@ use std::path::Path;
 use super::*;
 
 #[cfg(unix)]
-mod fake;
+pub(in crate::output) mod fake;
 #[cfg(unix)]
 mod restart;
 

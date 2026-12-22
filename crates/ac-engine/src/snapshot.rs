@@ -364,7 +364,9 @@ pub enum KeepAwakeState {
     /// for the whole run.
     HeldByCaller,
     /// The session is live but not held awake, and why: another platform,
-    /// or `caffeinate` could not start or ended early.
+    /// or `caffeinate` could not start or did not last. Where there is a
+    /// `caffeinate`, the hold is taken again while the session is live, so
+    /// this then turns back to [`KeepAwakeState::Held`].
     NotHeld(String),
 }
 
