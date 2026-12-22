@@ -35,11 +35,13 @@
 //! * **Not hidden.** A hidden subject is left alone. A wrong answer there
 //!   would hide a performer from the operator, which costs far more than
 //!   hiding a stagehand twice.
-//! * **Not a bystander.** The detection is not of something the detector
-//!   had already found there, without a subject, by the time it last
-//!   found the subject where that was ([`super::bystanders`]): the
+//! * **Not a bystander.** The detection does not continue something the
+//!   detector had already found there, without a subject, by the time it
+//!   last found the subject where that was ([`super::bystanders`]): the
 //!   microphone stand next to the one the detector just missed is not
-//!   that microphone.
+//!   that microphone. A detection that is merely near such a thing, which
+//!   another detection of the batch continues, may be the subject
+//!   ([`super::places`]).
 //! * **Same level** ([`LEVEL_IOU`]). The vertical extents of the two boxes
 //!   overlap by at least half of their union. That keeps the pair at the
 //!   same depth of the stage and, as a consequence, within a factor of two
@@ -147,7 +149,7 @@
 //!   than the gates allow (a hand-held microphone whose bearer strides
 //!   across a close shot) is still admitted again. The old box stays
 //!   until the store loses it (at once, if only one look ever saw it:
-//!   [`super`], phase 7), or, in a full store, gives its slot to the
+//!   [`super`], phase 8), or, in a full store, gives its slot to the
 //!   thing itself ([`super::admit`], "What may be a subject's own
 //!   thing").
 //! * Position is all the store has. When a pass misses a microphone on a
@@ -163,8 +165,8 @@
 //!   tracker runs has a live box; a detection that does not overlap it is
 //!   someone else, and never takes it over. Nor does one take over a
 //!   subject without a tracker that the same batch found where it was.
-//! * A detection of a bystander that the detector had found by the time
-//!   it last found the subject never re-identifies it.
+//! * A detection that continues a bystander which the detector had found
+//!   by the time it last found the subject never re-identifies it.
 //! * A detection re-identifies at most one subject and a subject is
 //!   re-identified by at most one detection per batch.
 //! * With `reidentify_within` zero the phase does nothing.
@@ -206,7 +208,7 @@ const LIFT: f64 = 0.08;
 const HELD_HEIGHT_RATIO: f64 = 2.0;
 
 impl SubjectStore {
-    /// Phase 6: lets the `fresh` detections re-identify subjects adrift,
+    /// Phase 7: lets the `fresh` detections re-identify subjects adrift,
     /// and returns those left over for admission. See the module docs.
     pub(super) fn reidentify(
         &mut self,
@@ -239,33 +241,46 @@ impl SubjectStore {
                     .map(SubjectRecord::id)
                     .collect();
                 let pairs = match_pairs(rows.len(), subjects.len(), |r, c| {
-                    let (rec, det) = (&self.subjects[&subjects[c]], &clean[rows[r]]);
-                    if self.stood_by(det, rec) {
+                    let rec = &self.subjects[&subjects[c]];
+                    if self.stood_by(clean, rows[r], rec, batch) {
                         return None;
                     }
-                    travel(rec, det, pts)
+                    travel(rec, &clean[rows[r]], pts)
                 });
                 for (r, c) in pairs {
-                    batch.used[rows[r]] = true;
-                    // The thing there has a subject now.
-                    batch.settled.push(rows[r]);
-                    self.observe(subjects[c], &clean[rows[r]], pts, batch);
+                    let (i, id) = (rows[r], subjects[c]);
+                    batch.used[i] = true;
+                    // The thing there has a subject now, and the subject
+                    // was not where the store had it: what was first left
+                    // over since its look before may be its own trail.
+                    batch.settled.push(i);
+                    batch.back.push((id, self.subjects[&id].last_detected));
+                    self.observe(id, &clean[i], pts, batch);
                 }
             }
         }
         fresh.into_iter().filter(|&i| !batch.used[i]).collect()
     }
 
-    /// True when `det` may be `rec`'s own entity, turned up further away
-    /// than the walk and level gates follow it: it is of a query `rec`
-    /// answers, covers the same kind of thing at a comparable size
-    /// ([`comparable`]), and is not something that stood by while the
-    /// detector still found `rec` where it was
+    /// True when detection `i` of the batch may be `rec`'s own entity,
+    /// turned up further away than the walk and level gates follow it: it
+    /// is of a query `rec` answers, covers the same kind of thing at a
+    /// comparable size ([`comparable`]), and is not something that stood
+    /// by while the detector still found `rec` where it was
     /// ([`SubjectStore::stood_by`]). That is not enough to hand `rec` on
     /// to it, but enough to let it have `rec`'s slot before anyone
     /// else's ([`super::admit`]).
-    pub(super) fn may_be(&self, det: &Clean<'_>, rec: &SubjectRecord) -> bool {
-        rec.answers(det.query) && comparable(rec, &det.bbox, det.extent) && !self.stood_by(det, rec)
+    pub(super) fn may_be(
+        &self,
+        clean: &[Clean<'_>],
+        i: usize,
+        rec: &SubjectRecord,
+        batch: &Batch,
+    ) -> bool {
+        let det = &clean[i];
+        rec.answers(det.query)
+            && comparable(rec, &det.bbox, det.extent)
+            && !self.stood_by(clean, i, rec, batch)
     }
 
     /// True when `rec` may be re-identified by a detection made at `pts`:

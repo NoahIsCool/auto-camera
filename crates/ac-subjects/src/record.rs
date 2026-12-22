@@ -41,7 +41,7 @@
 //! Until then it has less standing than a subject seen twice:
 //!
 //! * without a fast tracker, it is lost by the first pass that does not
-//!   find it ([`crate::associate`], phase 7), not after
+//!   find it ([`crate::associate`], phase 8), not after
 //!   `lost_after_untracked`;
 //! * lost, its slot is free at once ([`crate::associate::admit`]);
 //! * lost, it is retired after `reidentify_within` instead of

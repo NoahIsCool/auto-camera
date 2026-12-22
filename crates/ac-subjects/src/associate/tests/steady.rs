@@ -473,6 +473,28 @@ fn what_a_late_result_first_shows_beside_a_bystander_is_new() {
     assert_eq!(changes(&ev), (vec![SubjectId(3)], vec![weaker]));
 }
 
+/// And nobody follows such a result. What it alone has found, no look
+/// has: a better guitar that the next look finds for the first time, two
+/// widths from there, is not that thing walking, and takes nobody's slot.
+#[test]
+fn what_only_a_late_result_found_hands_no_looks_on() {
+    let mut s = capped(1);
+    let held = scored("guitar", person(0.2, 0.5), 0.60);
+    for now in 0..6 {
+        second(&mut s, f64::from(now), std::slice::from_ref(&held));
+    }
+    let faint = scored("guitar", person(0.60, 0.5), 0.40);
+    let ev = s.ingest_detections(t(4.5), &[held.clone(), faint]);
+    assert_eq!(changes(&ev), (vec![], vec![]), "{ev:?}");
+    assert_eq!(found(&s), [0]);
+    let better = scored("guitar", person(0.80, 0.5), 0.90);
+    let ev = second(&mut s, 6.0, &[held.clone(), better.clone()]);
+    assert_eq!(changes(&ev), (vec![], vec![]), "{ev:?}");
+    // Its second look: it is known now, and the better guitar.
+    let ev = second(&mut s, 7.0, &[held, better]);
+    assert_eq!(changes(&ev), (vec![SubjectId(2)], vec![SubjectId(1)]));
+}
+
 /// A detector may answer in parts: one result for the whole picture and
 /// one for its tiles, about the same frame. The second is part of the
 /// same look, and what only that part ever finds has its looks too.

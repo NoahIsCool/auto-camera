@@ -80,9 +80,9 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, in three rounds, all in `ac-subjects` (the reasons are in the
+Changed since, in four rounds, all in `ac-subjects` (the reasons are in the
 module docs of `associate`, `associate/admit`, `associate/reidentify`,
-`associate/bystanders` and `scores`).
+`associate/bystanders`, `associate/places` and `scores`).
 
 The first round (`b5149b0`):
 
@@ -178,7 +178,7 @@ made worse, and gaps that show where small things without a tracker are
 found by fewer than about four looks in five. The third round closes
 them.
 
-The third round (the head of the branch):
+The third round (`894522f`):
 
 - **One look takes nobody's slot.** A slot that is somebody's, a
   subject's that is there or a lost one's that is kept, goes only to a
@@ -211,8 +211,81 @@ finds them (a second after the first, at one look a second). Where the
 slots are all held by *other prompts'* things, with the third look, or
 the fourth if one look in between missed them.
 
+A third independent review, of that round, found four more ways in which
+subjects are replaced on a stage where nothing moves. Each was reproduced
+before anything was changed; the fourth round fixes three of them.
+
+The fourth round (the head of the branch):
+
+- **The boxes of a look are matched to what the store knows in one step**
+  (a new phase, `associate/places.rs`). A microphone is about ten pixels
+  wide and the detector puts its box a few pixels to one side from look
+  to look, so two boxes on it hardly overlap. A subject's own box, six
+  pixels aside, was taken for the stand next to it: barred from its own
+  subject and given another microphone's slot, which left two subjects
+  on one microphone and retired a steady one. Now the boxes that overlap
+  no subject are assigned together, per prompt, to the narrow subjects
+  the look has not found yet and to the things standing by, so each box
+  goes where the look as a whole fits best.
+- **A second box on one narrow thing is dropped.** The detector's own
+  duplicate filter works by overlap and lets a second box through on a
+  thing that narrow; it used to become a second subject.
+- **Only the box that continues a thing standing by is that thing.**
+  Someone found again beside a person who stands by, their boxes
+  overlapping by a third, was taken for that person, got a new subject a
+  look later in somebody else's slot, and the old one was retired.
+- **Only a subject found somewhere else forgets a trail.** A subject
+  found again where it was used to wipe the history of whatever had been
+  left over since its look before. That cost a waiting guitar its looks,
+  and a walk-on up to two seconds.
+- What only a late result (about an older frame) had found handed looks
+  on to whatever the next look found near it; it hands on none now.
+
+On the review's simulated stages (twelve slots, four prompts, eight of the
+microphones in pairs 19 px apart, every box shaking from look to look),
+subjects retired a minute: with a shake of 4 or 5 px 0.02 to 0.04
+(before: 0.11 to 0.53), with 6 px 0.15 to 0.29 (before: 0.63 to 1.11).
+Its walk-on measurements stand: among things of their own prompt the
+second look, among other prompts' the third, one look later after a
+look that missed them, 300 runs of 300 each.
+
+**Not fixed, the review's largest finding: a thing the detector finds
+only now and then still trades slots with steady ones.** Two looks make
+it known, and it then takes the slot of a subject of its prompt that it
+outscores; when the looks miss it for a few seconds its subject is lost,
+the slot goes to whatever was waiting, and it starts again. On the
+simulated stages that is 1.5 subjects retired a minute when a quarter of
+26 to 28 things are found by 20 to 60 % of looks, 3.7 when half are, and
+0.01 to 0.06 when all are found by nearly every look. Asking three
+looks of every newcomer takes only a sixth off. What does help in the
+simulation, and is the next thing to build: remember the place of a
+subject that was lost for want of being found and then gave up its slot,
+and let what is found there take somebody's slot again only once the
+looks have found it without a break for as long as it takes to lose a
+subject (`lost_after_untracked`). After the first few minutes of a show
+that left 0.2 to 0.3 a minute where there were 1.2 to 1.6.
+
 Known and left as they are, each written down under "Limits" in
-`associate/reidentify.rs` or `associate/bystanders.rs`:
+`associate/reidentify.rs`, `associate/bystanders.rs`,
+`associate/places.rs` or `associate/admit.rs`:
+
+- Two narrow things of one prompt closer than 13 px (of 1280) at one
+  level are one place and get one subject: a pair of microphones side by
+  side on a lectern, in a shot of the whole stage.
+- A microphone in a hand carried past one on a stand that close is a
+  second box there on that look, and its subject follows a look later.
+  On a look that misses the stand it is taken for the stand. A rule to
+  try if the Mac shows this: a box that continues a thing standing by,
+  while a subject of its prompt that this look missed is within a walk
+  of it, takes nobody's slot on that look.
+- Someone whom a look or two missed while their tracker held its box,
+  and who is then found beside that box, takes the slot of the weakest
+  subject of their prompt instead of their own.
+- Two prompts that find the same narrow thing a few pixels apart make
+  two subjects: prompts become aliases by overlap.
+- When one look leaves more than 128 things without a subject, the ones
+  left over last are not remembered, and a newcomer among that many
+  takes nobody's slot until fewer are left.
 
 - Position is all the store has. A microphone in a hand that passes one
   on a stand at the same height can trade subjects with it, and someone
@@ -236,10 +309,12 @@ try: an untracked subject that the detector has not found since what may
 be its own thing turned up, steady, gives that thing its slot at once.
 
 Checked in the cloud: every rule switched off or bent in turn fails a
-test (160 single changes), 600 random sequences of looks keep the rules
-that must hold whatever the detector says (`associate/tests/random.rs`),
-the review's scenarios are tests (`associate/tests/flicker.rs`), and the
-measured stage is rebuilt in `associate/tests/crowded.rs`. **The run on
+test (199 single changes; one more, running the new phase after the
+shadow check instead of before it, changes nothing that can be seen),
+600 random sequences of looks keep the rules that must hold whatever the
+detector says (`associate/tests/random.rs`), the reviews' scenarios are
+tests (`associate/tests/flicker.rs` and `associate/tests/places.rs`), and
+the measured stage is rebuilt in `associate/tests/crowded.rs`. **The run on
 the Mac with the head is the proof that counts.** On the Mac,
 `scratch/pr39-run/rerun.sh COMMIT LABEL` builds a commit and repeats all
 the runs above in about 13 minutes. Reasoned, not tuned on footage: the

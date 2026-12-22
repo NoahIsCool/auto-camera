@@ -24,6 +24,7 @@ mod flicker;
 mod held;
 mod kept;
 mod own_score;
+mod places;
 mod random;
 mod same_pass;
 mod set_aside;
@@ -63,6 +64,18 @@ const TRACKABLE: f64 = 4.0 / 384.0;
 /// and every running tracker holds its subject where it is for the nine
 /// frames that follow. Returns everything the store reported.
 fn second(s: &mut SubjectStore, now: f64, dets: &[Detection]) -> Vec<StoreEvent> {
+    second_unseen(s, now, dets, &[])
+}
+
+/// [`second`] while the subjects in `unseen` are out of sight: their
+/// trackers find nothing in the frames that follow the pass. (That the
+/// pass does not show them either is up to `dets`.)
+fn second_unseen(
+    s: &mut SubjectStore,
+    now: f64,
+    dets: &[Detection],
+    unseen: &[SubjectId],
+) -> Vec<StoreEvent> {
     let mut events = s.ingest_detections(t(now), dets);
     for e in &events {
         if let StoreEvent::NeedsTrackerStart { id, bbox, .. } = e
@@ -75,7 +88,7 @@ fn second(s: &mut SubjectStore, now: f64, dets: &[Detection]) -> Vec<StoreEvent>
         let at = t(now + 0.1 * f64::from(frame));
         let tracks: Vec<_> = s
             .records()
-            .filter(|r| r.tracker_running)
+            .filter(|r| r.tracker_running && !unseen.contains(&r.id()))
             .map(|r| track(r.id(), r.subject.bbox))
             .collect();
         s.ingest_tracks(at, &tracks);

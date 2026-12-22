@@ -27,7 +27,7 @@
 //! what may be that entity ([`crate::associate::admit`]). And a subject
 //! that only the look that admitted it ever saw is not kept waiting for:
 //! with no fast tracker, it is lost by the first look that does not find
-//! it ([`crate::associate`], phase 7); lost, its slot is free at once, and
+//! it ([`crate::associate`], phase 8); lost, its slot is free at once, and
 //! it is retired after `reidentify_within` instead of `retire_after`
 //! ([`RetireReason::Unconfirmed`]).
 //!

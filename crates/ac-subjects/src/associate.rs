@@ -44,22 +44,32 @@
 //!    detection of another extent is therefore never the same entity: it
 //!    goes on to admission. Since aliases only form between equal extents,
 //!    every query of a subject boxes the same kind of thing.
-//! 5. **Shadows.** An unprotected tracking subject left unmatched while it
+//! 5. **Places.** A detection still unmatched may be a thing the store
+//!    knows, found where it is: a subject too narrow for overlap to mean
+//!    anything, whose box the detector put a few pixels aside this time,
+//!    or something that has stood there without a subject (phase 10).
+//!    The detections are assigned to those in one step, so that a box
+//!    between two neighbours goes where the batch as a whole fits best.
+//!    One assigned to a subject continues it as if matched; one assigned
+//!    to a bystander is that bystander, found again. A second box on a
+//!    narrow thing is dropped. The `places` submodule has the rules.
+//! 6. **Shadows.** An unprotected tracking subject left unmatched while it
 //!    sits above `alias_iou` on a matched subject of the same extent is
 //!    probably a duplicate (its tracker drifted onto someone else). If that
 //!    lasts for `lost_after` it becomes lost, conservatively, rather than
 //!    continuing as a twin. A subject of another extent there is another
 //!    thing, as in phase 4: the kit is not its drummer's twin on a pass
 //!    that misses the kit.
-//! 6. **Re-identification.** A detection still unmatched may be a subject
+//! 7. **Re-identification.** A detection still unmatched may be a subject
 //!    whose entity moved on while nothing held it: the fast tracker lost
 //!    it, or the entity is too small for a tracker and this pass did not
 //!    find it where it was. It re-identifies such a subject of its query
 //!    that is at the same level, of comparable size and within a walk of
-//!    it, and that subject continues there as if matched. A detection of
-//!    something that already stood there without a subject never does.
-//!    The gates and their reasons are in the `reidentify` submodule.
-//! 7. **One look is not a subject.** A subject that only its admitting
+//!    it, and that subject continues there as if matched. A detection
+//!    that continues something which already stood there without a
+//!    subject never does. The gates and their reasons are in the
+//!    `reidentify` submodule.
+//! 8. **One look is not a subject.** A subject that only its admitting
 //!    look ever saw ([`crate::record`], "Confirmed"), that has no fast
 //!    tracker to hold it since, and that this batch (a later one) neither
 //!    matched nor re-identified, is lost at once, unless it is retained.
@@ -79,24 +89,30 @@
 //!    subject that found room or a free slot is ever in this position:
 //!    whatever took somebody's slot had been seen before ([`admit`], "One
 //!    look takes nobody's slot").
-//! 8. **Admission.** The remaining detections may create subjects, fairly
+//! 9. **Admission.** The remaining detections may create subjects, fairly
 //!    across queries; at capacity one takes the slot of a lost subject, or
 //!    of a tracking one that it is entitled to displace. What entitles it
 //!    depends on what earlier batches made of the same thing, so each
-//!    detection is first looked up in the memory of phase 9. The rules
+//!    detection is first looked up in the memory of phase 10. The rules
 //!    and their reasons are in the `admit` submodule.
-//! 9. **Bystanders.** What is still left has no subject, and is
-//!    remembered as standing where it is (the `bystanders` submodule), so
-//!    that a later pass does not take it for a subject that moved there,
-//!    and knows which of the latest looks found it.
+//! 10. **Bystanders.** What is still left has no subject, and is
+//!     remembered as standing where it is (the `bystanders` submodule), so
+//!     that a later pass does not take it for a subject that moved there,
+//!     and knows which of the latest looks found it.
 //!
 //! Batches are also counted as *looks*. A batch about a frame newer than
 //! any before is a new look; a further result about that frame is part of
-//! the same look (a detector may answer in parts); a result about an
-//! older frame, arriving late, is no look. What the phases above do with
-//! a late result is unchanged: it matches, re-identifies and may admit.
-//! It only does not count where the rules ask how often the detector has
-//! found something lately.
+//! the same look, and what only that part finds has its looks; a result
+//! about an older frame, arriving late, is no look. What the phases above
+//! do with a late or a further result is unchanged: it matches,
+//! re-identifies and may admit. It only does not count where the rules
+//! ask how often the detector has found something lately.
+//!
+//! Every batch is still taken for all that its pass found
+//! ([`SubjectStore::ingest_detections`]): a subject without a tracker
+//! that the first of two results about a frame does not show is missed
+//! by it, and phase 8 may lose one that only the second would have
+//! found. The engine hands over one whole answer per frame, in order.
 //!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to
@@ -120,6 +136,7 @@ use crate::store::SubjectStore;
 
 pub mod admit;
 pub mod bystanders;
+mod places;
 mod reidentify;
 
 /// Extra matching cost for a lost subject, in IoU units.
@@ -164,9 +181,17 @@ struct Batch {
     /// What the memory of bystanders says of each detection, by index
     /// into the clean list; filled in before admission.
     past: Vec<bystanders::Past>,
-    /// The subjects this batch found that no tracker held, each with the
-    /// PTS of its look before: what was first left over since then may
-    /// be its own trail (the `bystanders` submodule, "Memory").
+    /// The bystander that each detection continues at its place, by index
+    /// into the clean list and into the memory as it was before
+    /// admission; filled in by phase 5 (the `places` submodule).
+    place: Vec<Option<usize>>,
+    /// The detection that continues each bystander: `place` the other way
+    /// round, by index into the memory as it was before admission.
+    holder: Vec<Option<usize>>,
+    /// The subjects this batch re-identified, each with the PTS of its
+    /// look before: it was not where the store had it, and what was first
+    /// left over since then may be its own trail (the `bystanders`
+    /// submodule, "Memory").
     back: Vec<(SubjectId, Duration)>,
     /// The batch's number as a look of the detector
     /// ([`SubjectStore::look`]); `None` for a result about an older frame
@@ -241,10 +266,11 @@ impl SubjectStore {
                 fresh.push(i);
             }
         }
+        let fresh = self.places(pts, &clean, &by_query, fresh, &mut batch);
         self.update_shadows(pts, &mut batch);
         let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
         self.lose_unconfirmed(pts, &mut batch);
-        batch.past = self.recall(pts, look, &clean, &fresh, &batch.settled);
+        batch.past = self.recall(pts, &clean, &fresh, &batch);
         let left = self.admit(pts, &clean, fresh, &mut batch);
         self.remember(pts, &clean, &left, &batch);
         if let Some(look) = look {
@@ -335,11 +361,6 @@ impl SubjectStore {
         let reseed_iou = self.config.reseed_iou;
         let memory = self.config.score_memory;
         let rec = self.subjects.get_mut(&id).expect("matched ids are live");
-        if !rec.tracker_running {
-            // Nothing has held it since its look before: what was first
-            // left over since then may be its own trail.
-            batch.back.push((id, rec.last_detected));
-        }
         rec.subject.confidence = f64::from(det.score);
         if rec.subject.query == *det.query {
             // An alias's score is on another scale: admission compares
@@ -391,7 +412,7 @@ impl SubjectStore {
         }
     }
 
-    /// Phase 5: starts, continues or clears each subject's shadow timer, and
+    /// Phase 6: starts, continues or clears each subject's shadow timer, and
     /// demotes subjects that shadowed a matched one of their own extent for
     /// `lost_after`.
     fn update_shadows(&mut self, pts: Duration, batch: &mut Batch) {
@@ -430,7 +451,7 @@ impl SubjectStore {
         }
     }
 
-    /// Phase 7: the subjects that only their admitting look ever saw,
+    /// Phase 8: the subjects that only their admitting look ever saw,
     /// that have no fast tracker, and that the batch at `pts`, a later
     /// one, did not find again are lost as of that batch. See the module
     /// docs.

@@ -42,14 +42,17 @@
 //! One look was enough at first for a candidate of the subject's own
 //! prompt, which only had to score better. But a detector does not find
 //! a small thing on every look, and a subject that one look admitted and
-//! the next missed is lost at once ([`super`], phase 7). Three
+//! the next missed is lost at once ([`super`], phase 8). Three
 //! microphones for two slots, the best-scoring of them found by every
 //! other look: each look that found it displaced the weaker stand, the
 //! next missed it, which freed its slot, and the stand took the slot
 //! back as a new subject. Two subjects made and two retired every two
 //! seconds, on a stage where nothing moved. A known candidate's subject
 //! has been seen twice when it is admitted, so it is kept through the
-//! looks that miss it, and the two trade nothing.
+//! looks that miss it for as long as any subject without a tracker
+//! (`lost_after_untracked`), and a thing that every other look finds
+//! keeps its slot. What is found more rarely than that still trades
+//! ("Limits").
 //!
 //! The price is one look. Someone who walks onto a stage whose slots
 //! are all held by things of their own prompt, which they outscore, is
@@ -227,6 +230,31 @@
 //! from taking turns, and the fair-share rule lets a prompt with no
 //! subject in when another holds several slots.
 //!
+//! # Limits
+//!
+//! **A thing the detector finds only now and then still trades slots
+//! with steady ones.** Two looks make a thing known and three of four
+//! make it steady, however rarely it is found afterwards. Known, it
+//! takes the slot of a subject of its prompt that it outscores; steady,
+//! a share. When the looks then miss it for `lost_after_untracked` its
+//! subject is lost, `reidentify_within` later the slot is free, and
+//! whatever was waiting takes it. Six slots, four guitars and two
+//! microphone stands that every look finds, and a third microphone, the
+//! best-scoring, found by two looks in every twelve: the third takes the
+//! weaker stand's slot, the stand takes the fourth guitar's by share a
+//! look later, and the guitar has the third microphone's slot back when
+//! that is free. Three subjects made and three retired every twelve
+//! seconds, on a stage where nothing moves.
+//!
+//! On simulated stages of 26 to 28 things for twelve slots that is 1.5
+//! subjects retired a minute when a quarter of the things are found by
+//! 20 to 60 % of looks, and 3.7 when half of them are, against 0.01 to
+//! 0.06 when every thing is found by nearly every look. The store
+//! cannot tell such a thing from a performer who has just walked on:
+//! both are two looks old and score well. Asking three looks of every
+//! newcomer was measured, and takes a sixth off those numbers for a
+//! second of every walk-on's time.
+//!
 //! # Invariants
 //!
 //! * Admission never takes the slots in use above `max_subjects`.
@@ -273,7 +301,7 @@ fn free(rec: &SubjectRecord, pts: Duration, grace: Duration) -> bool {
 }
 
 impl SubjectStore {
-    /// Phase 8: admits the `fresh` detections fairly across queries, and
+    /// Phase 9: admits the `fresh` detections fairly across queries, and
     /// returns those that got no subject. See the module docs.
     pub(super) fn admit(
         &mut self,
@@ -315,7 +343,9 @@ impl SubjectStore {
             let full = self.slots_used() >= self.config.max_subjects;
             // With no id left to give, nobody is retired for nothing.
             let refused = exhausted
-                || (full && !self.evict(i, det, pts, batch) && !self.displace(i, det, pts, batch));
+                || (full
+                    && !self.evict(clean, i, pts, batch)
+                    && !self.displace(clean, i, pts, batch));
             if refused {
                 left.push(i);
                 continue;
@@ -336,12 +366,12 @@ impl SubjectStore {
         self.subjects.values().filter(held).count()
     }
 
-    /// Retires a lost subject to make room for `det`, number `i` of the
+    /// Retires a lost subject to make room for detection `i` of the
     /// batch seen on the frame at `pts`: one whose slot is free, the
-    /// longest lost first, or else, for a known `det`, the longest lost
-    /// of those whose own thing it may be; false when there is none. See
-    /// the module docs, "A lost subject is expected back".
-    fn evict(&mut self, i: usize, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
+    /// longest lost first, or else, for a detection that is known, the
+    /// longest lost of those whose own thing it may be; false when there
+    /// is none. See the module docs, "A lost subject is expected back".
+    fn evict(&mut self, clean: &[Clean<'_>], i: usize, pts: Duration, batch: &mut Batch) -> bool {
         let grace = self.config.reidentify_within;
         let known = batch.past[i].known;
         let victim = self
@@ -353,7 +383,8 @@ impl SubjectStore {
                 // to something seen before that may be that subject's
                 // thing.
                 let kept = !free(r, pts, grace);
-                (!kept || (known && self.may_be(det, r))).then_some((kept, r.lost_since, r.id()))
+                let its_own = || known && self.may_be(clean, i, r, batch);
+                (!kept || its_own()).then_some((kept, r.lost_since, r.id()))
             })
             .min()
             .map(|(_, _, id)| id);
@@ -366,10 +397,17 @@ impl SubjectStore {
         }
     }
 
-    /// Retires a tracking subject to make room for `det`, number `i` of
-    /// the batch seen on the frame at `pts`, when `det` is entitled to a
-    /// slot; false when it is not. See the module docs.
-    fn displace(&mut self, i: usize, det: &Clean<'_>, pts: Duration, batch: &mut Batch) -> bool {
+    /// Retires a tracking subject to make room for detection `i` of the
+    /// batch seen on the frame at `pts`, when that is entitled to a slot;
+    /// false when it is not. See the module docs.
+    fn displace(
+        &mut self,
+        clean: &[Clean<'_>],
+        i: usize,
+        pts: Duration,
+        batch: &mut Batch,
+    ) -> bool {
+        let det = &clean[i];
         // Per query: how many slots it holds, and its newest subject.
         let mut counts: BTreeMap<&QueryId, usize> = BTreeMap::new();
         let mut newest: BTreeMap<&QueryId, SubjectId> = BTreeMap::new();
@@ -408,7 +446,7 @@ impl SubjectStore {
             .filter_map(|r| {
                 // Nothing observes it but the detector, which did not
                 // find it this time, and the candidate may be its thing.
-                let its_own = r.missed_at(pts) && self.may_be(det, r);
+                let its_own = r.missed_at(pts) && self.may_be(clean, i, r, batch);
                 // A subject its own query has not scored is the last to
                 // go.
                 let own = r.scores.defended(pts, memory).unwrap_or(f64::INFINITY);

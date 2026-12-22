@@ -24,7 +24,10 @@
 //! after that time ([`SubjectStore::stood_by`]). A detection of something
 //! new, or of something first left over only after the subject was last
 //! detected (the subject's own entity, which turned up elsewhere while
-//! the store was full), may be.
+//! the store was full), may be. So may a detection that is merely near a
+//! bystander which another detection of the batch continues: whoever
+//! walks up to someone standing by is found beside them, and is not them
+//! ([`super::places`]).
 //!
 //! Both times are the detector's. The fast tracker says where a subject's
 //! box is, not that the detector still finds something in it, and a
@@ -39,7 +42,11 @@
 //! subject's, the query would have matched it to the subject; it left it
 //! over instead. So a choir member whom "a person" has found beside the
 //! singer all along is not the singer on the pass that misses the singer
-//! and on which "a singer" first finds the choir member too.
+//! and on which "a singer" first finds the choir member too. Whether a
+//! detection of another prompt shows a bystander's thing is decided as it
+//! is for a subject ([`super`], phase 4): when the bystander's own prompt
+//! found it on this frame, by the two boxes being one (`alias_iou`, and
+//! the same extent); when it did not, by the place.
 //!
 //! A subject that is displaced while something vouches for it (its
 //! tracker, or the batch that displaces it) leaves its entity behind, so
@@ -53,17 +60,14 @@
 //! # The same place
 //!
 //! A bystander is continued by a detection of its query at the same place
-//! ([`same_place`]): one that overlaps its box by `match_iou` or more,
-//! like a subject. Overlap says nothing about a box a few pixels wide,
-//! though. A microphone on a stand is ten pixels wide in a picture of
-//! 1280; when the detector puts its box six pixels to the side on one
-//! pass, the two boxes share a fifth of their area, and by overlap alone
-//! the stand that had stood by for minutes was new on that pass, free to
-//! be taken for the subject next to it. So two boxes both narrower than
-//! the narrowest bearer ([`BEARER_WIDTH`]) are also at one place when
-//! their centres are within half that width sideways and they are at one
-//! level. The pairs are made best first, so two things side by side keep
-//! their own histories whatever order the detector names them in.
+//! ([`super::places`]): one that overlaps its box by `match_iou` or more,
+//! like a subject, or, for two boxes a few pixels wide, whose overlap
+//! says nothing, one beside it. Which detection continues which bystander
+//! is settled for the whole batch at once, each detection and each
+//! bystander at most once, together with the narrow subjects the batch
+//! has not found yet: two things side by side keep their own histories
+//! whatever order the detector names them in, and a subject's own box,
+//! found a few pixels aside, is not the stand next to it.
 //!
 //! # Steady
 //!
@@ -102,11 +106,13 @@
 //! merely missed, it is still known there when the next look finds it
 //! again.
 //!
-//! What each detection of a batch continues is worked out once
-//! ([`SubjectStore::recall`]), before admission, which asks for it, and
-//! the memory is brought up to date from the same answer after it
-//! ([`SubjectStore::remember`]). The pairs are one to one: of two boxes
-//! near a stand that is still there, neither inherits its looks.
+//! What each detection of a batch continues at its place is settled in
+//! phase 5 ([`super::places`]), before re-identification, which asks for
+//! it. Whose looks a walker carries on is worked out once before
+//! admission ([`SubjectStore::recall`]), and the memory is brought up to
+//! date from the same answers after it ([`SubjectStore::remember`]).
+//! These pairs are one to one too: of two boxes near a stand that is
+//! still there, neither inherits its looks.
 //!
 //! # Memory
 //!
@@ -137,12 +143,21 @@
 //! follows; then it returns to the first spot, where the entry made of
 //! it is by now older than the subject's last detection. It had "stood
 //! by while the subject was found", and was barred from its own subject
-//! for as long as it stayed there. So when a batch finds a subject that
-//! no tracker held, the bystanders first left over since that subject's
-//! look before, of a prompt it answers and of its size, are forgotten
-//! unless this batch found them too ([`SubjectStore::trail`]): the
-//! subject was not where the store had it, and that is where it may
-//! have been.
+//! for as long as it stayed there. So when a batch re-identifies a
+//! subject, the bystanders first left over since that subject's look
+//! before, of a prompt it answers and of its size, are forgotten unless
+//! this batch found them too ([`SubjectStore::trail`]): the subject was
+//! not where the store had it, and that is where it may have been.
+//!
+//! Only then. A subject found where it was has been nowhere else, and
+//! what stood by meanwhile is no trail of it. When every subject found
+//! again without a tracker forgot what had been left over since its look
+//! before, a guitar that had waited ten looks for a slot, while another
+//! guitar's subject was lost, had its history wiped by the look that
+//! found that other guitar again, at its own place, and happened to miss
+//! the one waiting. A look later it was new, and what is new may be a
+//! lost subject's own thing: it was given the slot kept for a third
+//! guitar that a walker had just hidden.
 //!
 //! At most [`MAX_BYSTANDERS`] are kept, so a crowd of hundreds cannot
 //! grow the memory. The ones seen longest ago go first, and of those one
@@ -158,6 +173,9 @@
 //!   `lost_after_untracked` is new when it is found again, with all that
 //!   follows from being new: beside a subject that the same look misses,
 //!   it is taken for that subject, moved.
+//! * When one look leaves more than [`MAX_BYSTANDERS`] things over, the
+//!   ones left over last are not remembered. A newcomer among that many
+//!   is new on every look, and takes nobody's slot until fewer are left.
 //! * The looks of a walker go to whatever continues the walk. Someone
 //!   who walks past a place where the detector finds something now and
 //!   then can hand their looks to that thing, and be new again with
@@ -180,7 +198,9 @@
 //! * A query's bystanders are forgotten with the query.
 //! * A thing's looks are carried on by at most one detection per batch,
 //!   and only from one of the two looks before it. A result about an
-//!   older frame neither adds a look nor takes one away.
+//!   older frame neither adds a look nor takes one away, and what only
+//!   such a result has found hands no looks on.
+//! * Only a subject that a batch re-identified forgets a trail.
 //! * A steady candidate is known.
 //! * Deterministic: pairs by closeness, ties in the detector's order and
 //!   then in the order the bystanders were first left over.
@@ -190,7 +210,8 @@ use std::time::Duration;
 
 use ac_core::{Extent, QueryId, Rect, SubjectId};
 
-use super::reidentify::{BEARER_WIDTH, LEVEL_IOU, comparable, span_iou, walked};
+use super::places::same_place;
+use super::reidentify::{comparable, walked};
 use super::{Batch, Clean};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
@@ -286,25 +307,6 @@ fn found_again(found: u8, later: u64) -> u8 {
     aged.unwrap_or(0) | 1
 }
 
-/// How well the boxes `a` and `b`, of one query, mark one place: their
-/// IoU when that reaches `gate`; for two boxes both narrower than
-/// [`BEARER_WIDTH`], whose overlap means little, a lower value that falls
-/// with the sideways distance of their centres, up to half that width, as
-/// long as they are at one level ([`LEVEL_IOU`]); `None` when they mark
-/// different places. See the module docs, "The same place".
-pub(super) fn same_place(a: &Rect, b: &Rect, gate: f64) -> Option<f64> {
-    let iou = a.iou(b);
-    if iou >= gate {
-        return Some(iou);
-    }
-    let reach = BEARER_WIDTH / 2.0;
-    let aside = (a.center().x - b.center().x).abs();
-    let level = span_iou((a.y, a.bottom()), (b.y, b.bottom()));
-    // Written so that a NaN marks no place.
-    let near = a.w.max(b.w) < BEARER_WIDTH && aside <= reach && level >= LEVEL_IOU;
-    near.then(|| gate * (1.0 - aside / reach))
-}
-
 /// Takes pairs of a detection and a bystander best first, each detection
 /// and each bystander at most once: `pairs` are `(rank, detection,
 /// bystander)`, a lower rank being better, ties going to the detector's
@@ -330,43 +332,33 @@ fn one_to_one(
 impl SubjectStore {
     /// What the memory says of each detection of the batch at `pts`, by
     /// index into `clean`, before admission (module docs, "Steady").
-    /// `look` is the batch's number as a look, or `None` for a result
-    /// about an older frame than the newest, which is no look.
     ///
-    /// `fresh` are the detections that continue no subject, and `settled`
-    /// those that re-identified one. First each of them is paired with
-    /// the bystander of its query at its place, whatever that covered,
-    /// the closest pairs first. Then each fresh detection still unpaired
-    /// is paired with a bystander still unpaired that one of the two
+    /// A detection that phase 5 assigned to a bystander
+    /// (`batch.holder`) continues it at its place, whatever that covered.
+    /// Then, in a look, each of the `fresh` detections that continues
+    /// none is paired with a bystander still unpaired that one of the two
     /// looks before this one found, of its query and extent and within a
     /// walk of it, the nearest first, and carries that bystander's looks
     /// on.
     pub(super) fn recall(
         &self,
         pts: Duration,
-        look: Option<u64>,
         clean: &[Clean<'_>],
         fresh: &[usize],
-        settled: &[usize],
+        batch: &Batch,
     ) -> Vec<Past> {
-        let gate = self.config.match_iou;
         let mut past = vec![Past::NEW; clean.len()];
         let mut taken = vec![false; self.bystanders.len()];
-        let mut pairs = Vec::new();
-        for &i in fresh.iter().chain(settled) {
-            let det = &clean[i];
-            for (at, b) in self.bystanders.iter().enumerate() {
-                if b.query == *det.query
-                    && let Some(close) = same_place(&b.bbox, &det.bbox, gate)
-                {
-                    pairs.push((-close, i, at));
-                }
-            }
-        }
-        for (i, at) in one_to_one(pairs, clean.len(), &mut taken) {
+        for (at, holder) in batch.holder.iter().enumerate() {
+            let Some(i) = *holder else {
+                continue;
+            };
             let b = &self.bystanders[at];
-            // The same frame again is the same look, and sets no new bit.
-            let found = look.map_or(1, |look| found_again(b.found, look.saturating_sub(b.look)));
+            // The same frame again is the same look, and sets no new bit;
+            // a result about an older frame is none.
+            let later = |look: u64| found_again(b.found, look.saturating_sub(b.look));
+            let found = batch.look.map_or(1, later);
+            taken[at] = true;
             past[i] = Past {
                 here: Some(at),
                 found,
@@ -375,7 +367,7 @@ impl SubjectStore {
                 known: b.since < pts || found > 1,
             };
         }
-        let Some(look) = look else {
+        let Some(look) = batch.look else {
             return past;
         };
         let mut pairs = Vec::new();
@@ -383,9 +375,10 @@ impl SubjectStore {
             let det = &clean[i];
             for (at, b) in self.bystanders.iter().enumerate() {
                 // Found by a look before this one, with no more looks in
-                // between than may miss a steady thing.
+                // between than may miss a steady thing. What only a late
+                // result has found, no look has.
                 let ago = look.saturating_sub(b.look);
-                let before = (1..=1 + MISSES).contains(&ago);
+                let before = b.found & 1 == 1 && (1..=1 + MISSES).contains(&ago);
                 if taken[at] || !before || b.query != *det.query || b.extent != det.extent {
                     continue;
                 }
@@ -406,15 +399,41 @@ impl SubjectStore {
         past
     }
 
-    /// True when `det` is something the detector had already found there,
-    /// without a subject, by the time it last found `rec` where that was:
-    /// it cannot be `rec`'s entity (module docs).
-    pub(super) fn stood_by(&self, det: &Clean<'_>, rec: &SubjectRecord) -> bool {
-        let gate = self.config.match_iou;
-        self.bystanders.iter().any(|b| {
-            (b.query == *det.query || rec.answers(&b.query))
-                && b.since <= rec.last_detected
-                && same_place(&b.bbox, &det.bbox, gate).is_some()
+    /// True when detection `i` of the batch is something the detector had
+    /// already found there, without a subject, by the time it last found
+    /// `rec` where that was: it cannot be `rec`'s entity (module docs).
+    ///
+    /// It is, when it continues such a bystander of its own query
+    /// (`batch.place`), or shows one of another query that `rec` answers:
+    /// the same box as the detection which continues that bystander in
+    /// this batch or, when its own query did not find it this time, a box
+    /// at its place.
+    pub(super) fn stood_by(
+        &self,
+        clean: &[Clean<'_>],
+        i: usize,
+        rec: &SubjectRecord,
+        batch: &Batch,
+    ) -> bool {
+        let det = &clean[i];
+        let (gate, alias_iou) = (self.config.match_iou, self.config.alias_iou);
+        let stood = |b: &Bystander| b.since <= rec.last_detected;
+        if batch.place[i].is_some_and(|at| stood(&self.bystanders[at])) {
+            return true;
+        }
+        // The bystanders admission has added since stand where a subject
+        // was that this batch observed: no fresh detection is theirs.
+        batch.holder.iter().enumerate().any(|(at, holder)| {
+            let b = &self.bystanders[at];
+            b.query != *det.query
+                && rec.answers(&b.query)
+                && stood(b)
+                && match *holder {
+                    Some(j) => {
+                        clean[j].extent == det.extent && clean[j].bbox.iou(&det.bbox) > alias_iou
+                    }
+                    None => same_place(&b.bbox, &det.bbox, gate).is_some(),
+                }
         })
     }
 
@@ -437,7 +456,7 @@ impl SubjectStore {
         });
     }
 
-    /// Phase 9: brings the memory up to date with the batch at `pts`,
+    /// Phase 10: brings the memory up to date with the batch at `pts`,
     /// from what [`Self::recall`] said of its detections.
     ///
     /// `left` are the detections the batch left without a subject. One
@@ -503,10 +522,10 @@ impl SubjectStore {
     }
 
     /// True when the bystander `b` may be a subject's own trail (module
-    /// docs, "Memory"): the batch at `pts` did not find `b`, and found a
-    /// subject that no tracker held (`batch.back`), which answers the
-    /// prompt that found `b`, is of its size, and whose look before was
-    /// earlier than the batch that first left `b` over.
+    /// docs, "Memory"): the batch at `pts` did not find `b`, and
+    /// re-identified a subject (`batch.back`) which answers the prompt
+    /// that found `b`, is of its size, and whose look before was earlier
+    /// than the batch that first left `b` over.
     fn trail(&self, b: &Bystander, pts: Duration, batch: &Batch) -> bool {
         b.seen < pts
             && batch.back.iter().any(|&(id, before)| {

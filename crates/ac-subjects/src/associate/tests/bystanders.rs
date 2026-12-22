@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ac_core::{Point, Rect, SubjectId, TrackState};
 
-use super::{body, capped, low_floor, retired_for, scored, second};
+use super::{body, capped, low_floor, retired_for, scored, second, second_unseen};
 use crate::associate::bystanders::MAX_BYSTANDERS;
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
@@ -418,11 +418,11 @@ fn each_prompt_remembers_what_it_found_itself() {
 fn two_things_where_one_stood_by_are_two_whatever_the_detectors_order() {
     for swapped in [false, true] {
         let (mut s, singer) = no_room();
-        let stand = scored("microphone", mic(0.3, 0.3), 0.6);
-        look(&mut s, 1.0, &[singer.clone(), stand.clone()]);
-        // A second stand is put right beside it, half covering its box.
-        let beside = scored("microphone", mic(0.303, 0.3), 0.6);
-        let mut pass = vec![singer, stand, beside];
+        let guitar = scored("guitar", person(0.3, 0.3), 0.6);
+        look(&mut s, 1.0, &[singer.clone(), guitar.clone()]);
+        // A second guitar is put right beside it, half covering its box.
+        let beside = scored("guitar", person(0.33, 0.3), 0.6);
+        let mut pass = vec![singer, guitar, beside];
         if swapped {
             pass.swap(1, 2);
         }
@@ -432,9 +432,9 @@ fn two_things_where_one_stood_by_are_two_whatever_the_detectors_order() {
         let (old, new) = (&s.bystanders[0], &s.bystanders[1]);
         assert_eq!(
             (old.bbox, old.since, old.seen),
-            (mic(0.3, 0.3), t(1.0), t(2.0))
+            (person(0.3, 0.3), t(1.0), t(2.0))
         );
-        assert_eq!((new.bbox, new.since), (mic(0.303, 0.3), t(2.0)));
+        assert_eq!((new.bbox, new.since), (person(0.33, 0.3), t(2.0)));
     }
 }
 
@@ -478,18 +478,18 @@ fn a_new_subject_ends_the_standing_by_of_its_own_prompt_only() {
 #[test]
 fn one_detection_continues_one_bystander() {
     let (mut s, singer) = no_room();
-    let first = scored("microphone", mic(0.3, 0.3), 0.6);
-    let second = scored("microphone", mic(0.303, 0.3), 0.6);
+    let first = scored("guitar", person(0.3, 0.3), 0.6);
+    let second = scored("guitar", person(0.33, 0.3), 0.6);
     look(&mut s, 1.0, &[singer.clone(), first, second]);
-    // The next pass makes one box of the two stands, nearer the first.
-    let one = scored("microphone", mic(0.301, 0.3), 0.6);
+    // The next pass makes one box of the two guitars, nearer the first.
+    let one = scored("guitar", person(0.31, 0.3), 0.6);
     look(&mut s, 2.0, &[singer, one]);
     // It is the first seen again. The second was missed, and will be
     // forgotten in its own time.
-    let both = vec![("microphone", 1.0, 2.0), ("microphone", 1.0, 1.0)];
+    let both = vec![("guitar", 1.0, 2.0), ("guitar", 1.0, 1.0)];
     assert_eq!(known(&s), both);
-    assert_eq!(s.bystanders[0].bbox, mic(0.301, 0.3));
-    assert_eq!(s.bystanders[1].bbox, mic(0.303, 0.3));
+    assert_eq!(s.bystanders[0].bbox, person(0.31, 0.3));
+    assert_eq!(s.bystanders[1].bbox, person(0.33, 0.3));
 }
 
 /// Two slots, two performers, both with trackers. The singer (subject 1)
@@ -684,6 +684,100 @@ fn what_a_subject_is_followed_to_is_no_past_for_a_newcomer_beside_it() {
     let ev = look(&mut s, 5.0, &pass(0.30, Some(0.36)));
     assert_eq!(retired_for(&ev, RetireReason::Displaced), vec![first]);
     assert_eq!(created(&ev).len(), 1);
+}
+
+/// Two slots, two guitars, the second pinned. A third guitar turns up
+/// while the second is hidden for ten looks, and stands by. The look
+/// that finds the second again, where it was, happens to miss the third.
+/// That wiped the third's history as a trail of the second: a look later
+/// it was new, and what is new may be a lost subject's own thing, so it
+/// was given the slot kept for the first guitar, which a walker had just
+/// hidden.
+#[test]
+fn what_stood_by_while_a_subject_was_out_of_sight_is_no_trail_of_it() {
+    let mut s = capped(2);
+    let first = scored("guitar", person(0.1, 0.3), 0.79);
+    let pinned = scored("guitar", person(0.3, 0.3), 0.75);
+    let third = scored("guitar", person(0.9, 0.8), 0.53);
+    for now in 0..2 {
+        second(&mut s, f64::from(now), &[first.clone(), pinned.clone()]);
+    }
+    s.set_pinned(SubjectId(2), true).unwrap();
+    for now in 2..12 {
+        let seen = [first.clone(), third.clone()];
+        second_unseen(&mut s, f64::from(now), &seen, &[SubjectId(2)]);
+    }
+    assert_eq!(known(&s), vec![("guitar", 2.0, 11.0)]);
+    let ev = second(&mut s, 12.0, &[first.clone(), pinned.clone()]);
+    assert_eq!(recovered(&ev), vec![SubjectId(2)]);
+    // The second guitar was nowhere else, and the third is still known.
+    assert_eq!(known(&s), vec![("guitar", 2.0, 11.0)]);
+    // The first is hidden for four looks, and is back.
+    let mut events = Vec::new();
+    for now in 13..17 {
+        let seen = [pinned.clone(), third.clone()];
+        events.extend(second_unseen(
+            &mut s,
+            f64::from(now),
+            &seen,
+            &[SubjectId(1)],
+        ));
+    }
+    for now in 17..22 {
+        let all = [first.clone(), pinned.clone(), third.clone()];
+        events.extend(second(&mut s, f64::from(now), &all));
+    }
+    assert!(
+        created(&events).is_empty() && retired(&events).is_empty(),
+        "{events:?}"
+    );
+    assert_eq!(recovered(&events), vec![SubjectId(1)]);
+}
+
+/// Four slots: three guitars, and a person at the back of a deep stage,
+/// too small for a tracker. A second person walks on in front and is
+/// found by looks 1, 2 and 4, so their share comes with the fourth look
+/// ([`crate::associate::admit`], "Fair share"). It came two looks later
+/// when look 2 missed the person at the back and look 3 found them
+/// again, where they were: that wiped the walker's looks as a trail.
+#[test]
+fn a_subject_found_again_where_it_was_costs_a_walker_no_looks() {
+    for far_missed in [false, true] {
+        let mut s = low_floor(4);
+        let far = Rect::from_center(Point { x: 0.9, y: 0.75 }, 0.009, 0.06);
+        let stage = [
+            scored("guitar", person(0.1, 0.3), 0.79),
+            scored("guitar", person(0.3, 0.3), 0.75),
+            scored("guitar", person(0.5, 0.3), 0.70),
+            body("person", far, 0.45),
+        ];
+        for now in 0..3 {
+            second(&mut s, f64::from(now), &stage);
+        }
+        assert_eq!(s.len(), 4);
+        // 26 px wide, a step of two widths a second, far from the back.
+        let walker = |look: u32| {
+            let x = 0.10 + 0.04 * f64::from(look);
+            body(
+                "person",
+                Rect::from_center(Point { x, y: 0.75 }, 0.02, 0.1),
+                0.30,
+            )
+        };
+        let mut got = None;
+        for look in 1..=6u32 {
+            let mut dets = stage[..3].to_vec();
+            if !(far_missed && look == 2) {
+                dets.push(stage[3].clone());
+            }
+            if look != 3 {
+                dets.push(walker(look));
+            }
+            let ev = second(&mut s, 2.0 + f64::from(look), &dets);
+            got = got.or((!created(&ev).is_empty()).then_some(look));
+        }
+        assert_eq!(got, Some(4), "{far_missed}");
+    }
 }
 
 /// One slot. A singer at the back of a deep stage is found by "a person"
