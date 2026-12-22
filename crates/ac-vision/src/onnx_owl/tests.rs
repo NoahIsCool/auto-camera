@@ -117,6 +117,26 @@ fn near(a: Rect, b: Rect) -> bool {
         .all(|(u, v)| (u - v).abs() < 1e-5)
 }
 
+/// Whether `a` and `b` are one detection up to rounding: the same prompt
+/// and extent, the same box ([`near`]) and scores within a millionth.
+fn alike(a: &Detection, b: &Detection) -> bool {
+    a.query == b.query
+        && a.extent == b.extent
+        && near(a.bbox, b.bbox)
+        && (a.score - b.score).abs() < 1e-6
+}
+
+/// Whether `a` and `b` are the same detections in the same order, each
+/// up to rounding ([`alike`]).
+///
+/// Not to the bit: ONNX Runtime does not promise the same bits for the
+/// same input from one session, or one pass, to the next. Two sessions
+/// were seen one unit in the last place apart in the drum's score, which
+/// is a mean over the whole input, on one CI run in five.
+fn same(a: &[Detection], b: &[Detection]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b))
+}
+
 /// Checks the detections the fixtures are built to produce.
 fn assert_expected(dets: &[Detection], bright: bool) {
     let by = |q: &str| dets.iter().filter(|d| d.query.0 == q).collect::<Vec<_>>();
