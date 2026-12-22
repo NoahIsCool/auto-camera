@@ -1,9 +1,12 @@
 //! Tests for the per-shot framing controller: dead zone, springs, loss,
-//! head memory and the zoom-limit verdict.
+//! head memory and the zoom-limit verdict here, the edges of the picture in
+//! [`edges`].
 
 use ac_core::ShotSize;
 
 use super::*;
+
+mod edges;
 
 /// 16:9, in and out.
 const A: f64 = 16.0 / 9.0;

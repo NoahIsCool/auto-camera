@@ -22,6 +22,8 @@
 //!   ratio feels equally fast.
 //! * **Loss.** When no observation arrives, the shot holds its last framing
 //!   instead of drifting.
+//! * **Picture edges.** The crop always lies inside the source picture; see
+//!   below.
 //! * **Zoom honesty.** [`ShotFramer::current`] says whether the shot is held
 //!   back by its zoom ceiling ([`Composition::limited_by_zoom`]), held while
 //!   the subject is unobserved. The verdict has hysteresis: it turns on when
@@ -32,11 +34,75 @@
 //!   detection near the ceiling therefore does not flip the "(limited)"
 //!   label on and off. A new framer starts from its initial crop's exact
 //!   verdict.
+//!
+//! # Picture edges
+//!
+//! Every ideal crop lies inside the source picture
+//! ([`mod@crate::compose`]), but the three springs travel separately, each
+//! with its own dead zone, half-life and speed cap, so left alone they carry
+//! the crop over an edge:
+//!
+//! * A crop that hugs an edge and widens zooms without panning whenever the
+//!   new width leaves the zoom dead zone and the new centre stays inside the
+//!   pan dead zone (a subject at the edge growing 7% to 16%). The crop then
+//!   hangs up to 7% of its width outside for as long as the subject stays.
+//! * A shot that zooms in on a subject at an edge pans faster than it
+//!   zooms, so its centre is where the tight crop belongs while the crop is
+//!   still wide: over a quarter of its width is outside on the way from the
+//!   whole picture to a crop a quarter as wide at the edge.
+//! * After a stall (one step of more than 1.5 s) the speed-capped zoom
+//!   spring overshoots its goal, by up to 5%, so a shot widening to the
+//!   widest crop is, for a while, wider than the picture.
+//!
+//! Outside the picture the compositor has only edge pixels to repeat, on
+//! air. So the edges of the picture are walls (`Room`). On every step the
+//! zoom moves first and is held to the widest crop the picture allows; then
+//! each centre moves and is held at least half the crop away from both of
+//! its edges. A crop is moved back inside, never resized: its width is the
+//! zoom spring's and its height follows from the width
+//! ([`Composition::rect`]), so size and aspect ratio stay intact. Only a
+//! crop wider than the picture holds is narrowed, to the widest crop: no
+//! shift could bring it inside.
+//!
+//! **Invariant.** After [`ShotFramer::new`] and after every
+//! [`ShotFramer::step`], the rectangle of [`ShotFramer::current`] for the
+//! framer's own aspect ratios lies inside the source picture (to within
+//! rounding in the last bit). This holds for every finite time step and
+//! every crop with a finite centre and a positive, finite width given to
+//! `new` or `step`, inside the picture or not; [`mod@crate::compose`] makes
+//! no other kind.
+//!
+//! The walls act on the springs, not on a copy of the crop handed out. A
+//! crop clamped only on its way out would leave its springs outside the
+//! picture, and a pan back inside would first cross that hidden distance
+//! while the picture stood still. Nor may a wall disturb the spring it
+//! stops, or the shot would stutter along the edge:
+//!
+//! * A spring put back at a wall takes the wall's position and, if it was
+//!   travelling into the wall, the wall's speed. The walls of a centre move
+//!   while the zoom changes the size of the crop, at `half * d(ln w)/dt`,
+//!   where `half` is half the crop's width or height. So a spring carries no
+//!   speed into a wall: it rides a wall that pushes it in (a zoom out at the
+//!   edge) or gives way (a zoom in toward the edge) at the wall's own speed,
+//!   and when its goal moves back inside it leaves at once, from the speed
+//!   the picture shows, like a shot at rest anywhere else.
+//! * The goal is left alone. A spring whose goal lies behind a wall keeps
+//!   pressing on it and is put back every step, so it is exactly on the wall
+//!   while the wall stands, and follows the wall the moment it gives way.
+//! * An axis a wall keeps from its goal has arrived at the nearest place the
+//!   wall allows: it comes to rest there, so small sway stays inside the
+//!   dead zone instead of being followed.
+//!
+//! A shot whose springs and goals stay inside the picture moves exactly as
+//! it would without walls. What is left: a centre that reaches a wall
+//! faster than the wall moves (a long reframe that zooms in toward an edge)
+//! slows to the wall's speed in one step, so the pan eases off abruptly
+//! where it used to show the outside of the picture.
 
 use ac_core::{Extent, Point, Preset, Rect};
 use serde::{Deserialize, Serialize};
 
-use crate::compose::{Composition, SubjectGeometry, compose_subject};
+use crate::compose::{Composition, SubjectGeometry, compose_subject, height_per_width, max_width};
 use crate::person::HeadMemory;
 use crate::spring::Spring;
 
@@ -96,6 +162,62 @@ const RELEASE_RATIO: f64 = 0.25;
 /// zoom" verdict keeps its last value; see the module docs.
 pub const LIMIT_HYSTERESIS: f64 = 0.05;
 
+/// The stretch of one axis the source picture leaves the crop, with a wall
+/// at either end; see "Picture edges" in the module docs.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    /// The lowest value allowed.
+    lo: f64,
+    /// The highest value allowed; never below `lo`.
+    hi: f64,
+    /// Speed at which both walls close in on the middle of the room, in
+    /// units per second: positive while the crop grows, negative while it
+    /// shrinks, zero for walls that stand.
+    closing: f64,
+}
+
+impl Room {
+    /// The room of the log-width: nothing wider than `widest`, the widest
+    /// crop the picture holds. There is no wall on the narrow side: how far
+    /// a shot may zoom in is the target's business ([`mod@crate::compose`]).
+    fn of_log_width(widest: f64) -> Self {
+        Self {
+            lo: f64::NEG_INFINITY,
+            hi: widest.ln(),
+            closing: 0.0,
+        }
+    }
+
+    /// The room of the centre of a crop that reaches `half` of the picture
+    /// to either side of it, while `half` grows by `closing` per second. A
+    /// crop as large as the picture has one place to be, the middle.
+    fn of_centre(half: f64, closing: f64) -> Self {
+        let half = half.min(0.5);
+        Self {
+            lo: half,
+            hi: 1.0 - half,
+            closing,
+        }
+    }
+
+    /// The value in the room nearest to `value`.
+    fn nearest(&self, value: f64) -> f64 {
+        value.max(self.lo).min(self.hi)
+    }
+
+    /// Puts `spring` back in the room if it left: at the wall it crossed,
+    /// travelling into that wall no faster than the wall itself moves.
+    fn confine(&self, spring: &mut Spring) {
+        if spring.value < self.lo {
+            spring.value = self.lo;
+            spring.velocity = spring.velocity.max(self.closing);
+        } else if spring.value > self.hi {
+            spring.value = self.hi;
+            spring.velocity = spring.velocity.min(-self.closing);
+        }
+    }
+}
+
 /// One axis with dead-zone hysteresis.
 #[derive(Debug, Clone, Copy)]
 struct Axis {
@@ -117,8 +239,10 @@ impl Axis {
         }
     }
 
-    /// Updates the goal if the target left the band, then steps the spring.
-    fn step(&mut self, target: Option<f64>, band: f64, max_speed: f64, dt: f64) {
+    /// Updates the goal if the target left the band, steps the spring and
+    /// keeps it in `room`. A moving axis comes to rest near its goal, or
+    /// near the wall of `room` that keeps it from its goal.
+    fn step(&mut self, target: Option<f64>, band: f64, max_speed: f64, dt: f64, room: &Room) {
         if let Some(target) = target {
             let error = (target - self.spring.value).abs();
             if !self.moving && error > band {
@@ -130,7 +254,9 @@ impl Axis {
         }
         self.spring.max_speed = max_speed;
         self.spring.step(self.goal, dt);
-        if self.moving && (self.goal - self.spring.value).abs() < band * RELEASE_RATIO {
+        room.confine(&mut self.spring);
+        let reachable = room.nearest(self.goal);
+        if self.moving && (reachable - self.spring.value).abs() < band * RELEASE_RATIO {
             self.moving = false;
         }
     }
@@ -161,24 +287,27 @@ pub struct ShotFramer {
 }
 
 impl ShotFramer {
-    /// A framer resting at `initial`.
+    /// A framer resting at `initial`, moved inside the source picture if it
+    /// is not (narrowed to the widest crop the picture holds, then shifted);
+    /// see "Picture edges" in the module docs.
     pub fn new(
         config: FramerConfig,
         initial: Composition,
         source_aspect: f64,
         output_aspect: f64,
     ) -> Self {
+        let width = initial.width.min(max_width(source_aspect, output_aspect));
+        let half_w = width / 2.0;
+        let half_h = half_w * height_per_width(source_aspect, output_aspect);
+        let x = Room::of_centre(half_w, 0.0).nearest(initial.center.x);
+        let y = Room::of_centre(half_h, 0.0).nearest(initial.center.y);
         Self {
             config,
             source_aspect,
             output_aspect,
-            x: Axis::new(initial.center.x, config.pan_half_life, f64::INFINITY),
-            y: Axis::new(initial.center.y, config.pan_half_life, f64::INFINITY),
-            log_w: Axis::new(
-                initial.width.ln(),
-                config.zoom_half_life,
-                config.max_zoom_speed,
-            ),
+            x: Axis::new(x, config.pan_half_life, f64::INFINITY),
+            y: Axis::new(y, config.pan_half_life, f64::INFINITY),
+            log_w: Axis::new(width.ln(), config.zoom_half_life, config.max_zoom_speed),
             limited_by_zoom: initial.limited_by_zoom,
             zoom_fit: initial.zoom_fit,
             head: HeadMemory::new(),
@@ -214,7 +343,8 @@ impl ShotFramer {
         self.head.get()
     }
 
-    /// The current crop.
+    /// The current crop; inside the source picture (see "Picture edges" in
+    /// the module docs).
     pub fn current(&self) -> Composition {
         Composition {
             center: Point {
@@ -228,7 +358,8 @@ impl ShotFramer {
     }
 
     /// Advances by `dt` seconds. `target` is the ideal crop for this frame, or
-    /// `None` when the subject was not observed.
+    /// `None` when the subject was not observed. The crop returned lies
+    /// inside the source picture, like every [`current`](Self::current) one.
     pub fn step(&mut self, target: Option<Composition>, dt: f64) -> Composition {
         if let Some(t) = target {
             self.zoom_fit = t.zoom_fit;
@@ -238,27 +369,35 @@ impl ShotFramer {
                 self.limited_by_zoom = false;
             }
         }
+        let ratio = height_per_width(self.source_aspect, self.output_aspect);
+        let widest = max_width(self.source_aspect, self.output_aspect);
         let width = self.current().width;
-        let height = width * self.source_aspect / self.output_aspect;
+        let height = width * ratio;
         let pan_speed = self.config.max_pan_speed * width;
         let c = &self.config;
+        // The zoom first: the width it leaves is the room the centre has.
+        self.log_w.step(
+            target.map(|t| t.width.ln()),
+            (1.0 + c.dead_zone_zoom).ln(),
+            c.max_zoom_speed,
+            dt,
+            &Room::of_log_width(widest),
+        );
+        let half_w = self.log_w.spring.value.exp() / 2.0;
+        let closing = half_w * self.log_w.spring.velocity;
         self.x.step(
             target.map(|t| t.center.x),
             c.dead_zone_x * width,
             pan_speed,
             dt,
+            &Room::of_centre(half_w, closing),
         );
         self.y.step(
             target.map(|t| t.center.y),
             c.dead_zone_y * height,
             pan_speed,
             dt,
-        );
-        self.log_w.step(
-            target.map(|t| t.width.ln()),
-            (1.0 + c.dead_zone_zoom).ln(),
-            c.max_zoom_speed,
-            dt,
+            &Room::of_centre(half_w * ratio, closing * ratio),
         );
         self.current()
     }
