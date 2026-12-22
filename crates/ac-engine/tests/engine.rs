@@ -309,6 +309,7 @@ fn start_reports_unusable_setups() {
         use_coreml: None,
         people_first: None,
         person_threshold: None,
+        tiles: None,
     };
     assert!(matches!(
         Engine::start_with(owl, fast_time()),

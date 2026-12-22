@@ -9,16 +9,50 @@
 //! ([`DetectorSettings::score_floor`]), whether one process serves every
 //! source ([`DetectorSettings::is_shared`]) and whether it sees actions
 //! ([`DetectorSettings::sees_actions`]).
+//!
+//! # Tiles
+//!
+//! OWLv2's `tiles` key says whether a pass also looks at magnified tiles of
+//! a wide frame (`ac_vision::owl::tiles`): `"auto"` or `"off"`. A table
+//! without the key is read as `"auto"`, so studio files written before the
+//! key existed gain it: small and distant subjects are found, at one more
+//! inference per tile (three per pass instead of one for a 16:9 source).
+//! Any other value fails the load with a message naming the key
+//! ([`read_tiles`]). The synthetic and sidecar kinds have no such key: with
+//! them it is an unknown field, like any typo. (`"none"` reads no key at
+//! all, so it does not notice this one either.)
 
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use ac_vision::owl::tiles::Tiling;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use super::SidecarSettings;
 
 /// Default score of the synthetic detector.
 fn default_score() -> f32 {
     0.9
+}
+
+/// Reads OWLv2's `tiles` key: `"auto"` or `"off"`, or nothing (JSON's
+/// `null`) for a key left out.
+///
+/// Written by hand for its error. The `[detector]` table is told apart by
+/// its `kind`, so serde reads the whole table before any of its keys, and
+/// an error in a key is then reported at the table's first line, not at
+/// the key's. The message therefore names the key itself and says what it
+/// takes and what it found.
+fn read_tiles<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Tiling>, D::Error> {
+    match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(mode)) if mode == "auto" => Ok(Some(Tiling::Auto)),
+        Some(Value::String(mode)) if mode == "off" => Ok(Some(Tiling::Off)),
+        Some(other) => Err(D::Error::custom(format!(
+            "detector.tiles must be \"auto\" or \"off\", not {other}"
+        ))),
+    }
 }
 
 /// The open-vocabulary detector used for discovery on every source.
@@ -60,6 +94,12 @@ pub enum DetectorSettings {
         /// Lowest "a person" score kept when matching people first.
         #[serde(default)]
         person_threshold: Option<f32>,
+        /// Whether a pass also looks at magnified tiles of a wide frame,
+        /// which finds small and distant subjects at one more inference
+        /// per tile: `"auto"` (also when the key is absent) or `"off"`.
+        /// See "Tiles" in the module docs.
+        #[serde(default, deserialize_with = "read_tiles")]
+        tiles: Option<Tiling>,
     },
     /// A detector in its own process (SAM 3.1 on MLX first), started once
     /// and shared by every source; see [`SidecarSettings`].

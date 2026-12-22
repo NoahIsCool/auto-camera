@@ -14,7 +14,8 @@
 //! It has three tabs, each a form of its own that knows the value it opened
 //! on: [`sound`] (the video's own sound, an audio device picked from the
 //! list macOS reports, an audio file, or none), [`detector`] (off, OWLv2 or
-//! SAM 3.1, each greyed with the reason when this machine cannot run it)
+//! SAM 3.1, each greyed with the reason when this machine cannot run it,
+//! and whether OWLv2 also looks closer for small or far-away subjects)
 //! and [`output`] (picture size, frame rate, bitrate, encoder, and the
 //! stream address and recording file to remember). What the machine has is
 //! handed in as the panel opens ([`Facts`]), except the audio devices,
@@ -130,7 +131,7 @@ impl Panel {
         Self {
             tab: Tab::Sound,
             sound: sound::Form::new(&now.sound, facts.video, lister),
-            detector: detector::Form::new(now.detector, facts.detectors),
+            detector: detector::Form::new(now.detector, now.look_closer, facts.detectors),
             output: output::Form::new(&now.output),
             stored: now,
             error: None,
@@ -160,6 +161,7 @@ impl Panel {
         let settings = Settings {
             sound: self.sound.value().map_err(|e| named(Tab::Sound, e))?,
             detector: self.detector.value().map_err(|e| named(Tab::Detector, e))?,
+            look_closer: self.detector.look_closer(),
             output: self.output.value().map_err(|e| named(Tab::Output, e))?,
         };
         if settings == self.stored {

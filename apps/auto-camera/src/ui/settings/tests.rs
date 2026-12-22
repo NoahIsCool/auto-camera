@@ -78,6 +78,7 @@ fn stored() -> Settings {
     Settings {
         sound: Sound::Silent,
         detector: Detector::Off,
+        look_closer: true,
         output: Output {
             width: 1920,
             height: 1080,
@@ -234,6 +235,131 @@ fn a_test_pattern_studio_keeps_its_own_detector_in_the_list() {
     h.run_steps(2);
     h.get_by_label(detector::SYNTHETIC);
     assert_eq!(h.state().panel.detector.value(), Ok(Detector::Synthetic));
+}
+
+/// Whether OWLv2's "look closer" switch is ticked, as the form shows it;
+/// `None` when it is not shown.
+fn look_closer_ticked(h: &Harness<'_, Form>) -> Option<bool> {
+    let switch = h.query_by_label(detector::LOOK_CLOSER)?;
+    let ticked = switch.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    Some(ticked)
+}
+
+#[test]
+fn owl_offers_to_look_closer_and_no_other_detector_does() {
+    let mut h = harness(stored(), facts(), two);
+    h.get_by_label("Detector").click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), None, "no detector, no switch");
+    // Chosen, OWLv2 shows it ticked: looking closer is on unless turned
+    // off, and what it costs is said under it.
+    h.get_by_label(detector::OWL).click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), Some(true));
+    h.get_by_label(detector::LOOK_CLOSER_HINT);
+    let owl = Settings {
+        detector: Detector::Owl,
+        ..stored()
+    };
+    assert!(owl.look_closer);
+    assert_eq!(h.state().panel.settings(), Ok(owl.clone()));
+    // Unticked, it is part of what Apply gives.
+    h.get_by_label(detector::LOOK_CLOSER).click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), Some(false));
+    let whole_only = Settings {
+        look_closer: false,
+        ..owl
+    };
+    assert_eq!(h.state().panel.settings(), Ok(whole_only.clone()));
+    h.get_by_label(APPLY).click();
+    h.run_steps(2);
+    assert_eq!(h.state().action, Some(Action::Apply(whole_only.clone())));
+    // SAM 3.1 has no such switch: it goes, and SAM is given as the studio
+    // file reads a detector without one.
+    h.get_by_label(detector::SAM).click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), None);
+    let sam = Settings {
+        detector: Detector::Sam,
+        ..stored()
+    };
+    assert!(sam.look_closer);
+    assert_eq!(h.state().panel.settings(), Ok(sam));
+    // Back on OWLv2 the switch is as it was left.
+    h.get_by_label(detector::OWL).click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), Some(false));
+    assert_eq!(h.state().panel.settings(), Ok(whole_only));
+    // And back on no detector nothing has changed, whatever the switch
+    // last showed.
+    h.get_by_label(detector::OFF).click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), None);
+    assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+    assert!(h.get_by_label(APPLY).accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_look_closer_switch_opens_as_the_studio_has_it_and_is_a_change_alone() {
+    // A studio whose OWLv2 has it turned off opens unticked, on any tab.
+    let now = Settings {
+        detector: Detector::Owl,
+        look_closer: false,
+        ..stored()
+    };
+    let mut h = harness(now.clone(), facts(), two);
+    assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+    h.get_by_label("Detector").click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), Some(false));
+    assert!(h.get_by_label(APPLY).accesskit_node().is_disabled());
+    // Ticking it is a change by itself, and unticking it again is none.
+    h.get_by_label(detector::LOOK_CLOSER).click();
+    h.run_steps(2);
+    let closer = Settings {
+        look_closer: true,
+        ..now.clone()
+    };
+    assert_eq!(h.state().panel.settings(), Ok(closer.clone()));
+    assert!(!h.get_by_label(APPLY).accesskit_node().is_disabled());
+    h.get_by_label(APPLY).click();
+    h.run_steps(2);
+    assert_eq!(h.state().action, Some(Action::Apply(closer)));
+    h.get_by_label(detector::LOOK_CLOSER).click();
+    h.run_steps(2);
+    assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+
+    // The studio's own OWLv2 keeps its switch on a machine that cannot run
+    // OWLv2, as it can be kept there.
+    let cannot = Facts {
+        detectors: Detectors {
+            owl: Err(NO_OWL.into()),
+            sam: Ok(()),
+        },
+        video: true,
+    };
+    let mut h = harness(now.clone(), cannot, two);
+    h.get_by_label("Detector").click();
+    h.run_steps(2);
+    assert_eq!(look_closer_ticked(&h), Some(false));
+    h.get_by_label(detector::LOOK_CLOSER).click();
+    h.run_steps(2);
+    assert_eq!(h.state().panel.detector.value(), Ok(Detector::Owl));
+    assert!(h.state().panel.settings().is_ok_and(|s| s.look_closer));
+
+    // A studio on SAM 3.1 or the test pattern has no switch to show.
+    for detector in [Detector::Sam, Detector::Synthetic] {
+        let now = Settings {
+            detector,
+            ..stored()
+        };
+        let mut h = harness(now, facts(), two);
+        h.get_by_label("Detector").click();
+        h.run_steps(2);
+        assert_eq!(look_closer_ticked(&h), None, "{detector:?}");
+        assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+    }
 }
 
 #[test]

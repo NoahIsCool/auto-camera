@@ -17,10 +17,22 @@
 //! studio can use; the tab shows it when the studio has it and never offers
 //! it otherwise.
 //!
+//! OWLv2 sees the whole picture squeezed into a square, so someone far from
+//! the camera, or a small thing on the stage, is only a few dots to it and
+//! is missed. Under its choice the tab therefore has one switch,
+//! [`LOOK_CLOSER`], on unless it was turned off: each search then also
+//! goes over enlarged parts of a wide picture
+//! (`ac_vision::owl::tiles`), which finds those subjects and takes about
+//! three times as long. The switch is OWLv2's alone: it is shown only while
+//! OWLv2 is the choice, and the other detectors have nothing like it.
+//!
 //! # Invariants
 //!
 //! * The detector the studio has now can always be kept, whatever this
 //!   machine can run; a different one is only given when it can run here.
+//! * [`Form::look_closer`] is `true` whenever the choice is not OWLv2,
+//!   whatever the switch last showed, as the studio file reads for such a
+//!   detector: a detector without the switch never differs in it.
 
 use eframe::egui::{self, RichText, Ui};
 
@@ -35,12 +47,21 @@ pub const OWL: &str = "OWLv2";
 pub const SAM: &str = "SAM 3.1";
 /// The label of the test pattern's own detector.
 pub const SYNTHETIC: &str = "Test pattern";
+/// The label of OWLv2's switch for small and distant subjects.
+pub const LOOK_CLOSER: &str = "Look closer for small or far-away subjects (slower)";
+/// What [`LOOK_CLOSER`] does and costs, under it.
+pub const LOOK_CLOSER_HINT: &str = "Also searches enlarged parts of a wide picture, so each \
+                                    search takes about three times as long.";
 
 /// The Detector tab's form; see the module docs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
     /// The detector chosen.
     pub choice: Detector,
+    /// What OWLv2's switch shows: whether it also looks closer. It is kept
+    /// while another detector is the choice, for when OWLv2 is chosen
+    /// again; [`Form::look_closer`] is the value the form gives.
+    closer: bool,
     /// The detector the studio file has now.
     stored: Detector,
     /// Whether each detector can run here.
@@ -58,14 +79,23 @@ fn words(detector: Detector) -> (&'static str, &'static str) {
 }
 
 impl Form {
-    /// A form opened on `now`, the studio's detector, given which
-    /// `detectors` can run here.
-    pub fn new(now: Detector, detectors: Detectors) -> Self {
+    /// A form opened on `now`, the studio's detector, and on whether it
+    /// looks closer (`look_closer`, which is `true` for a detector without
+    /// the switch), given which `detectors` can run here.
+    pub fn new(now: Detector, look_closer: bool, detectors: Detectors) -> Self {
         Self {
             choice: now,
+            closer: look_closer,
             stored: now,
             detectors,
         }
+    }
+
+    /// Whether the detector the form holds looks closer for small or
+    /// far-away subjects: OWLv2's switch, and `true` for every other
+    /// detector (see the module's invariants).
+    pub fn look_closer(&self) -> bool {
+        self.choice != Detector::Owl || self.closer
     }
 
     /// Whether `detector` can be chosen, with the reason when it cannot:
@@ -113,11 +143,26 @@ impl Form {
             if let Err(why) = &offered {
                 super::reason(ui, why);
             }
+            if detector == Detector::Owl && self.choice == Detector::Owl {
+                self.show_look_closer(ui);
+            }
         }
         ui.add_space(8.0);
         super::hint(
             ui,
             "The detector looks for the people and things your prompts describe.",
         );
+    }
+
+    /// OWLv2's switch and what it costs, indented under OWLv2's choice.
+    fn show_look_closer(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.vertical(|ui| {
+                ui.checkbox(&mut self.closer, LOOK_CLOSER);
+                // Indented once more, to line up with the switch's label.
+                super::reason(ui, LOOK_CLOSER_HINT);
+            });
+        });
     }
 }

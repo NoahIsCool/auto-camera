@@ -10,6 +10,8 @@ use ac_engine::{DetectorSettings, EncoderSetting, StudioConfig};
 use super::*;
 use crate::setup::{Device, Output, SAM_EXAMPLE, Sound, TEMPLATE};
 
+mod look_closer;
+
 /// The studio's folder.
 const DIR: &str = "/s";
 

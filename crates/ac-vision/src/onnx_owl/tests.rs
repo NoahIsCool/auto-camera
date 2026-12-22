@@ -2,6 +2,15 @@
 //! `tests/fixtures/owl` (see `make_fixtures.py` there). They need ONNX
 //! Runtime, which the `onnx` feature provides, but no model download; they
 //! skip when the fixtures are missing.
+//!
+//! The fixture graphs answer with the same four boxes whatever they are
+//! shown, so every view of a tiled pass "finds" them again in its own place.
+//! The tests of the detector's plumbing therefore turn tiles off
+//! ([`config`]) and check the one whole-frame inference; the tiled tests
+//! ([`tiled_config`]) check that every view reaches the session with its own
+//! pixels and that its boxes come back mapped and merged. What a tile does
+//! to real subjects (the edge rule, the merge of one subject seen twice) is
+//! tested without a session in `crate::owl::pass`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +19,13 @@ use std::time::Duration;
 use ac_core::{QueryId, Rect, SourceId};
 
 use super::*;
+use crate::owl::tiles::{Tiles, Tiling};
+use crate::owl::{CLIP_MEAN, CLIP_STD, PAD_VALUE, sigmoid};
 
+mod tiled;
+
+/// The folder of the synthetic graphs, or `None` (with a note) when they are
+/// not there.
 fn fixtures() -> Option<PathBuf> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/owl");
     if dir.join("combined.onnx").is_file() {
@@ -21,13 +36,24 @@ fn fixtures() -> Option<PathBuf> {
     }
 }
 
-/// The fixtures' configuration, returning each prompt's own boxes.
+/// The fixtures' configuration, returning each prompt's own boxes from one
+/// whole-frame inference per pass (tiles off; see the module docs).
 fn config() -> OwlConfig {
     OwlConfig {
         input_size: 32,
         use_coreml: false,
         people_first: false,
+        tiles: Tiling::Off,
         ..OwlConfig::default()
+    }
+}
+
+/// The fixtures' configuration with tiles on, as by default: a 64x32 frame
+/// is looked at whole and through three 32 px tiles, at x 0, 16 and 32.
+fn tiled_config() -> OwlConfig {
+    OwlConfig {
+        tiles: Tiling::Auto,
+        ..config()
     }
 }
 
@@ -39,12 +65,14 @@ fn people_config() -> OwlConfig {
     }
 }
 
+/// The one-graph export in `dir`.
 fn combined(dir: &Path) -> OwlModel {
     OwlModel::Combined {
         model: dir.join("combined.onnx"),
     }
 }
 
+/// The text encoder and detector export in `dir`.
 fn split(dir: &Path) -> OwlModel {
     OwlModel::Split {
         text_encoder: dir.join("text_encoder.onnx"),
@@ -54,20 +82,26 @@ fn split(dir: &Path) -> OwlModel {
 
 /// A 64x32 frame of one grey level.
 fn frame(level: u8) -> VideoFrame {
-    let data: Vec<u8> = (0..64 * 32)
-        .flat_map(|_| [level, level, level, 255])
+    sized(64, 32, |_| level)
+}
+
+/// A `w x h` grey frame whose level is a function of the column.
+fn sized(w: u32, h: u32, level: impl Fn(u32) -> u8) -> VideoFrame {
+    let data: Vec<u8> = (0..h)
+        .flat_map(|_| (0..w).flat_map(|x| [level(x), level(x), level(x), 255]))
         .collect();
     VideoFrame::new(
         SourceId("cam".into()),
         0,
         Duration::ZERO,
-        64,
-        32,
+        w,
+        h,
         Arc::from(data),
     )
     .unwrap()
 }
 
+/// The prompts the fixtures know, one of them respelled.
 fn queries() -> Vec<PromptQuery> {
     vec![
         PromptQuery::new("p", "person"),
@@ -76,6 +110,7 @@ fn queries() -> Vec<PromptQuery> {
     ]
 }
 
+/// Whether `a` and `b` are the same box up to `f32` rounding.
 fn near(a: Rect, b: Rect) -> bool {
     [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)]
         .iter()
@@ -100,7 +135,7 @@ fn assert_expected(dets: &[Detection], bright: bool) {
         "{:?}",
         person[0].bbox
     );
-    assert!((person[0].score - crate::owl::sigmoid(3.0)).abs() < 1e-5);
+    assert!((person[0].score - sigmoid(3.0)).abs() < 1e-5);
     let guitar = by("g");
     assert_eq!(guitar.len(), 1);
     assert!(
