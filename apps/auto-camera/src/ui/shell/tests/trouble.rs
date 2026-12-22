@@ -27,7 +27,7 @@ fn text(path: &Path) -> String {
 /// Makes the studio file at `path`, in `dir`, ask for the SAM 3.1
 /// detector, whose program is not installed where the tests run: the file
 /// loads, and its engine does not start.
-fn ask_for_sam(path: &Path, dir: &Path) {
+pub(super) fn ask_for_sam(path: &Path, dir: &Path) {
     let now = setup::current_settings(&text(path), dir);
     let wanted = setup::Settings {
         detector: Detector::Sam,

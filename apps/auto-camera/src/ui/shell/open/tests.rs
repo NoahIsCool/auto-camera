@@ -1,5 +1,6 @@
-//! Tests of what a launch opens: the studio read with its show target, and
-//! the studio file the window may change when nothing could be read.
+//! Tests of what a launch opens: the studio read with its show target,
+//! the operator's saved show laid over it on a launch that named nothing,
+//! and the studio file the window may change when nothing could be read.
 
 use std::path::PathBuf;
 
@@ -59,6 +60,163 @@ fn named(config: &Path) -> Launch {
         config: config.to_owned(),
         demo: false,
         plain: false,
+    }
+}
+
+/// A launch that named nothing, whose own studio is `config`.
+fn plain(config: &Path) -> Launch {
+    Launch {
+        plain: true,
+        ..named(config)
+    }
+}
+
+/// Where the show of the studio file `studio` is saved by default, with
+/// shows in `shows`.
+fn saved_at(studio: &Path, shows: &Path) -> PathBuf {
+    let found = load(&named(studio), None, Ok(shows.to_owned())).unwrap();
+    found.show.unwrap().path
+}
+
+/// Writes at `path` a show over the studio file `studio`: one prompt, and
+/// the director on Auto.
+fn write_show(path: &Path, studio: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = format!(
+        "show = 1\nstudio = {:?}\n\n[[queries]]\nname = \"Pastor\"\n\
+         prompt = \"a pastor\"\n\n[director]\nmode = \"auto\"\n",
+        studio.display().to_string()
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+/// The names of the queries `found` opened with.
+fn queries(found: &Found) -> Vec<&str> {
+    let queries = &found.loaded.config.queries;
+    queries.iter().map(|q| q.name.as_str()).collect()
+}
+
+#[test]
+fn a_launch_that_named_nothing_opens_the_show_saved_for_its_studio() {
+    let dir = Folder::new("open-saved");
+    let path = dir.studio("hall.toml");
+    let shows = dir.0.join("shows");
+    // Nothing saved yet: the studio as its file has it, and nothing to say.
+    let found = load(&plain(&path), None, Ok(shows.clone())).unwrap();
+    assert_eq!(found.path, path);
+    assert!(!found.loaded.show && found.notes.is_empty());
+    assert!(queries(&found).is_empty());
+    let show = found.show.unwrap().path;
+    assert_eq!(show, saved_at(&path, &shows));
+
+    // Saved: the show is laid over the studio, as --config on it would
+    // open it, the window says so, and Save show writes back to it.
+    write_show(&show, &path);
+    let found = load(&plain(&path), None, Ok(shows.clone())).unwrap();
+    assert_eq!(found.path, show);
+    assert!(found.loaded.show);
+    assert_eq!(queries(&found), ["Pastor"]);
+    assert_eq!(found.notes, [SHOW_REOPENED]);
+    let target = found.show.as_ref().unwrap();
+    assert_eq!(target.path, show);
+    assert!(show::same_file(&target.studio, &path));
+    assert_eq!(target.base.queries.len(), 0, "the studio file's own");
+    let as_config = load(&named(&show), None, Ok(shows)).unwrap();
+    assert_eq!(found.loaded.config, as_config.loaded.config);
+    // The file the window changes is the studio under the show.
+    let file = Opened::found(found, false).file.unwrap();
+    assert!(show::same_file(&file, &path), "{}", file.display());
+}
+
+#[test]
+fn a_launch_that_named_its_config_or_its_show_file_opens_what_it_named() {
+    let dir = Folder::new("open-saved-named");
+    let path = dir.studio("hall.toml");
+    let shows = dir.0.join("shows");
+    write_show(&saved_at(&path, &shows), &path);
+    // --config on the studio file: that file alone.
+    let found = load(&named(&path), None, Ok(shows.clone())).unwrap();
+    assert!(!found.loaded.show && found.notes.is_empty());
+    assert!(queries(&found).is_empty());
+    // --demo: the demo alone, whatever was saved under its name.
+    let demo = Launch {
+        demo: true,
+        ..named(&path)
+    };
+    let found = load(&demo, None, Ok(shows.clone())).unwrap();
+    assert!(!found.loaded.show && found.notes.is_empty());
+    // --save-show names where this run's show goes: nothing else is
+    // opened in its place.
+    let asked = dir.0.join("sunday.show.toml");
+    let found = load(&plain(&path), Some(&asked), Ok(shows)).unwrap();
+    assert!(!found.loaded.show && found.notes.is_empty());
+    assert_eq!(found.show.unwrap().path, asked);
+}
+
+#[test]
+fn a_file_that_is_not_this_studios_show_is_left_alone_without_a_word() {
+    let dir = Folder::new("open-saved-other");
+    let path = dir.studio("hall.toml");
+    let other = dir.studio("school.toml");
+    let shows = dir.0.join("shows");
+    let show = saved_at(&path, &shows);
+    // The show of another studio file, under this one's name.
+    write_show(&show, &other);
+    let found = load(&plain(&path), None, Ok(shows.clone())).unwrap();
+    assert_eq!(found.path, path);
+    assert!(!found.loaded.show && found.notes.is_empty());
+    assert!(queries(&found).is_empty());
+    // A show that names no studio, and a file that is no show.
+    for text in [
+        "show = 1\n",
+        "not = \"a show\"\n",
+        "neither toml = = nor a show\n",
+    ] {
+        std::fs::write(&show, text).unwrap();
+        let found = load(&plain(&path), None, Ok(shows.clone())).unwrap();
+        assert!(!found.loaded.show && found.notes.is_empty(), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(&show).unwrap(),
+            text,
+            "left as it is"
+        );
+    }
+    // No folder for shows at all: the studio opens, and nothing is said
+    // at the launch (Save show says it when it is pressed).
+    let found = load(&plain(&path), None, Err("no home folder".into())).unwrap();
+    assert!(found.notes.is_empty() && found.show.is_err());
+}
+
+#[test]
+fn a_saved_show_that_does_not_open_is_left_out_with_the_reason() {
+    let dir = Folder::new("open-saved-broken");
+    let path = dir.studio("hall.toml");
+    let shows = dir.0.join("shows");
+    let show = saved_at(&path, &shows);
+    std::fs::create_dir_all(&shows).unwrap();
+    let studio = format!("studio = {:?}\n", path.display().to_string());
+    // One a newer build wrote, and one whose prompt no longer passes the
+    // checks every config meets.
+    let newer = format!("show = 99\n{studio}");
+    let unfit = format!("show = 1\n{studio}\n[[queries]]\nname = \"Pastor\"\nprompt = \"\"\n");
+    for (text, reason) in [(newer, "newer"), (unfit, "prompt")] {
+        std::fs::write(&show, &text).unwrap();
+        let found = load(&plain(&path), None, Ok(shows.clone())).unwrap();
+        // The studio opens as its own file has it, saving where it would.
+        assert_eq!(found.path, path, "{text}");
+        assert!(!found.loaded.show);
+        assert!(queries(&found).is_empty());
+        assert_eq!(found.show.as_ref().unwrap().path, show);
+        // The window says so in its own plain sentence; the loader's
+        // reason, which speaks of schemas and files, is for the log.
+        assert_eq!(found.notes, [SHOW_LEFT_OUT]);
+        let why = saved(found.show.as_ref().unwrap()).unwrap().unwrap_err();
+        assert!(why.contains(reason), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(&show).unwrap(),
+            text,
+            "left as it is"
+        );
     }
 }
 

@@ -34,7 +34,8 @@ window) or tick the cameras macOS lists, and Open studio writes
 `config/show.toml` from `config/file-source.example.toml` and starts.
 
 You never need to edit that file: everything an operator chooses is in the
-window's header.
+window's header, and what **Save show** saved (the prompts, the director's
+mode, the transition) is back the next time the app starts.
 
 - **Sources…** opens the same picker later, to switch to another file or
   set of cameras.
@@ -851,6 +852,16 @@ The write goes to a temp file beside the target, readable by its owner
 only (`0600`), synced, then renamed over the target, so a failed save
 leaves the previous show as it was. The status bar says where the show
 went, or why it did not.
+
+A saved show comes back by itself. A launch that names nothing (no
+`--config`, no `--demo`, no `--save-show`) opens your studio with the show
+last saved for it laid over it, as `--config` on that show file would,
+says so once in the status bar, and saves back to the same file; a show
+is opened only for the studio file it names. A saved show that no longer
+opens (one a newer build wrote, or one that does not fit the studio any
+more) never keeps the studio from opening: it is left out, the window says
+so, and the reason is in the log. A headless run and `--check` read the
+studio file alone, unless `--config` names a show.
 
 ## Prompts
 

@@ -33,7 +33,11 @@
 //! to the demo, which needs `--demo` ([`cli`]). The
 //! window's Save show writes the queries, director and transition to a
 //! show file (`--save-show PATH`, or a default one), which opens again as
-//! its studio file with the show laid over it. A `--save-show` path the
+//! its studio file with the show laid over it. The window of a launch
+//! that named nothing opens the default one by itself, so what the
+//! operator saved is there the next day ([`ui`]); a headless run reads
+//! the studio file alone, since a scripted run names what it runs. A
+//! `--save-show` path the
 //! window cannot save to (the studio file itself) is a usage error before
 //! anything starts.
 //!

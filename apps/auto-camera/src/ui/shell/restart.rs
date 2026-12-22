@@ -33,7 +33,8 @@
 //! In a window without a studio (the first run's picker, or a form opened
 //! from the trouble card) there is nothing to carry, and what opens over
 //! the file just written is what the launch asked for ([`first`]): the
-//! show `--config` named, laid over its studio file as repaired, and not
+//! show `--config` named, or the operator's saved show on a plain launch,
+//! laid over its studio file as repaired, and not
 //! that file alone. Only when the launch's config still does not load (a
 //! show that is itself at fault) does the studio file open alone, since a
 //! studio that runs is worth more than the card.
@@ -94,6 +95,7 @@ pub(super) fn apply(
         loaded,
         config,
         show,
+        notes,
     } = match read {
         Ok(read) => read,
         Err(e) => return Err(put_back(path, &saved, e)),
@@ -143,7 +145,8 @@ pub(super) fn apply(
                 new.app.retype(typed, stream, recording);
             }
             let lost = lost.then(|| NOT_CARRIED.to_owned());
-            let said = said.into_iter().chain(saved.note).chain(lost).collect();
+            let said = said.into_iter().chain(saved.note).chain(lost);
+            let said = said.chain(notes).collect();
             if let Some(text) = opening_notice(said, &loaded.warnings) {
                 new.app.raise(text, false, now);
             }
@@ -180,6 +183,9 @@ struct Read {
     /// Where it saves shows, when what was read decides that (a launch's
     /// own show); `None` to keep saving where the studio it replaces did.
     show: Option<Result<ShowTarget, String>>,
+    /// What the window says once about how it was read (the operator's
+    /// saved show laid over it).
+    notes: Vec<String>,
 }
 
 /// The studio file at `path` read as a launch reads it, and the config a
@@ -192,6 +198,7 @@ fn read(path: &Path, carry: Option<Carry<'_>>) -> Result<Read, String> {
         loaded,
         config,
         show: None,
+        notes: Vec::new(),
     })
 }
 
@@ -210,6 +217,7 @@ fn first(shell: &Shell, path: &Path) -> Result<Read, String> {
             config: found.loaded.config.clone(),
             loaded: found.loaded,
             show: Some(found.show),
+            notes: found.notes,
         }),
         _ => read(path, None),
     }

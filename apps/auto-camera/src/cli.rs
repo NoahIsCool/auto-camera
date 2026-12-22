@@ -25,7 +25,8 @@
 //! the operator's own studio, [`DEFAULT_CONFIG`], relative to the app's
 //! home, which a launch from anywhere else moves to first ([`crate::home`];
 //! the repository root under `cargo run`): a bare launch runs the real
-//! show, never a test pattern. That file is made from an example and is
+//! show, never a test pattern, and its window lays the show last saved
+//! from that studio over it. That file is made from an example and is
 //! not in git (each machine has its own cameras and paths). The synthetic
 //! demo studio needs `--demo`, which stands for `--config` [`DEMO_CONFIG`].
 //! A launch that moves home keeps the paths it was given where they were

@@ -94,6 +94,10 @@ output is live. Your prompts, the director's mode, the transition and what
 you typed in the Output panel are kept across the restart, and a change
 that does not start leaves the studio as it was.
 
+**Save show** keeps your prompts, the director's mode and the transition
+for next time: the next start opens the studio with them, and says so once
+at the bottom of the window. Nothing is saved until you press it.
+
 The demo is a synthetic camera with three moving subjects, so it shows the
 window, the switcher and the director without any setup. It is not changed
 from the window.

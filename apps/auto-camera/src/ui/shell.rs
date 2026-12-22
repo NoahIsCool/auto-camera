@@ -242,12 +242,14 @@ impl Shell {
     }
 
     /// Starts the studio `opened` at egui time `now`: its engine, and a
-    /// console that opens with the loader's warnings. When the engine does
+    /// console that opens saying how the studio was opened (its saved
+    /// show laid over it) and the loader's warnings. When the engine does
     /// not start, the window is on its trouble card instead.
     fn start(&mut self, opened: Opened, now: f64) {
         let Opened {
             config,
             warnings,
+            notes,
             show,
             file,
             base,
@@ -255,7 +257,7 @@ impl Shell {
         self.file = file;
         match self.run(Parts { config, base, show }) {
             Ok(mut studio) => {
-                if let Some(text) = restart::opening_notice(Vec::new(), &warnings) {
+                if let Some(text) = restart::opening_notice(notes, &warnings) {
                     studio.app.raise(text, false, now);
                 }
                 self.studio = Some(studio);

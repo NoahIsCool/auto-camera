@@ -1,8 +1,10 @@
 //! Tests of the window's shell: the picker before a studio, and a change
 //! of sources or settings while one runs, with what the operator did in
 //! the window carried across the restart. A window whose studio did not
-//! open is tested in [`trouble`].
+//! open is tested in [`trouble`], and the saved show that comes back on
+//! the next launch in [`saved_show`].
 
+mod saved_show;
 mod trouble;
 
 use std::path::{Path, PathBuf};
