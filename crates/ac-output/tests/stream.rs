@@ -1,6 +1,7 @@
 //! The stream against a real RTMP receiver on loopback, left alone for
 //! longer than the I/O timeout, killed and started again mid-stream, and
-//! against an ingest that accepts the connection and then says nothing
+//! against an ingest that accepts the connection and then says nothing,
+//! over RTMP and over RTMPS, whose TLS handshake is then never answered
 //! (spec M11, and M14: encoder status, visible errors).
 //!
 //! The receiver and the feed that pushes frames on time are the shared
@@ -339,15 +340,15 @@ impl Drop for SilentIngest {
     }
 }
 
-#[test]
-fn an_ingest_that_goes_silent_is_given_up_and_retried_within_ten_seconds() {
-    if !common::have_ffmpeg() {
-        return;
-    }
-    let dir = common::scratch_dir("silent");
+/// Records to a scratch directory named `name` and streams, over `scheme`
+/// (`rtmp` or `rtmps`), to an ingest that accepts and then says nothing:
+/// the stream must be given up after the I/O timeout and tried again,
+/// while the recording goes on and ffmpeg can still end by itself.
+fn stream_to_a_silent_ingest(scheme: &str, name: &str) {
+    let dir = common::scratch_dir(name);
     let path = dir.join("program.mp4");
     let ingest = SilentIngest::start();
-    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", ingest.port);
+    let url = format!("{scheme}://127.0.0.1:{}/live/{KEY}", ingest.port);
     let enc = common::start(&config(path.clone(), url)).unwrap();
     let mut feed = Feed::new(&enc);
     let started = Instant::now();
@@ -407,4 +408,23 @@ fn an_ingest_that_goes_silent_is_given_up_and_retried_within_ten_seconds() {
     );
     drop(ingest);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_ingest_that_goes_silent_is_given_up_and_retried_within_ten_seconds() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    stream_to_a_silent_ingest("rtmp", "silent");
+}
+
+#[test]
+fn an_rtmps_ingest_that_never_answers_the_handshake_is_given_up_and_retried_too() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    // The services that want RTMPS are the usual ones, and there the
+    // timeout has to reach the connection through the TLS layer: the
+    // client's hello is never answered.
+    stream_to_a_silent_ingest("rtmps", "silent-tls");
 }
