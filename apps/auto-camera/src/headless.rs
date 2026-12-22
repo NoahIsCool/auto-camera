@@ -33,6 +33,14 @@
 //!    ffmpeg runs. The output also streams when the config sets an RTMP URL.
 //! 5. **Run** for the requested time, sampling snapshots to log program
 //!    changes, the largest subject count and each shot's crop size range.
+//!    An output that stops by itself in the middle of this is the
+//!    engine's to start again (`ac_engine::output::restart`), as in a show
+//!    nobody is watching: while a restart is under way
+//!    (`OutputView::restart`) the run goes on, and counts it ([`sampler`]).
+//!    Only an output that failed for good (a start that failed at once,
+//!    which the engine does not retry) ends the run there. A run whose
+//!    time is up while the output is still down has failed too
+//!    ([`still_down`]): it would otherwise pass with nothing going out.
 //! 6. **Stop** the output and wait for the recording to be finalized, check
 //!    that every source delivered a picture at some point, then shut the
 //!    engine down, which joins every thread and reaps ffmpeg, wait for the
@@ -63,7 +71,12 @@
 //! understand, shows up in a headless run too. Snapshots are sampled every
 //! [`SAMPLE`] from the detector phase on, so two program changes closer
 //! together than that show as one, and a crop range can miss a single
-//! tick's extreme.
+//! tick's extreme. The output's part says how often it was started again
+//! (`restarts`) and why last (`restart_error`): a run that got through a
+//! restart is `ok`, and these are how a soak test learns that it had to.
+//! Every restart is a new session, with its recording in a numbered file
+//! beside the one before, so the output's other counts are those of the
+//! last session.
 //!
 //! With `--trace`, the summary's `trace` gives the lines written, one per
 //! tick, so it equals `ticks` unless the writer fell behind (`missing`);
@@ -79,11 +92,11 @@
 //! unless the writer fell behind (`missing`).
 //!
 //! This module runs the phases; the run's flags ([`HeadlessOptions`]) are
-//! in `flags`, and the summary's types in [`summary`] and its building
+//! in `flags`, what it keeps of the snapshots it samples in [`sampler`],
+//! and the summary's types in [`summary`] and its building
 //! from the run's snapshots in `report` (the sidecar's part in `sidecar`,
 //! the audio inputs' and their drift correction in `audio_inputs`).
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,17 +105,18 @@ use crate::awake;
 use crate::detections;
 use crate::signals::QuitSignal;
 use crate::trace::{self, TraceFile};
-use ac_core::{Rect, ShotId};
+use ac_core::ShotId;
 use ac_director::{CandidateKind, DirectorMode};
 use ac_engine::{
     DetectorSettings, Engine, EngineCommand, EngineHandle, EngineOptions, EngineSnapshot,
-    MonitorSettings, OutputState, StudioConfig,
+    MonitorSettings, OutputState, OutputView, StudioConfig,
 };
 use ac_output::AwakeMode;
 
 mod audio_inputs;
 mod flags;
 mod report;
+mod sampler;
 mod sidecar;
 mod summary;
 
@@ -114,6 +128,7 @@ pub use summary::{
 };
 
 use report::{Totals, failed_to_start, summarize};
+use sampler::Sampler;
 
 /// Interval between snapshot samples.
 const SAMPLE: Duration = Duration::from_millis(20);
@@ -402,21 +417,7 @@ fn drive(
             return Err(format!("the output did not start: {:?}", snap.output.state));
         }
     }
-    let end = Instant::now() + Duration::from_secs_f64(options.seconds);
-    while Instant::now() < end {
-        std::thread::sleep(SAMPLE.min(end.saturating_duration_since(Instant::now())));
-        let snap = h.snapshot();
-        sampler.record(&snap);
-        if !snap.running {
-            return Err(failure(&h, "the engine stopped early"));
-        }
-        if quit.requested() {
-            return Err(INTERRUPTED.into());
-        }
-        if matches!(snap.output.state, OutputState::Failed(_)) {
-            return Err(format!("the output failed: {:?}", snap.output.state));
-        }
-    }
+    run_for(|| h.snapshot(), sampler, options.seconds, quit)?;
     if options.record.is_some() {
         h.send(EngineCommand::StopOutput)
             .map_err(|e| format!("cannot stop the output: {e}"))?;
@@ -431,6 +432,53 @@ fn drive(
         }
     }
     never_delivered(&h.snapshot()).map_or(Ok(()), Err)
+}
+
+/// Phase 5: samples `snapshot` every [`SAMPLE`] for `seconds` of real
+/// time, or until the engine stops, `quit`, or the output fails for good.
+/// An output that stopped by itself is waited for while the engine is
+/// starting it again; a run whose time ends before it is back has failed
+/// ([`still_down`]). See the module docs.
+fn run_for(
+    mut snapshot: impl FnMut() -> Arc<EngineSnapshot>,
+    sampler: &mut Sampler,
+    seconds: f64,
+    quit: &QuitSignal,
+) -> Result<(), String> {
+    let end = Instant::now() + Duration::from_secs_f64(seconds);
+    let mut down = None;
+    while Instant::now() < end {
+        std::thread::sleep(SAMPLE.min(end.saturating_duration_since(Instant::now())));
+        let snap = snapshot();
+        sampler.record(&snap);
+        if !snap.running {
+            return Err(failure_in(&snap, "the engine stopped early"));
+        }
+        if quit.requested() {
+            return Err(INTERRUPTED.into());
+        }
+        if matches!(snap.output.state, OutputState::Failed(_)) && snap.output.restart.is_none() {
+            return Err(format!("the output failed: {:?}", snap.output.state));
+        }
+        down = still_down(&snap.output);
+    }
+    down.map_or(Ok(()), Err)
+}
+
+/// Why a run must not end on `output` as if all were well: it stopped by
+/// itself, and the restart the engine has under way (the message says
+/// which, and after what) has not brought it back yet. `None` for an
+/// output that runs, and for one without a restart under way, which is
+/// for others to judge.
+fn still_down(output: &OutputView) -> Option<String> {
+    let restart = output.restart.as_ref()?;
+    (output.state != OutputState::Running).then(|| {
+        format!(
+            "the output was down when the run ended: it stopped by itself ({}), and restart {} \
+             had not brought it back",
+            restart.error, restart.attempt
+        )
+    })
 }
 
 /// Phase 3: samples `snapshot` until no source's detector is preparing,
@@ -470,74 +518,6 @@ fn first_wide(snap: &EngineSnapshot) -> Option<ShotId> {
         .iter()
         .find(|s| s.kind == CandidateKind::Wide && s.available)
         .map(|s| s.id.clone())
-}
-
-/// What the run loop learns from the snapshots it samples.
-#[derive(Debug, Default)]
-struct Sampler {
-    /// Newest running snapshot.
-    last: Option<Arc<EngineSnapshot>>,
-    /// Largest subject count.
-    max_subjects: usize,
-    /// Program changes seen.
-    log: Vec<(f64, String)>,
-    /// Crop size range of every shot seen, by shot id.
-    crops: HashMap<String, CropRange>,
-    /// The stream's health in the newest snapshot whose output was running
-    /// (once ffmpeg has exited the stream is down by definition).
-    stream: Option<ac_output::StreamHealth>,
-}
-
-impl Sampler {
-    /// Takes in one snapshot.
-    fn record(&mut self, snap: &Arc<EngineSnapshot>) {
-        if !snap.running {
-            return;
-        }
-        self.max_subjects = self.max_subjects.max(snap.subjects.len());
-        if let Some(p) = &snap.switcher.program
-            && self.log.last().is_none_or(|(_, last)| *last != p.0)
-        {
-            self.log.push((snap.media_time.as_secs_f64(), p.0.clone()));
-        }
-        for shot in &snap.shots {
-            self.crops
-                .entry(shot.id.0.clone())
-                .and_modify(|r| r.widen(shot.crop))
-                .or_insert_with(|| CropRange::new(shot.crop));
-        }
-        if snap.output.state == OutputState::Running
-            && let Some(stream) = snap.output.stats.as_ref().and_then(|s| s.stream)
-        {
-            self.stream = Some(stream);
-        }
-        self.last = Some(snap.clone());
-    }
-}
-
-/// The smallest and largest crop width and height a shot was seen with.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct CropRange {
-    /// Narrowest and widest, as fractions of source width.
-    width: [f64; 2],
-    /// Shortest and tallest, as fractions of source height.
-    height: [f64; 2],
-}
-
-impl CropRange {
-    /// The range of a shot seen once, with `crop`.
-    fn new(crop: Rect) -> Self {
-        Self {
-            width: [crop.w, crop.w],
-            height: [crop.h, crop.h],
-        }
-    }
-
-    /// Takes in another sighting, with `crop`.
-    fn widen(&mut self, crop: Rect) {
-        self.width = [self.width[0].min(crop.w), self.width[1].max(crop.w)];
-        self.height = [self.height[0].min(crop.h), self.height[1].max(crop.h)];
-    }
 }
 
 #[cfg(test)]

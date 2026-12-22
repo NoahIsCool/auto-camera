@@ -276,7 +276,13 @@ the same as), `subjects` lists the subjects at the end with the queries
 they answer, and for a stream `output.stream` says how its connection
 stood while the output last ran (`state`, `attempt`, `stalled`,
 `bitrate_kbps`, which is `null` on an ffmpeg older than 6.0) and how often
-it was lost and opened again (`outages`, `reconnects`):
+it was lost and opened again (`outages`, `reconnects`). An output that
+stops by itself in the middle of a run is started again by the engine, as
+in the window, and the run goes on: `output.restarts` counts those
+restarts and `output.restart_error` says why the newest was needed (each
+restart records to the next free file name, and the output's other counts
+are the last session's). The run fails only when the output failed for
+good, or is still down when its time is up:
 
 ```json
 {
@@ -290,7 +296,7 @@ it was lost and opened again (`outages`, `reconnects`):
   "program": { "last": "stage/wide", "changes": 1, "log": [[0.23, "stage/wide"]] },
   "director": { "mode": "suggest", "profile": "talk", "takes": 0, "reason": "best available shot" },
   "timing": { "budget_ms": 33.33, "avg_ms": 6.52, "max_ms": 19.44, "late_ticks": 0, "skipped_ticks": 0 },
-  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0 }
+  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0, "restarts": 0 }
 }
 ```
 

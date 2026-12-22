@@ -6,10 +6,11 @@
 //! queries, output and timing from the final one, published at shutdown
 //! (the last running one when there is none); the tick and thread counts
 //! from the engine's report and the trace from its writer ([`Totals`]); and
-//! the crop ranges, the program log, the largest subject count and the
-//! stream's connection while the output ran from the [`Sampler`], since no
-//! single snapshot has them (the final one sees the stream down, as ffmpeg
-//! has exited). Measurements are rounded for reading ([`round`]). A run
+//! the crop ranges, the program log, the largest subject count, the
+//! output's restarts and the stream's connection while the output ran from
+//! the [`Sampler`], since no single snapshot has them (the final one sees
+//! the stream down, as ffmpeg has exited, and no restart, as the run's own
+//! stop ended it). Measurements are rounded for reading ([`round`]). A run
 //! whose engine never started still gets a summary, with the error and no
 //! snapshots ([`failed_to_start`]).
 
@@ -21,11 +22,12 @@ use ac_engine::EngineSnapshot;
 use ac_output::{StreamHealth, StreamState};
 
 use super::audio_inputs::audio_input_summaries;
+use super::sampler::{CropRange, Sampler};
 use super::sidecar::sidecar_summary;
 use super::{
-    CropRange, DetectionsSummary, DirectorSummary, HeadlessOptions, LoudnessSummary, MatchSummary,
-    OutputSummary, ProgramSummary, QuerySummary, Sampler, ShotSummary, SourceSummary,
-    StreamSummary, SubjectSummary, Summary, TimingSummary, TraceSummary,
+    DetectionsSummary, DirectorSummary, HeadlessOptions, LoudnessSummary, MatchSummary,
+    OutputSummary, ProgramSummary, QuerySummary, ShotSummary, SourceSummary, StreamSummary,
+    SubjectSummary, Summary, TimingSummary, TraceSummary,
 };
 
 /// Counters from the engine report and the trace writer.
@@ -222,6 +224,8 @@ pub(super) fn summarize(
                 .map(|st| st.encoder.ffmpeg_name().to_owned()),
             exit_code: o.stats.as_ref().and_then(|st| st.exit_code),
             last_error: o.stats.as_ref().and_then(|st| st.last_error.clone()),
+            restarts: sampler.restarts,
+            restart_error: sampler.restart_error.clone(),
             stream: stream_summary(sampler.stream, o.stats.as_ref().and_then(|st| st.stream)),
         }
     });
