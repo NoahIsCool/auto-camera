@@ -1,6 +1,13 @@
 //! Tests of the window's shell: the picker before a studio, and a change
 //! of sources or settings while one runs, with what the operator did in
-//! the window carried across the restart.
+//! the window carried across the restart. A window whose studio did not
+//! open is tested in [`trouble`], the saved show that comes back on
+//! the next launch in [`saved_show`], and the notice a frame ahead of a
+//! restart in [`busy`].
+
+mod busy;
+mod saved_show;
+mod trouble;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,11 +19,12 @@ use crate::testing::temp_path;
 use crate::ui::panels;
 use crate::ui::picker::{CANCEL, OPEN};
 use ac_director::DirectorMode;
-use ac_engine::{EngineCommand, EngineSnapshot, MonitorSettings, QuerySettings};
+use ac_engine::{EngineCommand, EngineSnapshot, LoadedConfig, MonitorSettings, QuerySettings};
 use ac_sources::SourceConfig;
 use ac_switcher::{Transition, TransitionKind};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use open::{DEMO_LOCKED, JSON_LOCKED};
 
 /// No cameras.
 fn none() -> Result<Vec<Camera>, String> {
@@ -53,16 +61,35 @@ impl Drop for Folder {
     }
 }
 
-/// How the shell opens studios in these tests: the window's own studio
+/// How the shell opens studios in these tests: a plain launch whose studio
 /// file would be `default.toml` in `dir`, which no test that opens another
-/// studio may write.
+/// studio may write, with shows saved in a folder of `dir`.
 fn setup(dir: &Path) -> Setup {
     Setup {
-        studio: dir.join("default.toml"),
+        launch: Launch {
+            config: dir.join("default.toml"),
+            demo: false,
+            plain: true,
+        },
         save_show: None,
+        shows: Ok(dir.join("shows")),
+        lost: None,
         options: None,
         lister: none,
         audio: no_audio,
+    }
+}
+
+/// [`setup`] for a launch that named the studio file `config`, as
+/// `--config` does.
+fn named(dir: &Path, config: &Path) -> Setup {
+    Setup {
+        launch: Launch {
+            config: config.to_owned(),
+            demo: false,
+            plain: false,
+        },
+        ..setup(dir)
     }
 }
 
@@ -104,7 +131,7 @@ fn opened(path: &Path, demo: bool) -> Start {
 /// path.
 fn hall(dir: &Path) -> (Harness<'static, Shell>, PathBuf) {
     let path = studio_file(dir);
-    let shell = Shell::new(opened(&path, false), setup(dir), QuitSignal::new()).unwrap();
+    let shell = Shell::new(opened(&path, false), named(dir, &path), QuitSignal::new());
     let mut h = harness(shell);
     h.run_steps(2);
     (h, path)
@@ -162,11 +189,191 @@ fn operated(h: &mut Harness<'_, Shell>) -> Arc<EngineSnapshot> {
     snap
 }
 
+/// The Mac's Cmd key held, as egui reports it there.
+const CMD: egui::Modifiers = egui::Modifiers {
+    alt: false,
+    ctrl: false,
+    shift: false,
+    mac_cmd: true,
+    command: true,
+};
+
+/// Draws one frame in which `key` is pressed with `modifiers` held, and
+/// returns what that frame asked of the window.
+fn press(
+    h: &mut Harness<'_, Shell>,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Vec<egui::ViewportCommand> {
+    h.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    h.step();
+    asked(h)
+}
+
+/// What the last frame asked of the window.
+fn asked(h: &Harness<'_, Shell>) -> Vec<egui::ViewportCommand> {
+    h.output().viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .clone()
+}
+
+/// The window's close button, or the close request that the window's own
+/// `Close` command comes back as: seen by the next frame.
+fn request_close(h: &mut Harness<'_, Shell>) {
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+}
+
+#[test]
+fn the_macs_quit_and_close_keys_ask_the_window_to_close() {
+    let dir = Folder::new("shell-cmd-q");
+    let (mut h, _) = hall(&dir.0);
+    for key in [egui::Key::Q, egui::Key::W] {
+        let sent = press(&mut h, key, CMD);
+        assert!(
+            sent.contains(&egui::ViewportCommand::Close),
+            "{key:?}: {sent:?}"
+        );
+    }
+    // The keys alone ask nothing, nor does Ctrl-W, which elsewhere than on
+    // a Mac deletes a word in a text field; Ctrl-Q is the quit key there.
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    for (key, modifiers) in [
+        (egui::Key::Q, egui::Modifiers::NONE),
+        (egui::Key::W, egui::Modifiers::NONE),
+        (egui::Key::W, ctrl),
+    ] {
+        let sent = press(&mut h, key, modifiers);
+        assert!(
+            !sent.contains(&egui::ViewportCommand::Close),
+            "{key:?} with {modifiers:?}: {sent:?}"
+        );
+    }
+    let sent = press(&mut h, egui::Key::Q, ctrl);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    // With a form open over the studio they still ask: the way out of the
+    // app is never behind a dialog.
+    h.get_by_label(header::SOURCES).click();
+    h.run_steps(2);
+    assert!(h.state().picking());
+    let sent = press(&mut h, egui::Key::Q, CMD);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    // The key itself stopped nothing: closing is the window's to do.
+    assert!(h.state().running());
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn the_quit_key_closes_a_window_without_a_studio_too() {
+    let dir = Folder::new("shell-cmd-q-picker");
+    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new());
+    let mut h = harness(shell);
+    h.run_steps(2);
+    let sent = press(&mut h, egui::Key::Q, CMD);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    // Nothing is live, so the close request it comes back as is let
+    // through: no frame cancels it.
+    request_close(&mut h);
+    h.step();
+    assert!(!asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    assert!(!dir.0.join("default.toml").exists(), "nothing was written");
+}
+
+#[test]
+fn the_quit_key_during_a_recording_is_asked_about_like_the_close_button() {
+    use crate::ui::close_guard::{KEEP_RUNNING, Question};
+    if !(crate::testing::have("ffmpeg") && crate::testing::have("ffprobe")) {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let dir = Folder::new("shell-cmd-q-live");
+    let (mut h, _) = hall(&dir.0);
+    let handle = app(&mut h).handle();
+    handle
+        .wait_until(Duration::from_secs(10), |s| {
+            s.shots.first().is_some_and(|w| w.available)
+        })
+        .expect("the source delivers frames");
+    let recording = dir.0.join("show.mp4");
+    handle
+        .send(EngineCommand::StartOutput {
+            rtmp_url: None,
+            record_path: Some(recording.clone()),
+        })
+        .unwrap();
+    handle
+        .wait_until(Duration::from_secs(20), |s| {
+            s.output.state == ac_engine::OutputState::Running
+        })
+        .expect("the recording runs");
+    h.run_steps(2);
+    // Cmd-Q asks the window to close; the request comes back with the
+    // next frame, which cancels it and asks the operator.
+    let sent = press(&mut h, egui::Key::Q, CMD);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    request_close(&mut h);
+    h.step();
+    assert!(asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    h.run_steps(2);
+    h.get_by_label(Question::Close.title());
+    // "Keep running" keeps the show: the engine records on.
+    h.get_by_label(KEEP_RUNNING).click();
+    h.run_steps(2);
+    assert!(h.query_by_label(Question::Close.title()).is_none());
+    let before = handle.snapshot();
+    handle
+        .wait_until(Duration::from_secs(10), |s| {
+            s.output.frames_pushed > before.output.frames_pushed
+        })
+        .expect("the recording goes on");
+    // Asked again and confirmed, the window closes itself, and its own
+    // request is let through.
+    press(&mut h, egui::Key::Q, CMD);
+    request_close(&mut h);
+    h.run_steps(3);
+    h.get_by_label(Question::Close.confirm()).click();
+    h.step();
+    assert!(asked(&h).contains(&egui::ViewportCommand::Close));
+    request_close(&mut h);
+    h.step();
+    assert!(!asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    // Closing shuts the engine down, which finishes the recording.
+    h.state_mut().shutdown();
+    let size = std::fs::metadata(&recording).map_or(0, |m| m.len());
+    assert!(size > 0, "the recording was finished");
+}
+
+#[test]
+fn leaving_the_window_stops_the_engine_and_lets_the_studio_go() {
+    // What eframe calls on every way out, the Dock's Quit included, after
+    // which the process may end without dropping the shell.
+    let dir = Folder::new("shell-exit");
+    let (mut h, _) = hall(&dir.0);
+    let handle = app(&mut h).handle();
+    assert!(handle.snapshot().running);
+    eframe::App::on_exit(h.state_mut(), None);
+    assert!(!handle.snapshot().running, "the engine was shut down");
+    assert!(!h.state().running(), "nothing is left to the shell's drop");
+    // Again changes nothing (the usual way out drops the shell next).
+    eframe::App::on_exit(h.state_mut(), None);
+    assert!(!h.state().running());
+}
+
 #[test]
 fn without_a_studio_the_picker_writes_one_and_opens_it() {
     let dir = Folder::new("shell-first-run");
     let studio = dir.0.join("default.toml");
-    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new()).unwrap();
+    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new());
     assert!(shell.picking() && !shell.running());
     assert_eq!(shell.title(), "Auto Camera · Sources");
     let mut h = harness(shell);
@@ -198,6 +405,36 @@ fn without_a_studio_the_picker_writes_one_and_opens_it() {
     h.run_steps(steps + 2);
     assert!(h.query_by_label_contains(once).is_none());
     h.get_by_label(panels::NO_DETECTOR);
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn a_window_without_a_home_says_so_above_its_first_picker_only() {
+    let dir = Folder::new("shell-lost");
+    let lost = "Auto Camera cannot find its own folder.";
+    let setup = Setup {
+        lost: Some(lost.into()),
+        ..setup(&dir.0)
+    };
+    let shell = Shell::new(Start::Picker, setup, QuitSignal::new());
+    let mut h = harness(shell);
+    h.run_steps(2);
+    h.get_by_label(lost);
+    // The picker under it works as ever.
+    let video = dir.0.join("clip.mp4");
+    std::fs::write(&video, b"x").unwrap();
+    h.state_mut().picker.as_mut().unwrap().path = video.display().to_string();
+    h.run_steps(2);
+    h.get_by_label(OPEN).click();
+    h.run_steps(2);
+    assert!(h.state().running(), "{:?}", h.state());
+    assert!(h.query_by_label(lost).is_none());
+    // Over the running studio the picker is about its sources, not about
+    // where the studio is kept.
+    h.get_by_label(header::SOURCES).click();
+    h.run_steps(2);
+    assert!(h.state().picking());
+    assert!(h.query_by_label(lost).is_none());
     h.state_mut().shutdown();
 }
 
@@ -407,13 +644,21 @@ fn the_demo_and_a_json_studio_are_not_changed_from_the_window() {
     };
     assert_eq!(file(&json, false), Err(JSON_LOCKED.into()));
 
-    let shell = Shell::new(opened(&path, true), setup(&dir.0), QuitSignal::new()).unwrap();
+    let demo = Setup {
+        launch: Launch {
+            config: path.clone(),
+            demo: true,
+            plain: false,
+        },
+        ..setup(&dir.0)
+    };
+    let shell = Shell::new(opened(&path, true), demo, QuitSignal::new());
     let mut h = harness(shell);
     h.run_steps(2);
     for button in [header::SOURCES, header::SETTINGS] {
         assert!(h.get_by_label(button).accesskit_node().is_disabled());
     }
-    assert!(h.state_mut().new_picker().is_none());
+    assert!(h.state_mut().new_picker(false).is_none());
     assert_eq!(
         h.state_mut().new_settings().unwrap_err(),
         DEMO_LOCKED.to_owned()

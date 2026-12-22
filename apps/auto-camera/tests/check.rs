@@ -11,6 +11,10 @@
 //! repository root. A relative recording path is taken from the working
 //! folder (the config's other paths from the config's folder), so the
 //! examples' `recordings/...` then names the tree's `recordings` folder.
+//! Every tree has the file-source example in its `config` folder, which
+//! makes it the app's home: a launch without `--config` then stays in the
+//! tree, and never goes looking for the studio of the checkout these tests
+//! were built in.
 //!
 //! Writing an executable while another thread forks can leave the child a
 //! writable copy of it, and executing it then fails ("text file busy"), so
@@ -62,6 +66,8 @@ impl Studio {
         ] {
             fs::create_dir_all(studio.path(dir)).unwrap();
         }
+        // What makes the tree the app's home; see the module docs.
+        studio.example("file-source.example.toml");
         for file in [
             "media/rehearsal.mp4",
             "models/owlv2-split-onnx/detector.onnx",
@@ -297,7 +303,7 @@ fn a_config_with_three_problems_lists_all_three() {
 #[test]
 fn the_default_path_gets_a_hint_only_when_nothing_is_there() {
     let studio = Studio::new("hint");
-    let hint = "cp config/file-source.example.toml config/show.toml";
+    let hint = "Start Auto Camera on its own, without --check or --headless";
     let (code, report) = stdout_of(studio.run(&["--check"]));
     assert_eq!(code, Some(2), "{report}");
     assert!(
@@ -305,7 +311,11 @@ fn the_default_path_gets_a_hint_only_when_nothing_is_there() {
         "{report}"
     );
     assert!(report.contains(hint), "{report}");
-    // The operator's studio, made from an example as the hint says.
+    // Nobody is sent to copy and edit a file: the window makes the studio.
+    for advice in ["cp ", "edit"] {
+        assert!(!report.contains(advice), "{advice:?} in {report}");
+    }
+    // The operator's studio, here a copy of the demo.
     fs::copy(
         Path::new(EXAMPLES).join("demo.toml"),
         studio.path("config/show.toml"),

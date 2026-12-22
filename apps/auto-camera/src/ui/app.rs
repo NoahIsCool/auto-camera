@@ -14,8 +14,9 @@
 //! them, but the next tick's cannot. The window repaints at about the
 //! monitor rate while the engine runs.
 //!
-//! The config's load warnings (a missing `schema` key) open the window as
-//! a notice in the status bar ([`OperatorApp::with_warnings`]). The show
+//! The config's load warnings (a missing `schema` key) open the studio as
+//! a notice in the status bar, raised by the shell with whatever else it
+//! has to say about the studio it opened ([`OperatorApp::raise`]). The show
 //! in the reply to Save show goes to the [`ShowSaver`], which writes it off
 //! this thread and raises its notice once written ([`super::save`]).
 //!
@@ -29,13 +30,22 @@
 //! platform, or one that cannot start or ends early) is noted on stderr and
 //! in the log once, from the output view ([`crate::awake::SessionNotes`]).
 //!
+//! An engine that hangs publishes nothing, so its last snapshot would be
+//! drawn as if live for good. The app therefore times the snapshots it
+//! reads ([`watchdog`]): when the newest has stayed the same for over two
+//! seconds while it says the engine runs, a red banner across the top of
+//! the window says that the engine has stopped responding, until a new
+//! snapshot comes; both changes are noted on stderr and in the log.
+//!
 //! Closing the window shuts the engine down, which finishes a running
 //! recording before the process exits; while the output is live the
 //! console asks first ([`super::close_guard`]). A termination signal
 //! (Ctrl-C in the terminal, `SIGTERM`, `SIGHUP`; [`crate::signals`]) closes
 //! the window the same way, without asking.
 
-use std::time::Duration;
+mod watchdog;
+
+use std::time::{Duration, Instant};
 
 use ac_engine::{
     CommandReply, Engine, EngineCommand, EngineHandle, PendingReply, Show, StudioConfig,
@@ -43,11 +53,12 @@ use ac_engine::{
 use eframe::egui;
 
 use super::console::{Console, Typed};
-use super::notices::{notice_for, warnings_notice};
+use super::notices::notice_for;
 use super::save::ShowSaver;
 use crate::awake::{self, SessionNotes};
 use crate::show::ShowTarget;
 use crate::signals::QuitSignal;
+use watchdog::Watchdog;
 
 /// Repaint interval while running (about 30 Hz, the monitor rate).
 const REPAINT: Duration = Duration::from_millis(30);
@@ -76,6 +87,11 @@ pub struct OperatorApp {
     log: Box<dyn FnMut(&str)>,
     /// Writes the shows Save show exports.
     saver: ShowSaver,
+    /// Says when the engine has stopped responding.
+    watchdog: Watchdog,
+    /// The time now, for the watchdog: the system's monotonic clock;
+    /// tests give readings of their own.
+    now: Box<dyn Fn() -> Instant>,
 }
 
 impl std::fmt::Debug for OperatorApp {
@@ -100,6 +116,8 @@ impl OperatorApp {
             awake: SessionNotes::default(),
             log: Box::new(awake::log),
             saver: ShowSaver::default(),
+            watchdog: Watchdog::default(),
+            now: Box::new(Instant::now),
         }
     }
 
@@ -112,15 +130,6 @@ impl OperatorApp {
     /// The same app, closing its window once `quit` is requested.
     pub fn with_quit(mut self, quit: QuitSignal) -> Self {
         self.quit = quit;
-        self
-    }
-
-    /// The same app, opening with the config's load `warnings` in the
-    /// status bar (for as long as any notice stays).
-    pub fn with_warnings(mut self, warnings: &[String]) -> Self {
-        if let Some((text, error)) = warnings_notice(warnings) {
-            self.raise(text, error, 0.0);
-        }
         self
     }
 
@@ -244,6 +253,13 @@ impl OperatorApp {
         }
         if let Some(note) = self.awake.note(&snap.output.keep_awake) {
             (self.log)(&note);
+        }
+        if let Some(change) = self.watchdog.observe(snap.tick, snap.running, (self.now)()) {
+            (self.log)(&change.note());
+        }
+        if self.watchdog.stalled() {
+            // Above the console, which draws the last snapshot as ever.
+            watchdog::banner(ui);
         }
         for command in self.console.frame(ui, &snap, raised, quitting) {
             self.post(command);

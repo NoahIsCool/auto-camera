@@ -20,7 +20,8 @@
 //! they answer, so duplicate subjects and their roles can be told apart
 //! without a contact sheet. An output that streams also reports how the
 //! stream's connection stood while the output last ran, and how often it
-//! was lost and opened again (spec M14). With audio it also carries the
+//! was lost and opened again (spec M14); one that stopped by itself and
+//! was started again says how often, and why last. With audio it also carries the
 //! program's loudness and peaks (spec M12), and each audio input's drift
 //! correction (spec C.3; drift corrections to 0.1 ppm).
 
@@ -308,6 +309,14 @@ pub struct OutputSummary {
     pub exit_code: Option<i32>,
     /// Newest ffmpeg error line.
     pub last_error: Option<String>,
+    /// Times the output stopped by itself during the run and the engine
+    /// set about starting it again. Each restart is a new session, whose
+    /// recording is a numbered file beside the one before; the counts
+    /// above are the last session's.
+    pub restarts: u64,
+    /// Why the output stopped before the newest of those restarts (the
+    /// stream key redacted); `null` without one.
+    pub restart_error: Option<String>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
 }

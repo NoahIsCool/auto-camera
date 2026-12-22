@@ -369,6 +369,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "winit",
 ]
 
 [[package]]

@@ -22,13 +22,20 @@ cargo run --release -p auto-camera --features onnx,coreaudio
 ```
 
 With no `--config`, the app opens `config/show.toml` (not in git: each
-machine has its own). If it is missing, the window opens on the source
+machine has its own), wherever it is started from: in the working folder
+when the studio or the example configs are there, else in the checkout
+the app was built in, which it then makes its working folder (and says so
+on stderr and in the log), so the Finder, the Dock and a terminal in any
+folder all open the same studio. The installer also writes
+`Auto Camera.command` into the checkout, a launcher to double-click. If
+the studio is missing, the window opens on the source
 picker: choose a video file (Choose…, a typed path, or drop it on the
 window) or tick the cameras macOS lists, and Open studio writes
 `config/show.toml` from `config/file-source.example.toml` and starts.
 
 You never need to edit that file: everything an operator chooses is in the
-window's header.
+window's header, and what **Save show** saved (the prompts, the director's
+mode, the transition) is back the next time the app starts.
 
 - **Sources…** opens the same picker later, to switch to another file or
   set of cameras.
@@ -44,12 +51,22 @@ given with `--config`), changing only what they are about and keeping the
 rest of it, comments included. Applying restarts the studio, so both are
 off while the output is live; the prompts you added, the director's mode,
 the transition and what you typed in the Output panel are carried over the
-restart. If the changed studio does not start, the file is put back and the
+restart. The window says "Restarting the studio…" and does not answer for
+the few seconds that takes (cameras and the detector are opened again). If
+the changed studio does not start, the file is put back and the
 studio runs on as it was. The demo studio (`--demo`) is not changed from
 the window. When a new studio is made on a machine without the detector's
 model files, its detector is left off: the window says so once, and the
 Prompts panel says "No detector is running" until one is turned on in
 Settings….
+
+A studio that does not open never leaves you without a window. When the
+studio file cannot be read as a studio, or the studio cannot start on this
+machine (a detector whose files are gone), the window opens on a card that
+says why and offers the ways out that fit: **Sources…** and **Settings…**
+on that file, **Start a fresh studio** (a new one in its place; the file
+you had is kept beside it, as `show.kept.toml`, never deleted), or **Try
+again**. A headless run and `--check` say what is wrong and stop.
 
 `--check` lists anything missing; a headless run without the file says how
 to make one and stops. Nothing ever falls back to the demo. The first run after a build spends
@@ -85,7 +102,9 @@ Save show and the tally lamps: the director's mode, ON AIR
 (red while the stream is connected, amber while it connects, reconnects,
 stalls or is down) and REC, each with the time the output has run, and
 the studio clock; if the engine stops, a red banner says nothing is going
-out. Below it are the preview (green) and program (red) monitors, each
+out, and if it stops responding (the picture freezes while everything
+still looks live), a red banner across the top says so within two seconds,
+until it answers again. Below it are the preview (green) and program (red) monitors, each
 framed in its tally colour with the shot name laid over the picture, with
 the transition (Cut, Mix,
 Dip and its rate), CUT and AUTO (lit red while a transition runs) and a
@@ -168,7 +187,13 @@ number being edited, or a control reached with `Tab`), and the status bar
 then says "shortcuts paused"; they are also ignored on key repeat and with
 Ctrl, Alt or Cmd held. While the output is starting or running, closing the
 window or clicking Stop asks first, so a stray click cannot end the show; a
-termination signal (Ctrl-C, `SIGTERM`) still quits without asking. Quitting
+termination signal (Ctrl-C, `SIGTERM`) still quits without asking. On the
+Mac, Cmd-Q and Cmd-W are the window's close button (Ctrl-Q elsewhere), so
+they ask too. The app puts no menu of its own in the Mac's menu bar (its
+Quit would end the app without asking), so there is no Hide; what macOS
+itself ends the app for (Quit in the Dock's menu, logging out, shutting
+down) does not ask either, but ends the stream and finishes the recording
+as any other way out does. Quitting
 finishes the recording first: ffmpeg has 8 s to end by itself and is
 stopped after that, and the app waits no longer than 12 s for the output
 in all, also when ffmpeg is stuck (say on a recording drive that stopped
@@ -253,7 +278,13 @@ the same as), `subjects` lists the subjects at the end with the queries
 they answer, and for a stream `output.stream` says how its connection
 stood while the output last ran (`state`, `attempt`, `stalled`,
 `bitrate_kbps`, which is `null` on an ffmpeg older than 6.0) and how often
-it was lost and opened again (`outages`, `reconnects`):
+it was lost and opened again (`outages`, `reconnects`). An output that
+stops by itself in the middle of a run is started again by the engine, as
+in the window, and the run goes on: `output.restarts` counts those
+restarts and `output.restart_error` says why the newest was needed (each
+restart records to the next free file name, and the output's other counts
+are the last session's). The run fails only when the output failed for
+good, or is still down when its time is up:
 
 ```json
 {
@@ -267,7 +298,7 @@ it was lost and opened again (`outages`, `reconnects`):
   "program": { "last": "stage/wide", "changes": 1, "log": [[0.23, "stage/wide"]] },
   "director": { "mode": "suggest", "profile": "talk", "takes": 0, "reason": "best available shot" },
   "timing": { "budget_ms": 33.33, "avg_ms": 6.52, "max_ms": 19.44, "late_ticks": 0, "skipped_ticks": 0 },
-  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0 }
+  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0, "restarts": 0 }
 }
 ```
 
@@ -306,7 +337,11 @@ is missing) removes its empty trace, so the same command works once the
 cause is fixed. A source that cannot be opened does not stop the engine (it
 starts offline and is retried, see "Studio configuration"), so a run with a
 missing file ticks and, like every run that ticked, keeps its trace: move
-or remove it before running the same command again.
+or remove it before running the same command again. Quitting never waits
+on a trace: an engine that hangs is given up after half a minute, and its
+trace (and detection log) is closed a few seconds later with every line
+written before the hang; the app says that the file was cut short and
+exits with status 1.
 
 ### Recorded detections and the eval runner
 
@@ -472,7 +507,9 @@ half-reads a newer file. Every section but `sources` is optional, unknown
 keys are errors, and relative paths are resolved against the config file's
 directory, except `output.ffmpeg` and `output.record_path`, which, like a
 path typed at Start Output, are taken from the working folder (a bare
-`ffmpeg` from `PATH`). A recording path may start with `~` for the home
+`ffmpeg` from `PATH`); for a launch without `--config` that is the app's
+own folder, whichever folder it was started from. A recording path may
+start with `~` for the home
 folder (`~/Movies/show.mp4`); its folder is made when the output starts,
 and a recording that is already there is kept (the new one becomes
 `show-2.mp4`). Beside a stream, the recording's drive may stop answering
@@ -829,6 +866,16 @@ The write goes to a temp file beside the target, readable by its owner
 only (`0600`), synced, then renamed over the target, so a failed save
 leaves the previous show as it was. The status bar says where the show
 went, or why it did not.
+
+A saved show comes back by itself. A launch that names nothing (no
+`--config`, no `--demo`, no `--save-show`) opens your studio with the show
+last saved for it laid over it, as `--config` on that show file would,
+says so once in the status bar, and saves back to the same file; a show
+is opened only for the studio file it names. A saved show that no longer
+opens (one a newer build wrote, or one that does not fit the studio any
+more) never keeps the studio from opening: it is left out, the window says
+so, and the reason is in the log. A headless run and `--check` read the
+studio file alone, unless `--config` names a show.
 
 ## Prompts
 

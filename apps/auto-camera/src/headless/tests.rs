@@ -2,13 +2,14 @@
 
 mod detections;
 mod keep_awake;
+mod restarts;
 mod summary;
 mod trace;
 
 use super::report::round;
 use super::*;
 use crate::testing::{have, temp_path};
-use ac_core::{ShotSize, TrackState};
+use ac_core::{Rect, ShotSize, TrackState};
 use ac_engine::{
     DetectorSettings, EngineCore, OutputView, PresetSpec, QuerySettings, ShotView, SidecarSettings,
     TimingView,

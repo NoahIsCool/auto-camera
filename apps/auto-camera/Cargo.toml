@@ -50,6 +50,12 @@ toml_edit = "0.25"
 # backends); elsewhere the operator types or drops the path.
 [target.'cfg(target_os = "macos")'.dependencies]
 rfd = { version = "0.18", default-features = false }
+# The Mac's event loop is built without winit's default menu, whose Quit
+# item (Cmd-Q) ends the app without the window being asked (src/ui/mod.rs);
+# eframe passes the builder on but not the trait that has the switch.
+# Already in the tree as eframe's windowing, in the same version; no
+# feature of its own is asked for.
+winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
 ac-eval.workspace = true

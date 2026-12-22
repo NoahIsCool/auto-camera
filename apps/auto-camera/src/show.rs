@@ -208,7 +208,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 
 /// True when `a` and `b` name the same file: the same file once links are
 /// followed, or the same absolute path when either is not there.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -259,7 +259,7 @@ pub fn save(mut show: Show, target: &ShowTarget, disk: &mut dyn Disk) -> Result<
 /// `path`, lies over, a relative one taken from that file's folder, or
 /// `None` when it names none. The error is why the show does not parse in
 /// this build, such as a newer show schema.
-fn studio_of(text: &str, json: bool, path: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn studio_of(text: &str, json: bool, path: &Path) -> Result<Option<PathBuf>, String> {
     let (mut show, _) = Show::parse_with_warnings(text, json)?;
     if let Some(dir) = path.parent() {
         show.resolve_paths(dir);
