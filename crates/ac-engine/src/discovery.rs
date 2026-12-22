@@ -247,6 +247,7 @@ fn build_owl(settings: &DetectorSettings) -> Result<DetectorLoader, String> {
         use_coreml,
         people_first,
         person_threshold,
+        tiles,
     } = settings
     else {
         return Err("not an OWL detector config".into());
@@ -271,6 +272,7 @@ fn build_owl(settings: &DetectorSettings) -> Result<DetectorLoader, String> {
         use_coreml: use_coreml.unwrap_or(defaults.use_coreml),
         people_first: people_first.unwrap_or(defaults.people_first),
         person_threshold: person_threshold.unwrap_or(defaults.person_threshold),
+        tiles: tiles.unwrap_or(defaults.tiles),
         ..defaults
     };
     let tokenizer = tokenizer.clone();

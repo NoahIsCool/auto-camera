@@ -3,6 +3,7 @@
 use super::*;
 
 mod sidecar;
+mod tiles;
 
 /// The smallest valid config.
 const MINIMAL: &str = r#"
@@ -301,6 +302,7 @@ fn invalid_values_are_rejected_with_a_message() {
                     use_coreml: None,
                     people_first: None,
                     person_threshold: Some(1.5),
+                    tiles: None,
                 }
             }),
         ),

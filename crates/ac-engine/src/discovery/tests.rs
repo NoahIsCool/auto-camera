@@ -95,6 +95,7 @@ fn detector_factory_follows_the_settings() {
         use_coreml: None,
         people_first: None,
         person_threshold: None,
+        tiles: None,
     };
     assert!(build_detector(&owl, &file).is_err());
 }

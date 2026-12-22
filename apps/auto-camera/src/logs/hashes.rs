@@ -322,6 +322,7 @@ mod tests {
             use_coreml: None,
             people_first: None,
             person_threshold: None,
+            tiles: None,
         };
         assert_eq!(
             model_paths(&owl),
