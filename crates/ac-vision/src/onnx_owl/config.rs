@@ -2,10 +2,10 @@
 //! what their tensors are called, and its tuning.
 //!
 //! Nothing here touches ONNX Runtime; the types are plain values, checked by
-//! [`OwlConfig::validate`] before a graph is loaded. The defaults are the
-//! ones the detector was measured with (see the crate README): a 960 px
-//! input, people first, and a pass that also looks at the tiles of a wide
-//! frame ([`crate::owl::tiles`]).
+//! [`OwlConfig::validate`] before a graph is loaded. The defaults are OWLv2
+//! base's 960 px input, people first, and a pass that also looks at the tiles
+//! of a wide frame ([`crate::owl::tiles`]). The crate README says what was
+//! measured with them on a real export, and that tiled passes have not been.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -67,7 +67,7 @@ impl Default for OwlTensorNames {
     }
 }
 
-/// Tuning for [`OnnxOwlDetector`].
+/// Tuning for [`super::OnnxOwlDetector`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct OwlConfig {
     /// Side of the square model input: 960 for OWLv2 base, 1008 for large, 768 for OWL-ViT B/32.

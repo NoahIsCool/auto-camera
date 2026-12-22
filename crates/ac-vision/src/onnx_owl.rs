@@ -36,10 +36,11 @@
 //! it, and the CPU elsewhere; the `coreml` submodule says how CoreML is set
 //! up and where its compiled model is cached.
 //!
-//! Status: exercised in tests against synthetic graphs with the documented
-//! names and shapes; not yet validated against a real OWLv2 export on a Mac.
-//! That holds for tiled passes too: what they find on a real stage and how
-//! long they take there are not yet measured.
+//! Status: the tests here run against synthetic graphs with the documented
+//! names and shapes. The crate README records what was run against a real
+//! OWLv2 export on a Mac, one inference per pass. Tiled passes have not been
+//! run against one: what they find on a real stage and how long they take
+//! there are not yet measured.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

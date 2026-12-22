@@ -198,7 +198,10 @@ one. Nothing else grows with the views. The text side is prepared once per
 pass (the split layout's cached embeddings; the combined graph is fed the
 same tokens each time), a tile's input is resized straight from its region
 of the frame, which is not copied, and the detector's input and output
-buffers are reused. Going by the one-inference times above, a 16:9 pass
+buffers are reused. Everything in a pass but the model (building the inputs,
+decoding, the merge) is small beside it: on a 2.1 GHz Xeon build machine a
+tiled pass spent 24 ms there for a 1080p frame and 53 ms for a 4K one, about
+8 ms and 17 ms a view. Going by the one-inference times above, a 16:9 pass
 should take roughly 0.6 s on CoreML and 6 s on a CPU. The engine drops a
 result older than `discovery.max_result_age_s` (2 s unless set), so on a CPU
 turn tiles off.
