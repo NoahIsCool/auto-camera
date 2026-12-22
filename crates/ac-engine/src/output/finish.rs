@@ -1,19 +1,91 @@
-//! Finishing encoders: in the background while the engine runs, at once
-//! when it stops.
+//! Finishing encoders: on a helper thread, also when the engine stops.
+//!
+//! # Theory
 //!
 //! [`ProgramEncoder::finish`](ac_output::ProgramEncoder::finish) waits for
-//! ffmpeg to flush, up to a timeout, so a session that stops while the
-//! engine runs (the operator stopped it, or ffmpeg died) is finished on an
+//! ffmpeg to flush, up to a timeout, then kills and reaps it and joins its
+//! threads. That can take seconds, so a session that stops while the engine
+//! runs (the operator stopped it, or ffmpeg died) is finished on an
 //! `ac-output-finish` helper thread, whose [`Event::Finished`] the next poll
 //! reads; stats read just before finishing stand in when the finish fails.
-//! [`OutputController::shutdown`] instead
-//! finishes on the calling thread and joins every helper, including the one
-//! still starting an encoder, which it then finishes too, and then releases
-//! the keep-awake hold; dropping the controller does the same. So no ffmpeg
-//! or `caffeinate` process and no helper thread outlives the controller.
+//!
+//! [`OutputController::shutdown`] ends everything. It cancels a restart
+//! that waits, has a running encoder finished the same way, and waits for
+//! the helpers: the one finishing an encoder, and the one still starting
+//! one, whose encoder is then finished too. A healthy ffmpeg ends in well
+//! under a second, and the recording is final when it has.
+//!
+//! The wait is bounded all the same ([`SHUTDOWN_LIMIT`]), because a helper
+//! can be stuck where nothing reaches it: an ffmpeg blocked in a write to a
+//! drive that stopped answering cannot even be killed before the write
+//! returns, and the probe of an ffmpeg that hangs has no timeout of its
+//! own. Quitting the app must not hang on that, in front of an operator
+//! whose window will not close. A helper that has not ended by the limit
+//! is left behind: its thread is detached, the session is `Failed` with
+//! the reason, and the thread ends by itself when what it waits for
+//! returns, or with the process.
+//!
+//! The limit is the encoder's own finish timeout, after which the encoder
+//! kills ffmpeg, plus [`SHUTDOWN_MARGIN`] for a start that was under way
+//! and for the kill and the joins. So the limit never cuts short a finish
+//! that works: it only ends the wait for one that cannot end.
+//!
+//! # Invariants
+//!
+//! * `shutdown` waits at most [`SHUTDOWN_LIMIT`] for helpers, on whatever
+//!   thread calls it, and so does dropping the controller, which is the
+//!   same call. Beside that it only starts the helper that finishes the
+//!   encoder and ends `caffeinate`.
+//! * After `shutdown`, no helper thread of the controller runs unless it
+//!   was stuck for the whole of the limit, and none is waited for twice: a
+//!   second `shutdown` finds no helper to wait for.
+//! * No encoder is lost to a helper left behind. An encoder it hands over
+//!   while the controller still exists is finished or, when nothing polls
+//!   any more, dropped with the controller's channel; one it hands over
+//!   later is dropped where it is. Dropping an encoder kills and reaps
+//!   its ffmpeg.
+//! * The keep-awake hold is released last, after the encoder has finished
+//!   or was given up.
+
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ac_output::DEFAULT_FINISH_TIMEOUT;
 
 use super::{Event, OutputController};
 use crate::snapshot::OutputState;
+
+/// What [`OutputController::shutdown`] allows beyond the encoder's own
+/// finish timeout: for a start that was under way (the encoder probe and
+/// the spawn), and for killing and reaping an ffmpeg that did not finish in
+/// time and joining its threads.
+pub const SHUTDOWN_MARGIN: Duration = Duration::from_secs(4);
+
+/// The longest [`OutputController::shutdown`] waits for its helpers; see
+/// the module docs.
+pub const SHUTDOWN_LIMIT: Duration = DEFAULT_FINISH_TIMEOUT.saturating_add(SHUTDOWN_MARGIN);
+
+/// How often a helper that is waited for is asked whether it has ended.
+const JOIN_POLL: Duration = Duration::from_millis(2);
+
+/// Waits until `deadline` for each of `helpers` to end. Returns how many
+/// ended and were joined, and how many were still at work and were left
+/// behind (detached).
+fn join_until(helpers: Vec<JoinHandle<()>>, deadline: Instant) -> (usize, usize) {
+    let (mut joined, mut left) = (0, 0);
+    for helper in helpers {
+        while !helper.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(JOIN_POLL);
+        }
+        if helper.is_finished() {
+            let _ = helper.join();
+            joined += 1;
+        } else {
+            left += 1;
+        }
+    }
+    (joined, left)
+}
 
 impl OutputController {
     /// Moves the encoder to a helper thread that finishes it.
@@ -42,42 +114,46 @@ impl OutputController {
         }
     }
 
-    /// Finishes a running encoder synchronously, joins every helper and
-    /// then releases the keep-awake hold. Returns the number of helper
-    /// threads joined.
+    /// Ends the output for good: cancels a restart that waits, has a
+    /// running encoder finished, waits at most [`SHUTDOWN_LIMIT`] for the
+    /// helpers and then releases the keep-awake hold. Returns the number
+    /// of helper threads joined; one that was stuck is left behind and not
+    /// counted (see the module docs).
     pub fn shutdown(&mut self) -> usize {
-        if let Some(encoder) = self.encoder.take() {
-            let before = Box::new(encoder.stats());
-            let result = encoder.finish();
-            let _ = self.sender.send(Event::Finished {
-                session: self.session,
-                result,
-                before,
-            });
-            if self.state == OutputState::Running {
-                self.state = OutputState::Stopping;
+        self.shutdown_within(SHUTDOWN_LIMIT)
+    }
+
+    /// [`OutputController::shutdown`], waiting at most `limit`.
+    pub(super) fn shutdown_within(&mut self, limit: Duration) -> usize {
+        // Nothing is wanted any more: no restart may start during this.
+        self.cancel_restart();
+        let deadline = Instant::now() + limit;
+        let (mut joined, mut left) = (0, 0);
+        // Twice: first the helpers at work now, then the helper finishing
+        // the encoder that a start among them has handed over.
+        for _ in 0..2 {
+            match self.state {
+                OutputState::Running => self.state = OutputState::Stopping,
+                // Finished as soon as it reports, like a start the
+                // operator stops.
+                OutputState::Starting => {
+                    self.stop_after_start = true;
+                    self.state = OutputState::Stopping;
+                }
+                _ => {}
             }
+            self.finish_in_background();
+            let (ended, stuck) = join_until(std::mem::take(&mut self.helpers), deadline);
+            joined += ended;
+            left += stuck;
+            self.take_events();
         }
-        let mut joined = 0;
-        for h in self.helpers.drain(..) {
-            let _ = h.join();
-            joined += 1;
-        }
-        // A start that completed during shutdown leaves an encoder to finish.
-        self.poll();
-        if let Some(encoder) = self.encoder.take() {
-            let before = Box::new(encoder.stats());
-            let result = encoder.finish();
-            let _ = self.sender.send(Event::Finished {
-                session: self.session,
-                result,
-                before,
-            });
-            self.poll();
-        }
-        for h in self.helpers.drain(..) {
-            let _ = h.join();
-            joined += 1;
+        if left > 0 && self.state == OutputState::Stopping {
+            self.state = OutputState::Failed(format!(
+                "the output had not finished {} s after it was told to; \
+                 the end of the recording may be missing",
+                limit.as_secs_f32()
+            ));
         }
         self.awake.release();
         joined
@@ -85,7 +161,11 @@ impl OutputController {
 }
 
 impl Drop for OutputController {
+    /// Shuts the output down, within the same limit.
     fn drop(&mut self) {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests;

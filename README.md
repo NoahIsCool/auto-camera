@@ -93,15 +93,21 @@ source frame rates, tick timing and dropped frames.
 Above it, the status bar lists alarms (spec M14), one row each, for as long
 as their cause lasts: the program black for 2 s while the output runs, the
 program on a subject lost for half a second, the program's source sending
-no new frame for over half a second, encoder drops, a failed output, the
-stream reconnecting, stalled (the ingest takes no packets) or down, a
+no new frame for over half a second, encoder drops, a failed output (and
+one whose encoder stopped in the middle of a show, which the engine starts
+again by itself after 1 s, doubling to 30 s: the alarm then counts down
+and gives the attempt and the last error), the stream reconnecting,
+stalled (the ingest takes no packets) or down, a recording that stopped
+while the stream goes on (the disk is full, the drive is gone), a
 recording without audio (no audio track, or no source audio for 2 s), and
 program audio unheard (it connected, or came back, at another rate than
 the output was started with: restart the output). Most clear only once
 their cause has been gone for a while (a second for the picture and
 audio, five for drops and for a stream taking packets again),
 so they do not flicker; a failed output clears when the output starts
-again, and a stream that is down when the session ends. Acknowledge dims an alarm and removes its button,
+again (one the engine started again, once that has held for half a
+minute), and a stream that is down or a recording that stopped when the
+session ends. Acknowledge dims an alarm and removes its button,
 but it stays listed until its cause clears; one that comes back is new.
 With `start_on_wide = true` in the `[switcher]` table the first source's
 wide is on program from the start (it shows black until the source
@@ -141,7 +147,12 @@ number being edited, or a control reached with `Tab`), and the status bar
 then says "shortcuts paused"; they are also ignored on key repeat and with
 Ctrl, Alt or Cmd held. While the output is starting or running, closing the
 window or clicking Stop asks first, so a stray click cannot end the show; a
-termination signal (Ctrl-C, `SIGTERM`) still quits without asking.
+termination signal (Ctrl-C, `SIGTERM`) still quits without asking. Quitting
+finishes the recording first: ffmpeg has 8 s to end by itself and is
+stopped after that, and the app waits no longer than 12 s for the output
+in all, also when ffmpeg is stuck (say on a recording drive that stopped
+answering). The recording is a fragmented MP4, so what was written plays
+either way.
 
 A running transition does not block the controls. A shot staged during
 one waits for its end and then lands on preview (the preview caption says
@@ -244,7 +255,9 @@ what the newest applied detector pass of each source found for it, and on
 which frame. The exit status is 0 on success, 1 when the engine, the output
 or the trace failed or a source never delivered a picture during the run
 (`ok` is false and `error` says why), 2 for usage and configuration errors.
-Recordings are never overwritten: an existing `--record` path is an error.
+Recordings are never overwritten: when the `--record` path exists, the
+recording goes to the next free name beside it (`demo-2.mp4`), and its
+folder is made if it is missing.
 
 ### Per-tick trace
 
@@ -266,7 +279,7 @@ drew it), and the program, preview and running transition. The schema is
 `ac_eval::TraceRecord`; its docs show a full record. The line count equals
 the summary's `ticks`, which the summary's `trace` repeats (`records`, with
 `missing` for ticks a writer that fell over half a minute behind had to
-drop). The file must not exist, as for `--record`; a run whose engine does
+drop). The file must not exist (unlike `--record`'s); a run whose engine does
 not start (a setup no retry mends, such as a detector sidecar whose program
 is missing) removes its empty trace, so the same command works once the
 cause is fixed. A source that cannot be opened does not stop the engine (it
@@ -338,7 +351,12 @@ run ends, and `-w` ends it if the app dies. Other platforms have no
 `caffeinate`; the app says so on stderr and in its log and runs on, as it
 does when `caffeinate` cannot start or ends early (the window when an
 output session turns out not to be held, a headless run at its start or
-its end). The engine's output view (`keep_awake`) says whether a live
+its end). A `caffeinate` that ends in the middle of an output session in
+the window is replaced at once, so the Mac does not fall asleep later in
+the show; one that does not last five seconds, or cannot start, is tried
+again after a second, then after twice as long each time up to thirty,
+until the session ends. A headless run's own `caffeinate` is not
+replaced. The engine's output view (`keep_awake`) says whether a live
 session is held, by the engine's own `caffeinate` or by the headless
 run's, and if not, why. This does not stop App Nap from throttling a
 minimized window: that takes `LSAppNapIsDisabled` in an app bundle's
@@ -363,12 +381,15 @@ with, and of that ffmpeg when capture sources list and capture their
 cameras with it), the detector's model files (and
 that an OWL detector is in the build), the sidecar's program, its venv (a
 python link that points nowhere, a base Python that is gone) and the paths
-in its command, and that `output.record_path` does not exist yet, in a
-folder that takes new files. Whether a camera is connected is not checked,
+in its command, and that the folder of `output.record_path` takes new
+files, or is missing where starting the output can make it (a recording
+that is already there is kept: the next one goes beside it). Whether a
+camera is connected is not checked,
 since it can be plugged in later. It opens no camera, source or model,
 starts no sidecar and contacts no RTMP server: it runs nothing but the
 ffmpeg tools' `-version`, and writes nothing but an empty probe file in the
-recording folder, removed at once. Each finding starts a line of its own
+recording folder (while that is missing, in the nearest folder above it),
+removed at once. Each finding starts a line of its own
 (a longer message, such as a parse error's excerpt of the file, goes on
 indented under it):
 
@@ -381,8 +402,8 @@ Checking config/sam3-sidecar.example.toml
   problem  detector.command[0]: config/../models/sam3/.venv/bin/python does not exist; make the sidecar's venv as its README says
   ok       detector.command[1]: config/../sidecars/sam3-mlx/server.py is readable
   problem  detector.command[5]: config/../models/sam31-mlx does not exist
-  problem  output.record_path: folder recordings (from the working folder) does not exist (starting the output does not create it)
-4 problems found; fix them and check again.
+  ok       output.record_path: folder recordings (from the working folder) does not exist yet; starting the output makes it
+3 problems found; fix them and check again.
 ```
 
 The exit status is 0 when nothing was found that would stop the studio
@@ -430,7 +451,14 @@ half-reads a newer file. Every section but `sources` is optional, unknown
 keys are errors, and relative paths are resolved against the config file's
 directory, except `output.ffmpeg` and `output.record_path`, which, like a
 path typed at Start Output, are taken from the working folder (a bare
-`ffmpeg` from `PATH`). A studio fed by a local video
+`ffmpeg` from `PATH`). A recording path may start with `~` for the home
+folder (`~/Movies/show.mp4`); its folder is made when the output starts,
+and a recording that is already there is kept (the new one becomes
+`show-2.mp4`). Beside a stream, the recording's drive may stop answering
+for up to half a minute without the stream noticing (the recording
+catches up, with nothing missing, when the drive answers again); a
+longer stall holds the stream up as well, and a drive that fails ends the
+recording with an alarm while the stream goes on. A studio fed by a local video
 file ([`config/file-source.example.toml`](config/file-source.example.toml)):
 
 ```toml

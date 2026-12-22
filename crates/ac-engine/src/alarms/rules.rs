@@ -88,19 +88,14 @@ pub(super) fn read(snap: &EngineSnapshot, session: &mut Option<Session>) -> Vec<
         program(snap, live, &mut out);
     }
     if !live {
-        if let OutputState::Failed(why) = &snap.output.state {
-            push(
-                &mut out,
-                AlarmCause::OutputFailed,
-                Reading::Bad,
-                format!("output failed: {why}"),
-            );
-        }
+        failed(snap, &mut out);
         return out;
     }
     let s = session.get_or_insert_with(|| Session::start(snap));
     encoder(snap, s, &mut out);
+    failed(snap, &mut out);
     stream(snap, &mut out);
+    recording(snap, &mut out);
     audio(snap, s, &mut out);
     unheard(snap, s, &mut out);
     out
@@ -179,6 +174,51 @@ fn program(snap: &EngineSnapshot, live: bool, out: &mut Vec<Read>) {
     );
 }
 
+/// The output's failure. One that the engine mends by itself (the encoder
+/// stopped in the middle of a show and is started again, see
+/// [`crate::output::restart`]) reads bad through the whole recovery: while
+/// the restart waits, while it starts, and while the restarted output is
+/// still young, with the attempt and the last error, so a flapping
+/// encoder is one standing alarm. A failure nobody mends reads bad while
+/// the output is `Failed`.
+fn failed(snap: &EngineSnapshot, out: &mut Vec<Read>) {
+    let o = &snap.output;
+    let message = match (&o.restart, &o.state) {
+        (Some(r), state) => {
+            let error = r.error.trim_end_matches('.');
+            let attempt = r.attempt;
+            match (state, r.retry_in) {
+                (OutputState::Running, _) => {
+                    let recording = o
+                        .record_path
+                        .as_deref()
+                        .filter(|_| o.recording_failed.is_none())
+                        .and_then(|p| p.file_name())
+                        .map_or(String::new(), |name| {
+                            format!(" The recording continues in {}.", name.to_string_lossy())
+                        });
+                    format!(
+                        "The output stopped unexpectedly ({error}) and was started again \
+                         (attempt {attempt}).{recording}"
+                    )
+                }
+                (_, Some(wait)) => format!(
+                    "The output stopped unexpectedly: {error}. Starting it again in {} s \
+                     (attempt {attempt}).",
+                    wait.as_secs_f64().ceil().max(1.0)
+                ),
+                (_, None) => format!(
+                    "The output stopped unexpectedly: {error}. Starting it again now \
+                     (attempt {attempt})."
+                ),
+            }
+        }
+        (None, OutputState::Failed(why)) => format!("output failed: {why}"),
+        (None, _) => return,
+    };
+    push(out, AlarmCause::OutputFailed, Reading::Bad, message);
+}
+
 /// The encoder's drops since the previous observation of the session.
 fn encoder(snap: &EngineSnapshot, s: &mut Session, out: &mut Vec<Read>) {
     let Some(stats) = &snap.output.stats else {
@@ -252,10 +292,22 @@ fn stream(snap: &EngineSnapshot, out: &mut Vec<Read>) {
     }
 }
 
+/// The recording, once ffmpeg has given it up while the stream goes on:
+/// bad from then until the session ends, since ffmpeg does not open a
+/// recording again. A recording that is written is not read at all.
+fn recording(snap: &EngineSnapshot, out: &mut Vec<Read>) {
+    let Some(why) = &snap.output.recording_failed else {
+        return;
+    };
+    let message = format!("Recording stopped: {why}. The stream is still going out.");
+    push(out, AlarmCause::RecordingFailed, Reading::Bad, message);
+}
+
 /// Program audio, for a session that records: whether it has an audio
-/// track, and how long since source audio was last pushed.
+/// track, and how long since source audio was last pushed. A recording
+/// that was given up has its own alarm and needs no audio.
 fn audio(snap: &EngineSnapshot, s: &mut Session, out: &mut Vec<Read>) {
-    if snap.output.record_path.is_none() {
+    if snap.output.record_path.is_none() || snap.output.recording_failed.is_some() {
         return;
     }
     let now = snap.media_time;

@@ -51,7 +51,7 @@ mod tests {
     use tracing::{Event, Metadata, Subscriber};
 
     use super::*;
-    use crate::transport::{Shared, stderr_reader};
+    use crate::transport::{Shared, Watch, stderr_reader};
 
     /// One captured event: its level, target and message.
     type Captured = (tracing::Level, String, String);
@@ -127,12 +127,11 @@ mod tests {
             fake ffmpeg failed on purpose\n\
             [fifo @ 0x1] [fatal] key super-secret rejected\n\n";
         let events = captured(|| {
-            stderr_reader(
-                &stderr[..],
-                Arc::new(Shared::default()),
-                Some(url.into()),
-                None,
-            );
+            let watch = Watch {
+                rtmp_url: Some(url.into()),
+                ..Watch::default()
+            };
+            stderr_reader(&stderr[..], Arc::new(Shared::default()), watch);
         });
         use tracing::Level as L;
         let want = [

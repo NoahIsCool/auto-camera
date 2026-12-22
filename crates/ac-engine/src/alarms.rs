@@ -39,9 +39,10 @@
 //! | detector not delivering | a source that looks for prompts has had no detection result applied for [`DETECTOR_AFTER`] (longer when its passes are spaced further apart), or its detector is still preparing after [`PREPARING_AFTER`] | results have been applied again for [`QUIET_AFTER`]; the source has no prompts left, stops delivering, or the engine stops |
 //! | detector slow (a warning) | results are applied, but the newest pass has taken at least [`SLOW_SHARE`] of the oldest a result may be, for [`SLOW_AFTER`] | passes at [`FAST_SHARE`] of it or below for [`QUIET_AFTER`]; the detector stops delivering (its alarm takes over) |
 //! | encoder drops | the encoder dropped frames or audio since the last observation | no new drop for [`QUIET_AFTER`]; the session ends |
-//! | output failed | the output failed to start or ffmpeg exited with an error | the output starts again |
+//! | output failed | the output failed to start or ffmpeg exited with an error; while the engine starts it again by itself the alarm stays, with the attempt and the last error | the operator starts the output again or stops a restart that waits; a restarted output has run for [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER) |
 //! | stream reconnecting | the stream lost its connection and ffmpeg reopens it, or the ingest stopped taking packets (stalled: connected, it cannot keep up or went silent; connecting, it does not answer) | connected and taking packets for [`QUIET_AFTER`]; the stream is down or the session ends |
 //! | stream down | ffmpeg gave the stream up for the session while still running (the recording goes on) | the session ends |
+//! | recording failed | ffmpeg gave the recording up while the stream goes on: the disk is full, the drive is gone, the file reached the largest size the disk allows | the session ends |
 //! | recording without audio | the session records with no audio track, or no source audio was pushed for [`SILENT_AFTER`] | source audio for [`CLEAR_AFTER`], each piece within [`AUDIO_RECENT`] of the last; the session ends |
 //! | program audio unheard | the session (recording, streaming or both) dropped program audio since the previous observation for being in another format than the output was started with: its origin connected, or came back, at another rate | none dropped for [`CLEAR_AFTER`]; the session ends |
 //!
@@ -181,7 +182,8 @@ pub enum AlarmCause {
     DetectorSlow(SourceId),
     /// The encoder drops frames or audio: its queue was full.
     EncoderDrops,
-    /// The output failed to start or ffmpeg exited with an error.
+    /// The output failed to start or ffmpeg exited with an error; also
+    /// while the engine starts it again by itself.
     OutputFailed,
     /// The stream is not getting through: it lost its connection and
     /// ffmpeg reopens it, or the ingest stopped taking packets (a stall,
@@ -189,6 +191,9 @@ pub enum AlarmCause {
     StreamReconnecting,
     /// ffmpeg gave the stream up for the rest of the session.
     StreamDown,
+    /// ffmpeg gave the recording up for the rest of the session, while
+    /// the stream goes on.
+    RecordingFailed,
     /// The recording gets no audio.
     RecordingWithoutAudio,
     /// Program audio is dropped for being in another format than the
@@ -211,6 +216,7 @@ impl AlarmCause {
             AlarmCause::OutputFailed => "output_failed",
             AlarmCause::StreamReconnecting => "stream_reconnecting",
             AlarmCause::StreamDown => "stream_down",
+            AlarmCause::RecordingFailed => "recording_failed",
             AlarmCause::RecordingWithoutAudio => "recording_without_audio",
             AlarmCause::ProgramAudioUnheard => "program_audio_unheard",
         }

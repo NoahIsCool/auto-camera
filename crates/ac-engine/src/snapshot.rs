@@ -348,8 +348,25 @@ pub enum OutputState {
     Stopping,
     /// Finished cleanly; the stats are final.
     Finished,
-    /// Failed to start or exited with an error.
+    /// Failed to start or exited with an error. While
+    /// [`OutputView::restart`] is set the engine starts it again by
+    /// itself.
     Failed(String),
+}
+
+/// The automatic restart of an output that stopped by itself in the
+/// middle of a show (see [`crate::output::restart`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRestart {
+    /// Which restart this is since the output last ran well: 1 for the
+    /// first.
+    pub attempt: u32,
+    /// Why the output stopped last: ffmpeg's last error, or why the last
+    /// restart could not start. The stream key is redacted.
+    pub error: String,
+    /// Engine time until the encoder is started again; `None` once that
+    /// start is under way and while the restarted encoder runs.
+    pub retry_in: Option<Duration>,
 }
 
 /// Whether the machine is held awake for the output session (macOS
@@ -366,7 +383,9 @@ pub enum KeepAwakeState {
     /// for the whole run.
     HeldByCaller,
     /// The session is live but not held awake, and why: another platform,
-    /// or `caffeinate` could not start or ended early.
+    /// or `caffeinate` could not start or did not last. Where there is a
+    /// `caffeinate`, the hold is taken again while the session is live, so
+    /// this then turns back to [`KeepAwakeState::Held`].
     NotHeld(String),
 }
 
@@ -377,8 +396,26 @@ pub struct OutputView {
     pub state: OutputState,
     /// RTMP URL with the stream key redacted.
     pub rtmp_url: Option<String>,
-    /// Recording path.
+    /// The recording: the path asked for while the session starts, and
+    /// from then on the file really recorded to, which is a numbered
+    /// sibling (`show-2.mp4`) when the name asked for existed already.
     pub record_path: Option<PathBuf>,
+    /// Why the recording stopped while the stream goes on, in the
+    /// operator's words ("the disk is full"): ffmpeg gave the file up and
+    /// writes it no more this session, so [`Self::record_path`] holds only
+    /// what was recorded until then. `None` while the recording is written
+    /// and for a session that does not record; kept after the session ends,
+    /// until the next start.
+    pub recording_failed: Option<String>,
+    /// The automatic restart under way: set when an output that had been
+    /// running stops by itself, while the engine waits to start it again
+    /// (`state` is `Failed`), starts it (`Starting`) and until the
+    /// restarted encoder has run for
+    /// [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER)
+    /// (`Running`). `None` otherwise: also for a start that fails at once,
+    /// which is not retried, and after the operator's Stop, which cancels
+    /// a restart that waits.
+    pub restart: Option<OutputRestart>,
     /// Encoder statistics (final once finished).
     pub stats: Option<EncoderStats>,
     /// Program audio pacing, when the output carries audio.

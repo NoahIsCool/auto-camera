@@ -151,7 +151,8 @@ pub enum EngineCommand {
     StartOutput {
         /// RTMP URL with stream key.
         rtmp_url: Option<String>,
-        /// MP4 recording path (must not exist yet).
+        /// MP4 recording path. A file already there is kept: the
+        /// recording goes to the next free name beside it.
         record_path: Option<PathBuf>,
     },
     /// Finish the program encoder (the recording is finalized).

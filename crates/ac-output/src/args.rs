@@ -32,15 +32,76 @@
 //! 4. **Outputs.** One `tee` output so a single encode feeds every
 //!    destination. The MP4 slave comes first and is fragmented
 //!    (`+frag_keyframe+empty_moov+default_base_moof`): the file is playable
-//!    up to the last keyframe even if the process dies, and the tee closes
-//!    slaves in order, so the recording is finalised before a slow RTMP slave
-//!    is shut down. The RTMP slave is FLV wrapped in the `fifo` muxer with
-//!    `onfail=ignore`: the fifo runs the network I/O on its own thread with a
-//!    bounded queue that drops packets on overflow and reconnects with
-//!    `restart_with_keyframe`, so an unreachable, slow or dropped ingest never
-//!    blocks or ends the recording. Its queue length is set explicitly
-//!    ([`FIFO_QUEUE_PACKETS`], ffmpeg's default) because the stream monitor
-//!    infers a working connection from the queue not overflowing.
+//!    up to the last fragment written even if the process dies (ffmpeg's
+//!    file protocol writes in 256 KiB pieces, well under a second of a
+//!    program's bitrate), and the tee closes slaves in order, so the
+//!    recording is finalised before a slow RTMP slave is shut down. The RTMP
+//!    slave is FLV wrapped in the `fifo` muxer with `onfail=ignore`: the fifo
+//!    runs the network I/O on its own thread with a bounded queue that drops
+//!    packets on overflow and reconnects with `restart_with_keyframe`, so an
+//!    unreachable, slow or dropped ingest never blocks or ends the recording.
+//!    Its queue length is set explicitly ([`FIFO_QUEUE_PACKETS`], ffmpeg's
+//!    default) because the stream monitor infers a working connection from
+//!    the queue not overflowing. Beside a stream the MP4 slave has a fifo
+//!    as well, of another kind (see "Neither destination ends the other").
+//!
+//! # A silent network is an error
+//!
+//! A connection that goes quiet without being closed (a cable pulled
+//! further up, a firewall that drops packets, an ingest that accepts and
+//! never answers) reports nothing: a send or a handshake read then blocks
+//! until the operating system gives the connection up, which takes
+//! minutes, and the fifo's thread sits in it the whole time, so no
+//! reconnection starts and ffmpeg cannot even exit. The RTMP slave
+//! therefore carries `rw_timeout` ([`RTMP_IO_TIMEOUT_SECONDS`], given in
+//! microseconds), the I/O layer's own option for every protocol: a read
+//! or write that makes no progress for that long fails with `Connection
+//! timed out`, and the fifo recovers as from any other error. It is
+//! spelled as a plain slave option on purpose. The tee keeps the options
+//! it knows (`f`, `onfail`, `use_fifo`, `fifo_options`) and hands the rest
+//! to the fifo as its `format_opts`, which the fifo applies each time it
+//! opens the ingest, at a reconnection too; the `rtmp` protocol passes
+//! the generic option on to the TCP (or TLS) connection under it. Inside
+//! `fifo_options` it would be an option of the fifo muxer itself, which
+//! has none of that name.
+//!
+//! # Neither destination ends the other
+//!
+//! With both destinations the MP4 slave has `onfail=ignore` too: when the
+//! disk fills, the drive is unplugged or the file reaches the largest size
+//! its file system allows, the tee gives the recording up, says so in one
+//! log line (which the recording module reads) and goes on streaming.
+//! ffmpeg 6.1 and 7.1 happen to go on without the option as well (their
+//! tee applies its documented default, `abort`, only when `onfail` is
+//! given), but an encode that must survive a full disk does not rest on
+//! that. With the recording as the only destination nothing is left to go
+//! on with: the tee fails and ffmpeg exits, which ends the session (the
+//! recording module reads the reason for that from the log as well).
+//!
+//! A drive that stops answering is the other way a recording can take the
+//! stream with it. Its write does not fail, it just does not return, and
+//! the tee writes its slaves in turn on one thread: a plain MP4 slave that
+//! waits for its drive keeps every packet from the stream too (measured
+//! with a recording whose writes block: the stream stops within a second).
+//! Beside a stream the MP4 slave therefore runs behind a fifo of its own
+//! (`use_fifo=1`), so that its writes wait on another thread, behind a
+//! queue of [`RECORDING_QUEUE_SECONDS`] of packets
+//! ([`recording_queue_packets`]). A drive that answers again within that
+//! time (a disk that spins up, a busy USB bus) costs neither destination
+//! anything: the stream never notices, the queue is written out, and the
+//! file is the same as without the fifo (byte for byte, in a comparison
+//! made with ffmpeg 6.1). Unlike the stream's, this fifo neither drops nor
+//! reconnects (ffmpeg's defaults, left alone). A recording with holes
+//! would be the worse loss, a file cannot be reconnected to, and ffmpeg's
+//! log names both fifos alike, so an overflow could not be told from the
+//! stream's. Once the queue is full the tee waits for the drive after
+//! all, and the stream with it (the engine then sees the encoder fall
+//! behind and drop frames, as it does for any ffmpeg that waits). A write
+//! that fails is still the tee's to report, in the same line, one packet
+//! later: the fifo's thread ends with the error and the tee is told at its
+//! next packet. The one line of its own this fifo can log, that the file
+//! cannot be opened, is the recording's and not the stream's (the stream
+//! module keeps them apart by the `file:` in it).
 //!
 //! Tee slave strings are escaped for ffmpeg's two parsing levels: each slave
 //! is wrapped in single quotes for the `|`-separated list, and the `:` inside
@@ -56,6 +117,24 @@ pub const RTMP_RECOVERY_WAIT_SECONDS: u32 = 2;
 
 /// Packets the fifo muxer queues for the RTMP slave before it drops them.
 pub const FIFO_QUEUE_PACKETS: u32 = 60;
+
+/// Seconds a read or write on the stream's connection may make no
+/// progress before ffmpeg gives the connection up and opens it again: long
+/// enough for an ingest that answers slowly, short enough that a silent
+/// network is reported, and retried, within seconds instead of minutes.
+pub const RTMP_IO_TIMEOUT_SECONDS: u32 = 5;
+
+/// Seconds of the program the recording's fifo queues, beside a stream,
+/// while the recording's drive takes nothing: how long a drive may stall
+/// before the stream is held up as well (see the module docs). The queue
+/// holds encoded packets, so a full one is this many seconds of the
+/// program's bitrate in memory (23 MB at 6 Mbit/s), and it is only ever
+/// filled by a drive that has stopped answering.
+pub const RECORDING_QUEUE_SECONDS: u32 = 30;
+
+/// AAC packets in a second of the program's audio (48 kHz, 1024 samples a
+/// packet), rounded up.
+const AUDIO_PACKETS_PER_SECOND: u32 = 47;
 
 /// ffmpeg's log level and flags: severity tags, no folding of repeated
 /// lines, and the info-level reconnection messages (see the module docs).
@@ -85,12 +164,33 @@ pub fn quote_tee_token(token: &str) -> String {
     format!("'{}'", token.replace('\'', r"'\''"))
 }
 
-/// The MP4 recording slave: options plus `file:` target.
-fn mp4_slave(path: &str) -> String {
-    format!("[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
+/// Packets the recording's fifo queues beside a stream:
+/// [`RECORDING_QUEUE_SECONDS`] of a program with `fps` video frames a
+/// second. Audio packets are always counted, so a program without audio
+/// has a little longer.
+pub fn recording_queue_packets(fps: u32) -> u32 {
+    // ffmpeg takes a queue's size as an `int`.
+    fps.saturating_add(AUDIO_PACKETS_PER_SECOND)
+        .saturating_mul(RECORDING_QUEUE_SECONDS)
+        .min(i32::MAX as u32)
 }
 
-/// The RTMP slave: FLV behind a dropping, self-recovering fifo.
+/// The MP4 recording slave: options plus `file:` target. Beside a stream
+/// (`queue` is then the length of its fifo's queue in packets) the tee is
+/// told to go on without it should it fail, and its writes wait on a
+/// thread of their own; see the module docs. The fifo hands the options
+/// the tee does not know (`movflags`) on to the MP4 muxer.
+fn mp4_slave(path: &str, queue: Option<u32>) -> String {
+    let isolated = match queue {
+        Some(packets) => format!("onfail=ignore:use_fifo=1:fifo_options=queue_size={packets}:"),
+        None => String::new(),
+    };
+    format!("[f=mp4:{isolated}movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
+}
+
+/// The RTMP slave: FLV behind a dropping, self-recovering fifo, whose
+/// connection gives up on a network that has gone silent (see the module
+/// docs for how `rw_timeout` reaches it).
 fn rtmp_slave(url: &str) -> String {
     // `\:` survives the quoting level and is unescaped by the option parser,
     // leaving `:`-separated options for the fifo muxer.
@@ -103,7 +203,8 @@ fn rtmp_slave(url: &str) -> String {
         format!("queue_size={FIFO_QUEUE_PACKETS}"),
     ]
     .join(r"\:");
-    format!("[f=flv:onfail=ignore:use_fifo=1:fifo_options={fifo}]{url}")
+    let io_timeout_us = u64::from(RTMP_IO_TIMEOUT_SECONDS) * 1_000_000;
+    format!("[f=flv:onfail=ignore:use_fifo=1:rw_timeout={io_timeout_us}:fifo_options={fifo}]{url}")
 }
 
 /// The index of the RTMP slave in the tee ([`tee_outputs`] puts the MP4
@@ -112,13 +213,22 @@ pub fn rtmp_slave_index(config: &OutputConfig) -> usize {
     usize::from(config.record_path.is_some())
 }
 
+/// The index of the MP4 slave in the tee when the tee goes on without it
+/// should it fail, that is, when the encode also streams: the index ffmpeg
+/// names when it gives the recording up. `None` for an encode that only
+/// records (a failed recording ends it) or only streams.
+pub fn isolated_recording_slave(config: &OutputConfig) -> Option<usize> {
+    (config.record_path.is_some() && config.rtmp_url.is_some()).then_some(0)
+}
+
 /// The tee output string: MP4 first, then RTMP, each quoted.
 ///
 /// Empty when the config has no destination (which validation rejects).
 pub fn tee_outputs(config: &OutputConfig) -> String {
     let mut slaves = Vec::new();
     if let Some(path) = &config.record_path {
-        slaves.push(quote_tee_token(&mp4_slave(&path.to_string_lossy())));
+        let queue = isolated_recording_slave(config).map(|_| recording_queue_packets(config.fps));
+        slaves.push(quote_tee_token(&mp4_slave(&path.to_string_lossy(), queue)));
     }
     if let Some(url) = &config.rtmp_url {
         slaves.push(quote_tee_token(&rtmp_slave(url)));
@@ -218,235 +328,4 @@ impl ArgList {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::AudioFormat;
-
-    /// A 720p60 config with both destinations and stereo audio.
-    fn config() -> OutputConfig {
-        OutputConfig {
-            width: 1280,
-            height: 720,
-            fps: 60,
-            video_bitrate_kbps: 4500,
-            keyframe_seconds: 2,
-            rtmp_url: Some("rtmp://live.example.com/app/key".into()),
-            record_path: Some("/rec/program.mp4".into()),
-            audio: Some(AudioFormat {
-                sample_rate: 44_100,
-                channels: 2,
-            }),
-            audio_bitrate_kbps: 192,
-            ..OutputConfig::default()
-        }
-    }
-
-    /// The value following `flag`, asserting the flag occurs exactly once.
-    fn value<'a>(args: &'a [String], flag: &str) -> &'a str {
-        let hits: Vec<usize> = (0..args.len()).filter(|&i| args[i] == flag).collect();
-        assert_eq!(hits.len(), 1, "{flag} occurs {} times", hits.len());
-        &args[hits[0] + 1]
-    }
-
-    /// Every value following `flag`, in order.
-    fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
-        args.windows(2)
-            .filter(|w| w[0] == flag)
-            .map(|w| w[1].as_str())
-            .collect()
-    }
-
-    #[test]
-    fn video_input_is_constant_rate_raw_rgba_on_stdin() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
-        assert_eq!(value(&args, "-pixel_format"), "rgba");
-        assert_eq!(value(&args, "-video_size"), "1280x720");
-        assert_eq!(value(&args, "-framerate"), "60");
-        assert_eq!(values(&args, "-i"), ["pipe:0"]);
-        assert_eq!(values(&args, "-f")[0], "rawvideo");
-        assert_eq!(value(&args, "-progress"), "pipe:1");
-        assert!(args.contains(&"-nostdin".to_owned()));
-    }
-
-    #[test]
-    fn x264_is_low_latency_with_fixed_gop_and_no_b_frames() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
-        assert_eq!(value(&args, "-c:v"), "libx264");
-        assert_eq!(value(&args, "-preset"), "veryfast");
-        assert_eq!(value(&args, "-tune"), "zerolatency");
-        assert_eq!(value(&args, "-g"), "120");
-        assert_eq!(value(&args, "-keyint_min"), "120");
-        assert_eq!(value(&args, "-sc_threshold"), "0");
-        assert_eq!(value(&args, "-bf"), "0");
-        assert_eq!(value(&args, "-b:v"), "4500k");
-        assert_eq!(value(&args, "-maxrate"), "4500k");
-        assert_eq!(value(&args, "-bufsize"), "9000k");
-        assert!(!args.contains(&"-realtime".to_owned()));
-    }
-
-    #[test]
-    fn videotoolbox_is_realtime_without_x264_options() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::VideoToolbox, None, false);
-        assert_eq!(value(&args, "-c:v"), "h264_videotoolbox");
-        assert_eq!(value(&args, "-realtime"), "1");
-        assert_eq!(value(&args, "-bf"), "0");
-        for x264_only in ["-preset", "-tune", "-sc_threshold", "-keyint_min"] {
-            assert!(!args.contains(&x264_only.to_owned()), "{x264_only}");
-        }
-    }
-
-    #[test]
-    fn picture_is_tagged_bt709_limited_range() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::VideoToolbox, None, false);
-        let vf = value(&args, "-vf");
-        assert!(vf.contains("out_color_matrix=bt709"), "{vf}");
-        assert!(vf.contains("out_range=tv"), "{vf}");
-        assert!(vf.ends_with("format=yuv420p"), "{vf}");
-        assert_eq!(value(&args, "-pix_fmt"), "yuv420p");
-        for flag in ["-colorspace", "-color_primaries", "-color_trc"] {
-            assert_eq!(value(&args, flag), "bt709");
-        }
-        assert_eq!(value(&args, "-color_range"), "tv");
-        assert!(value(&args, "-bsf:v").starts_with("h264_metadata=colour_primaries=1:"));
-        assert_eq!(value(&args, "-flags"), "+global_header");
-    }
-
-    #[test]
-    fn audio_input_and_encode_when_configured() {
-        let url = "tcp://127.0.0.1:5000";
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, Some(url), false);
-        assert_eq!(values(&args, "-i"), ["pipe:0", url]);
-        assert_eq!(values(&args, "-f")[..2], ["rawvideo", "f32le"]);
-        assert_eq!(values(&args, "-ar"), ["44100", "48000"]);
-        assert_eq!(values(&args, "-ac"), ["2", "2"]);
-        assert_eq!(values(&args, "-map"), ["0:v:0", "1:a:0"]);
-        assert_eq!(value(&args, "-c:a"), "aac");
-        assert_eq!(value(&args, "-b:a"), "192k");
-        assert!(!args.contains(&"-an".to_owned()));
-        // Both inputs skip probing so neither holds the other up.
-        assert_eq!(values(&args, "-probesize"), ["32", "32"]);
-        assert_eq!(values(&args, "-analyzeduration"), ["0", "0"]);
-    }
-
-    #[test]
-    fn no_audio_without_format_or_input() {
-        let url = Some("tcp://127.0.0.1:5000");
-        let silent = OutputConfig {
-            audio: None,
-            ..config()
-        };
-        for (c, input) in [(&silent, url), (&config(), None)] {
-            let args = build_ffmpeg_args(c, &EncoderChoice::Libx264, input, false);
-            assert_eq!(values(&args, "-i"), ["pipe:0"]);
-            assert_eq!(values(&args, "-map"), ["0:v:0"]);
-            assert!(args.contains(&"-an".to_owned()));
-            assert!(!args.contains(&"-c:a".to_owned()));
-        }
-    }
-
-    #[test]
-    fn tee_records_first_and_isolates_rtmp() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
-        assert_eq!(values(&args, "-f").last(), Some(&"tee"));
-        let tee = args.last().unwrap();
-        let (mp4, rtmp) = tee.split_once('|').unwrap();
-        assert_eq!(
-            mp4,
-            "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]\
-             file:/rec/program.mp4'"
-        );
-        assert!(rtmp.starts_with("'[f=flv:onfail=ignore:use_fifo=1:fifo_options="));
-        assert!(rtmp.contains(r"drop_pkts_on_overflow=1\:attempt_recovery=1\:"));
-        assert!(rtmp.contains(r"\:restart_with_keyframe=1\:queue_size=60]"));
-        assert!(rtmp.ends_with("]rtmp://live.example.com/app/key'"));
-    }
-
-    #[test]
-    fn stderr_is_tagged_and_unfolded() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
-        assert_eq!(value(&args, "-loglevel"), "repeat+level+info");
-        assert!(args.contains(&"-nostats".to_owned()));
-    }
-
-    #[test]
-    fn mux_statistics_only_when_supported_and_streaming() {
-        let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, true);
-        assert_eq!(value(&args, "-stats_mux_pre"), "pipe:1");
-        assert_eq!(value(&args, "-stats_mux_pre_fmt"), "mux {sidx} {t} {size}");
-        // An output option: before the tee output, which stays last.
-        let at = args.iter().position(|a| a == "-stats_mux_pre").unwrap();
-        assert!(at < args.iter().position(|a| a == "tee").unwrap());
-        assert!(args.last().unwrap().contains("rtmp://"));
-        let unsupported = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
-        let record_only = OutputConfig {
-            rtmp_url: None,
-            ..config()
-        };
-        let not_streaming = build_ffmpeg_args(&record_only, &EncoderChoice::Libx264, None, true);
-        for args in [unsupported, not_streaming] {
-            assert!(!args.contains(&"-stats_mux_pre".to_owned()));
-            assert!(!args.contains(&"-stats_mux_pre_fmt".to_owned()));
-        }
-    }
-
-    #[test]
-    fn the_rtmp_slave_follows_the_recording() {
-        assert_eq!(rtmp_slave_index(&config()), 1);
-        let stream_only = OutputConfig {
-            record_path: None,
-            ..config()
-        };
-        assert_eq!(rtmp_slave_index(&stream_only), 0);
-        assert!(tee_outputs(&stream_only).starts_with("'[f=flv"));
-    }
-
-    #[test]
-    fn tee_with_a_single_destination() {
-        let record_only = OutputConfig {
-            rtmp_url: None,
-            ..config()
-        };
-        assert!(!tee_outputs(&record_only).contains('|'));
-        assert!(tee_outputs(&record_only).contains("f=mp4"));
-        let stream_only = OutputConfig {
-            record_path: None,
-            ..config()
-        };
-        assert!(!tee_outputs(&stream_only).contains('|'));
-        assert!(tee_outputs(&stream_only).contains("f=flv"));
-        let nothing = OutputConfig {
-            rtmp_url: None,
-            record_path: None,
-            ..config()
-        };
-        assert_eq!(tee_outputs(&nothing), "");
-    }
-
-    #[test]
-    fn tee_escapes_awkward_paths() {
-        let c = OutputConfig {
-            rtmp_url: None,
-            record_path: Some("/rec/it's a|b [1]:x.mp4".into()),
-            ..config()
-        };
-        let tee = tee_outputs(&c);
-        assert_eq!(
-            tee,
-            "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]\
-             file:/rec/it'\\''s a|b [1]:x.mp4'"
-        );
-        assert_eq!(quote_tee_token(""), "''");
-        assert_eq!(quote_tee_token("'"), r"''\'''");
-    }
-
-    #[test]
-    fn gop_follows_keyframe_seconds() {
-        let c = OutputConfig {
-            fps: 30,
-            keyframe_seconds: 1,
-            ..config()
-        };
-        let args = build_ffmpeg_args(&c, &EncoderChoice::Libx264, None, false);
-        assert_eq!(value(&args, "-g"), "30");
-    }
-}
+mod tests;

@@ -30,6 +30,17 @@
 //!   stream that is isolated behind ffmpeg's `fifo` muxer with
 //!   `onfail=ignore`, so a slow, failing or unreachable ingest never stalls or
 //!   stops the recording. See [`args`].
+//! * **A lost recording does not end the stream.** Beside a stream the MP4
+//!   slave has `onfail=ignore` too: when the disk fills or the drive goes
+//!   away, ffmpeg gives the recording up, says so in its log and goes on
+//!   streaming, and [`ProgramEncoder::recording_failure`] has the reason in
+//!   plain words. An encode that only records ends instead, with the reason
+//!   as its error. See [`recording`].
+//! * **A drive that stalls does not hold the stream.** Beside a stream the
+//!   recording is written on a thread of its own, behind a queue of half a
+//!   minute of packets (a second `fifo`, which never drops): a drive that
+//!   answers again in that time costs neither destination a frame. See
+//!   [`args`].
 //! * **Stream health from the log.** ffmpeg's log lines say when the
 //!   stream's connection fails, is being reopened and is open again; the
 //!   [`stream`] monitor turns them into [`StreamState`]s (connecting,
@@ -41,6 +52,11 @@
 //! * **Broadcast-legal picture.** Full-range RGBA is converted to limited-range
 //!   BT.709 `yuv420p` and tagged as such in the container and the H.264 VUI;
 //!   no B-frames; a fixed GOP of `keyframe_seconds * fps` frames.
+//! * **A recording is never overwritten, and never a reason not to start.**
+//!   When the recording's name is taken, the encoder records to the next
+//!   free name beside it (`show.mp4`, `show-2.mp4`, …), creates the folder
+//!   if it is missing, and [`ProgramEncoder::config`] names the file really
+//!   used. See [`record_path`].
 //! * **No orphans.** [`ProgramEncoder::finish`] closes both inputs, waits with
 //!   a timeout and then kills; dropping an unfinished encoder kills ffmpeg.
 //!   Either way the child is reaped before the call returns.
@@ -70,6 +86,8 @@ pub mod encoder;
 pub mod keep_awake;
 pub mod logline;
 pub mod progress;
+pub mod record_path;
+pub mod recording;
 pub mod stream;
 mod transport;
 
@@ -137,6 +155,11 @@ pub enum OutputError {
         /// Supplied format.
         actual: AudioFormat,
     },
+    /// The recording's file could not be prepared: its path is a folder,
+    /// its folder cannot be created, or no file can be created there. The
+    /// message is in words for the operator (see [`record_path`]).
+    #[error("{0}")]
+    Recording(String),
     /// ffmpeg has exited or closed the input, so nothing more can be encoded.
     #[error("the encoder has stopped")]
     Stopped,

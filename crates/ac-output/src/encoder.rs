@@ -2,14 +2,20 @@
 //!
 //! # Lifecycle
 //!
-//! [`ProgramEncoder::start`] validates the config, refuses to overwrite an
-//! existing recording, resolves the H.264 encoder from `ffmpeg -encoders`,
-//! asks `ffmpeg -h long` whether it can write mux statistics (when the
-//! encode streams; [`mux_stats_supported`]), binds the loopback audio
-//! listener (when audio is configured), spawns ffmpeg and starts four
-//! threads (video writer, audio writer, progress reader, stderr reader,
-//! which owns the stream monitor). The handle is assembled before the
-//! threads start, so a failure at any later step drops it and kills ffmpeg.
+//! [`ProgramEncoder::start`] validates the config, resolves the H.264
+//! encoder from `ffmpeg -encoders`, asks `ffmpeg -h long` whether it can
+//! write mux statistics (when the encode streams;
+//! [`mux_stats_supported`]), binds the loopback audio listener (when audio
+//! is configured), takes a free name for the recording (the wanted one, or
+//! a numbered sibling when it exists: [`crate::record_path`]; the last
+//! step that can fail before ffmpeg, so an earlier failure leaves no file
+//! behind), spawns ffmpeg and starts four threads (video writer, audio
+//! writer, progress reader, stderr reader, which owns the stream monitor
+//! and watches for the recording being given up, or failing as the only
+//! destination). The handle is assembled
+//! before the threads start, so a failure at any later step drops it and
+//! kills ffmpeg. [`ProgramEncoder::config`] names the recording really
+//! used.
 //!
 //! The engine then calls [`ProgramEncoder::push_video`] exactly once per
 //! program tick and [`ProgramEncoder::push_audio`] with the matching audio;
@@ -26,7 +32,9 @@
 //! kills it if the timeout passes; the recording stays playable either way
 //! because it is fragmented. Dropping a running encoder kills ffmpeg
 //! immediately. In every case the child is reaped and all threads joined
-//! before the call returns, so no process outlives the handle.
+//! before the call returns, so no process outlives the handle, and a
+//! recording ffmpeg never wrote to (still the empty file that took its
+//! name) is removed again.
 //!
 //! This module holds the handle, its start (with the encoder probe) and its
 //! stats; the non-blocking submission (`push_*`, `repeat_frames`) is in the
@@ -43,9 +51,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::OutputError;
-use crate::args::{build_ffmpeg_args, rtmp_slave_index};
+use crate::args::{
+    RTMP_IO_TIMEOUT_SECONDS, build_ffmpeg_args, isolated_recording_slave, rtmp_slave_index,
+};
 use crate::config::{Encoder, EncoderChoice, OutputConfig, choose_working_encoder};
 use crate::progress::Progress;
+use crate::record_path;
 use crate::stream::{StreamHealth, StreamMonitor, settle_time};
 use crate::transport::{
     self, AUDIO_ACCEPT_TIMEOUT, AUDIO_QUEUE_BLOCKS, Shared, VIDEO_QUEUE_FRAMES,
@@ -54,8 +65,15 @@ use crate::transport::{
 mod finish;
 mod push;
 
-/// How long [`ProgramEncoder::finish`] waits for ffmpeg before killing it.
-pub const DEFAULT_FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long [`ProgramEncoder::finish`] waits for ffmpeg before killing it:
+/// the stream's I/O timeout and three seconds more. ffmpeg closes the
+/// recording first and then the stream, whose thread may be in the middle
+/// of an attempt to reach an ingest that does not answer; that attempt
+/// ends within [`RTMP_IO_TIMEOUT_SECONDS`], and ffmpeg then exits by
+/// itself. A shorter wait would kill it, and report a failed finish, for
+/// nothing worse than a stream that was down when the show ended.
+pub const DEFAULT_FINISH_TIMEOUT: Duration =
+    Duration::from_secs(RTMP_IO_TIMEOUT_SECONDS as u64 + 3);
 
 /// Interval between exit checks while finishing.
 const EXIT_POLL: Duration = Duration::from_millis(10);
@@ -101,7 +119,10 @@ pub struct EncoderStats {
     /// Newest error line from ffmpeg or a pipe, stream key redacted, as
     /// `context: message`. When the stream reconnects, an error of the
     /// stream is cleared (an older error of anything else shows again);
-    /// other errors stay, so read them together with the counters.
+    /// other errors stay, so read them together with the counters. When a
+    /// recording that is the only destination cannot be written, this is
+    /// the reason in the operator's words instead of the lines ffmpeg
+    /// ends on ([`crate::recording::fatal`]).
     pub last_error: Option<String>,
     /// Newest `-progress` report: encoded frames, fps, bitrate, speed.
     pub progress: Progress,
@@ -227,26 +248,6 @@ pub fn encoder_works(ffmpeg: &Path, choice: EncoderChoice) -> bool {
     }
 }
 
-/// Refuses a recording path whose directory is missing or that exists.
-fn check_record_path(config: &OutputConfig) -> Result<(), OutputError> {
-    let Some(path) = &config.record_path else {
-        return Ok(());
-    };
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-        && !dir.is_dir()
-    {
-        return Err(OutputError::InvalidConfig(format!(
-            "record_path directory {dir:?} does not exist"
-        )));
-    }
-    if path.try_exists()? {
-        return Err(OutputError::InvalidConfig(format!(
-            "record_path {path:?} already exists; refusing to overwrite"
-        )));
-    }
-    Ok(())
-}
-
 /// Spawns a named thread.
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, OutputError> {
     Ok(thread::Builder::new().name(name.into()).spawn(f)?)
@@ -254,9 +255,8 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>
 
 impl ProgramEncoder {
     /// Starts ffmpeg for `config`. See the module docs for the sequence.
-    pub fn start(config: OutputConfig) -> Result<Self, OutputError> {
+    pub fn start(mut config: OutputConfig) -> Result<Self, OutputError> {
         config.validate()?;
-        check_record_path(&config)?;
         let encoder = detect_encoder(&config.ffmpeg, config.encoder)?;
         let listener = match config.audio {
             Some(_) => Some(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?),
@@ -268,14 +268,26 @@ impl ProgramEncoder {
         };
         let streaming = config.rtmp_url.is_some();
         let mux_stats = streaming && mux_stats_supported(&config.ffmpeg);
+        if let Some(wanted) = &config.record_path {
+            config.record_path = Some(record_path::reserve(wanted)?);
+        }
         let args = build_ffmpeg_args(&config, &encoder, audio_url.as_deref(), mux_stats);
-        let mut child = Command::new(&config.ffmpeg)
+        let spawned = Command::new(&config.ffmpeg)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| spawn_error(&config.ffmpeg, e))?;
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => {
+                // No handle yet whose drop would give the name back.
+                if let Some(reserved) = &config.record_path {
+                    record_path::discard_if_empty(reserved);
+                }
+                return Err(spawn_error(&config.ffmpeg, e));
+            }
+        };
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (video_tx, video_rx) = sync_channel(VIDEO_QUEUE_FRAMES);
         let (audio_tx, audio_rx) = sync_channel(AUDIO_QUEUE_BLOCKS);
@@ -316,14 +328,22 @@ impl ProgramEncoder {
         if let Some(m) = monitor {
             enc.shared.publish_stream(m);
         }
-        let (s, url) = (enc.shared.clone(), enc.config.rtmp_url.clone());
+        let watch = transport::Watch {
+            rtmp_url: enc.config.rtmp_url.clone(),
+            monitor,
+            recording_slave: isolated_recording_slave(&enc.config),
+            recording_alone: enc.config.record_path.is_some() && !streaming,
+        };
+        let s = enc.shared.clone();
         enc.threads.push(spawn("ac-output-stderr", move || {
-            transport::stderr_reader(stderr, s, url, monitor)
+            transport::stderr_reader(stderr, s, watch)
         })?);
         Ok(enc)
     }
 
-    /// The configuration in use.
+    /// The configuration in use. Its recording path is the file really
+    /// recorded to, which is a numbered sibling of the one asked for when
+    /// that existed already (see [`crate::record_path`]).
     pub fn config(&self) -> &OutputConfig {
         &self.config
     }
@@ -336,6 +356,16 @@ impl ProgramEncoder {
     /// ffmpeg's process id, for diagnostics.
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Why ffmpeg gave the recording up while it goes on streaming, in
+    /// the operator's words ("the disk is full"); `None` while the
+    /// recording is written. Final for the encode: ffmpeg does not open a
+    /// recording again. Only an encode with both destinations can lose its
+    /// recording and go on; one that only records ends instead (see
+    /// [`crate::recording`]).
+    pub fn recording_failure(&self) -> Option<String> {
+        self.shared.recording_failure()
     }
 
     /// Locks the child handle.
