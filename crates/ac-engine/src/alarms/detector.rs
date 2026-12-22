@@ -55,6 +55,20 @@
 //! source's not-delivering cause reads bad: the alarm replaces its
 //! warning.
 //!
+//! # What to do about a slow detector
+//!
+//! Both the warning and the too-slow sentences end with what makes a look
+//! faster. Fewer prompts always do. But when the detector also looks at
+//! magnified tiles of the picture
+//! ([`EngineSnapshot::detector_tiles`]: OWLv2 with its tiles on, which is
+//! how a studio starts out), a look is about three inferences instead of
+//! one, and one switch in Settings turns that off without costing a
+//! prompt. The advice then names that switch first, by the exact words
+//! the window labels it with ([`LOOK_CLOSER`], which the window draws its
+//! checkbox from), and the prompts second. With the tiles off, or with
+//! another detector, it names the prompts alone, as there is no such
+//! switch to find.
+//!
 //! # Invariants
 //!
 //! * Pure: the readings are a function of the snapshot alone, with times
@@ -76,8 +90,30 @@ use crate::snapshot::{DiscoveryStats, EngineSnapshot, PassOutcome, SourceView};
 const EFFECT: &str =
     "new people and objects are not found (those already framed are still followed)";
 
-/// What the operator can do about a detector that is too slow.
+/// What the operator can do about a detector that is too slow and has no
+/// tiles to turn off.
 const FASTER: &str = "Remove prompts you do not need to make it faster.";
+
+/// The label of the Settings switch that turns the detector's tiles off,
+/// exactly as the window writes it: the window draws its checkbox from
+/// this constant, so the words an alarm gives the operator are the words
+/// they find in Settings.
+pub const LOOK_CLOSER: &str = "Look closer for small or far-away subjects (slower)";
+
+/// What the operator can do about a detector that is too slow: with
+/// `tiles` (its passes also look at tiles, see the module docs) the
+/// switch that turns them off first, then the prompts; without, the
+/// prompts.
+fn faster(tiles: bool) -> String {
+    if tiles {
+        format!(
+            "To make it faster, first untick \"{LOOK_CLOSER}\" in Settings, then remove \
+             prompts you do not need."
+        )
+    } else {
+        FASTER.to_owned()
+    }
+}
 
 /// What the operator can do about a detector that does not recover.
 const RESTART: &str =
@@ -148,7 +184,7 @@ fn source_readings(snap: &EngineSnapshot, source: &SourceView, turns: u32, out: 
             out.push(Read {
                 cause: not_delivering,
                 reading: Reading::Bad,
-                message: sentence(&source.name, &Why::Preparing),
+                message: sentence(&source.name, &Why::Preparing, snap.detector_tiles),
             });
         }
         return;
@@ -164,10 +200,11 @@ fn source_readings(snap: &EngineSnapshot, source: &SourceView, turns: u32, out: 
     } else {
         Reading::Unsure
     };
+    let why = why(d, snap.sidecar.as_ref(), limit);
     out.push(Read {
         cause: not_delivering,
         reading: delivering,
-        message: sentence(&source.name, &why(d, snap.sidecar.as_ref(), limit)),
+        message: sentence(&source.name, &why, snap.detector_tiles),
     });
     if delivering == Reading::Bad {
         return;
@@ -194,9 +231,10 @@ fn source_readings(snap: &EngineSnapshot, source: &SourceView, turns: u32, out: 
         reading: slow,
         message: format!(
             "{}: the detector is slow: {} per look. New people and objects will be found \
-             late. {FASTER}",
+             late. {}",
             source.name,
-            seconds(latency)
+            seconds(latency),
+            faster(snap.detector_tiles)
         ),
     });
 }
@@ -251,8 +289,10 @@ fn why(d: &DiscoveryStats, sidecar: Option<&HostStatus>, limit: Duration) -> Why
 }
 
 /// The operator's sentence for source `name` getting no results because
-/// of `why`: what is wrong, what it means on stage, what to do.
-fn sentence(name: &str, why: &Why) -> String {
+/// of `why`: what is wrong, what it means on stage, what to do. `tiles`
+/// says whether the detector's passes also look at tiles, which a
+/// detector that is too slow can be told to stop ([`faster`]).
+fn sentence(name: &str, why: &Why, tiles: bool) -> String {
     match why {
         Why::Preparing => format!(
             "{name}: the detector is still getting ready after {:.0} minutes, so nobody is \
@@ -266,13 +306,15 @@ fn sentence(name: &str, why: &Why) -> String {
         ),
         Why::TooSlow { per_look, at_least } => format!(
             "{name}: the detector takes {}{} per look, too slow to use its results, so \
-             {EFFECT}. {FASTER}",
+             {EFFECT}. {}",
             if *at_least { "more than " } else { "" },
-            seconds(*per_look)
+            seconds(*per_look),
+            faster(tiles)
         ),
-        Why::TooLate => {
-            format!("{name}: the detector's results come too late to use, so {EFFECT}. {FASTER}")
-        }
+        Why::TooLate => format!(
+            "{name}: the detector's results come too late to use, so {EFFECT}. {}",
+            faster(tiles)
+        ),
         Why::Failing(error) => format!(
             "{name}: the detector is failing, so {EFFECT}. If it began with a new prompt, \
              remove that prompt. {RESTART}{}",

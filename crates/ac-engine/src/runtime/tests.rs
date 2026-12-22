@@ -1,13 +1,16 @@
 //! Tests of stopping an engine: the join of the engine thread and its time
-//! limit.
+//! limit, and the order its parts are stopped in.
 //!
 //! An engine thread that hangs is played by [`JamClock`], a real-time
 //! clock on which the engine thread's sleep can be made to block: the
 //! thread then never reads its commands, as when a part it owns hangs in a
 //! call. The test releases it afterwards, so no thread is left running.
-//! What the thread does once it reads the shutdown command (the order of
-//! the parts, no thread or child left) is covered by the integration test
-//! `tests/shutdown.rs`.
+//!
+//! The order is what [`hung_detectors`] is about: the recording is
+//! finished before any detector that hangs in a pass is waited for, when
+//! the engine is shut down and when its thread dies. That no thread or
+//! child process is left after a shutdown is covered by the integration
+//! test `tests/shutdown.rs`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -15,6 +18,9 @@ use std::time::Instant;
 use ac_sources::SourceConfig;
 
 use super::*;
+
+#[cfg(unix)]
+mod hung_detectors;
 
 /// Generous real-time bound for something expected at once.
 const SOON: Duration = Duration::from_secs(20);

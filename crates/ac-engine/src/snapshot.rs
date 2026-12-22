@@ -413,8 +413,10 @@ pub struct OutputView {
     /// restarted encoder has run for
     /// [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER)
     /// (`Running`). `None` otherwise: also for a start that fails at once,
-    /// which is not retried, and after the operator's Stop, which cancels
-    /// a restart that waits.
+    /// which is not retried, after the operator's Stop, which cancels a
+    /// restart that waits or is being started, and in the last snapshot
+    /// of an engine whose thread died ([`EngineSnapshot::fatal`]), where
+    /// nobody is left to restart it.
     pub restart: Option<OutputRestart>,
     /// Encoder statistics (final once finished).
     pub stats: Option<EncoderStats>,
@@ -459,7 +461,10 @@ pub struct EngineSnapshot {
     pub running: bool,
     /// Why the engine stopped, when it did not stop on request: the engine
     /// thread panicked (the message says where). Sources were stopped and
-    /// the encoder finished on the way out, but nothing is on air.
+    /// the encoder finished on the way out, but nothing is on air, and
+    /// nothing will be: the snapshot that carries this is the last, so its
+    /// output announces no restart ([`OutputView::restart`] is `None`) and
+    /// holds nothing awake.
     pub fatal: Option<String>,
     /// Shots in display order.
     pub shots: Vec<ShotView>,
@@ -500,6 +505,13 @@ pub struct EngineSnapshot {
     /// sidecar), so a source's request can wait behind another source's
     /// pass or a restart of that process.
     pub shared_detector: bool,
+    /// The detector's passes also look at magnified tiles of a wide
+    /// picture (OWLv2 with `detector.tiles` on, which the Settings switch
+    /// "Look closer for small or far-away subjects" turns off), about
+    /// three looks instead of one. The detector alarms read it: with it
+    /// set, that switch is the first thing they tell the operator to try
+    /// against a slow detector ([`crate::alarms`]).
+    pub detector_tiles: bool,
     /// The detector sidecar's host, when the detector is one: what it is
     /// doing (with the reason it is down), its process, what its hello
     /// named, and its counters since the engine started, restarts among

@@ -1,4 +1,5 @@
-//! A stand-in ffmpeg for the controller's tests: a `/bin/sh` script in a
+//! A stand-in ffmpeg for the controller's tests, and for the runtime's
+//! tests of an engine that stops while it records: a `/bin/sh` script in a
 //! folder of its own that the test steers through files beside it.
 //!
 //! Asked for its encoders (or its help) it answers like an ffmpeg with
@@ -58,14 +59,14 @@ exit 0
 "#;
 
 /// The stand-in and its folder, which is removed when this is dropped.
-pub(in crate::output) struct FakeFfmpeg {
+pub(crate) struct FakeFfmpeg {
     /// The folder of the script, its steering files and the recordings.
     dir: PathBuf,
 }
 
 impl FakeFfmpeg {
     /// A stand-in in a fresh folder named after `name`, ready to run.
-    pub(in crate::output) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let dir =
             std::env::temp_dir().join(format!("ac-engine-output-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -87,7 +88,7 @@ impl FakeFfmpeg {
     }
 
     /// Settings that encode a small 30 fps program with the stand-in.
-    pub(in crate::output) fn settings(&self) -> OutputSettings {
+    pub(crate) fn settings(&self) -> OutputSettings {
         OutputSettings {
             width: 64,
             height: 36,
@@ -99,12 +100,12 @@ impl FakeFfmpeg {
     }
 
     /// The path of `name` in the stand-in's folder.
-    pub(in crate::output) fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 
     /// Encoder runs started so far.
-    pub(in crate::output) fn runs(&self) -> u32 {
+    pub(crate) fn runs(&self) -> u32 {
         std::fs::read_to_string(self.dir.join("runs"))
             .ok()
             .and_then(|n| n.trim().parse().ok())
@@ -112,12 +113,12 @@ impl FakeFfmpeg {
     }
 
     /// Tells run `n` to die, now if it runs, else as soon as it starts.
-    pub(in crate::output) fn kill_run(&self, n: u32) {
+    pub(crate) fn kill_run(&self, n: u32) {
         std::fs::write(self.dir.join(format!("die-{n}")), b"").unwrap();
     }
 
     /// Waits until run `n` has started, for at most 20 s.
-    pub(in crate::output) fn await_run(&self, n: u32) {
+    pub(crate) fn await_run(&self, n: u32) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while self.runs() < n {
             assert!(Instant::now() < deadline, "run {n} never started");
@@ -127,7 +128,7 @@ impl FakeFfmpeg {
 
     /// Takes the program away (`gone`), so that starting an encoder
     /// fails, or puts it back.
-    pub(in crate::output) fn set_gone(&self, gone: bool) {
+    pub(crate) fn set_gone(&self, gone: bool) {
         let (here, away) = (self.dir.join("ffmpeg"), self.dir.join("ffmpeg.away"));
         let (from, to) = if gone { (here, away) } else { (away, here) };
         std::fs::rename(from, to).unwrap();
@@ -135,7 +136,7 @@ impl FakeFfmpeg {
 
     /// Keeps the answer about the encoders back (`held`), so that a start
     /// hangs in its probe, or lets it go.
-    pub(in crate::output) fn hold_probe(&self, held: bool) {
+    pub(crate) fn hold_probe(&self, held: bool) {
         let file = self.dir.join("hold-probe");
         if held {
             std::fs::write(file, b"").unwrap();
@@ -146,12 +147,12 @@ impl FakeFfmpeg {
 
     /// Makes every later run take `seconds` to finish once its input has
     /// ended, as an ffmpeg flushing a long recording does.
-    pub(in crate::output) fn set_flush(&self, seconds: f32) {
+    pub(crate) fn set_flush(&self, seconds: f32) {
         std::fs::write(self.dir.join("flush"), seconds.to_string()).unwrap();
     }
 
     /// The runs that finished by themselves (their input ended), in order.
-    pub(in crate::output) fn finished(&self) -> Vec<u32> {
+    pub(crate) fn finished(&self) -> Vec<u32> {
         std::fs::read_to_string(self.dir.join("finished"))
             .unwrap_or_default()
             .lines()
@@ -160,7 +161,7 @@ impl FakeFfmpeg {
     }
 
     /// True while a process of the stand-in runs: a probe or an encoder.
-    pub(in crate::output) fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         Command::new("pgrep")
             .arg("-f")
             .arg(self.dir.join("ffmpeg"))
@@ -169,7 +170,7 @@ impl FakeFfmpeg {
     }
 
     /// Makes every later run print `lines` on its stderr first.
-    pub(in crate::output) fn say(&self, lines: &str) {
+    pub(crate) fn say(&self, lines: &str) {
         std::fs::write(self.dir.join("stderr"), lines).unwrap();
     }
 }

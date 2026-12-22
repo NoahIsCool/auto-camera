@@ -40,7 +40,10 @@
 //!   recording is written on a thread of its own, behind a queue of half a
 //!   minute of packets (a second `fifo`, which never drops): a drive that
 //!   answers again in that time costs neither destination a frame. See
-//!   [`args`].
+//!   [`args`]. This crate's own threads keep to the same rule: the only
+//!   one that touches the recording's drive while an encode runs reads
+//!   the file's size for the recording's bitrate, and no other thread
+//!   waits for it (the private `transport` module).
 //! * **Stream health from the log.** ffmpeg's log lines say when the
 //!   stream's connection fails, is being reopened and is open again; the
 //!   [`stream`] monitor turns them into [`StreamState`]s (connecting,
@@ -73,8 +76,9 @@
 //!   output redact it.
 //! * ffmpeg cannot report a bitrate for tee output; the progress report's
 //!   bitrate is the recording's average, and there is none when only
-//!   streaming. The stream's own bitrate comes from mux statistics, which
-//!   need ffmpeg 6.0 or newer.
+//!   streaming. It is the newest one measured: while the recording's
+//!   drive does not answer it stays what it was. The stream's own bitrate
+//!   comes from mux statistics, which need ffmpeg 6.0 or newer.
 //! * Nothing is logged when the stream's first connection succeeds, so
 //!   "connected" is inferred from a few seconds of media without a
 //!   complaint (see [`stream`]).

@@ -1,6 +1,8 @@
 //! Unit tests for the URL's secrets: what [`redact_url`] shows and what
 //! [`redact`] hides, for each shape of URL an operator may paste and each
-//! way ffmpeg or a server is known to print a key.
+//! way ffmpeg or a server is known to print a key; and what [`redact`]
+//! leaves alone, the words of a message that only contain an ordinary word
+//! of the URL.
 
 use super::*;
 
@@ -330,5 +332,176 @@ fn no_way_of_printing_a_url_shows_its_secrets() {
         let shown = redact_url(url);
         assert!(shown.contains("h.example"), "{shown}");
         assert!(shown.ends_with("/<redacted>"), "{shown}");
+    }
+}
+
+#[test]
+fn an_ordinary_word_that_is_not_the_key_is_left_inside_other_words() {
+    // A folder between the app name and the key, a flag and a number. None
+    // reads like a credential, and all three are parts of everyday words.
+    let url = "rtmp://host/app/show/KEYxyz987?backup=true&rate=6000";
+    assert_eq!(redact_url(url), "rtmp://host/app/<redacted>");
+    let hide = |text: &str| redact(text, Some(url));
+    for line in [
+        "[flv @ 0x1] Failed showing the slideshow: packets shown untrue",
+        "Cannot construe 16000 Hz as 60001 or 460007; trueHD, Showing, SHOWN",
+    ] {
+        assert_eq!(hide(line), line);
+    }
+    // Each is still hidden where it stands alone, which is how a path and
+    // the pairs of a query are printed.
+    assert_eq!(
+        hide("path = /app/show/KEYxyz987?backup=true&rate=6000, app = app/show"),
+        "path = /app/<redacted>/<redacted>?backup=<redacted>&rate=<redacted>, \
+         app = app/<redacted>"
+    );
+    assert_eq!(
+        hide("no show: true is not 6000"),
+        "no <redacted>: <redacted> is not <redacted>"
+    );
+    // The key beside them is hidden as ever, also inside a word.
+    assert_eq!(hide("showKEYxyz987true"), "show<redacted>true");
+    // A folder of fewer than four characters was never hidden inside a
+    // word, and is not now.
+    assert_eq!(
+        redact("tv tvs", Some("rtmp://host/app/tv/KEYxyz987")),
+        "<redacted> tvs"
+    );
+}
+
+#[test]
+fn only_one_word_or_one_number_counts_as_ordinary() {
+    // One word in one case or with a capital first, and a number, in each
+    // place of a URL that is not the key's: hidden where it stands alone.
+    for word in ["show", "Show", "SHOW", "\u{e9}t\u{e9}s", "6000", "0000"] {
+        for url in [
+            format!("rtmp://host/app/{word}/KEYxyz987"),
+            format!("rtmp://host/app/KEYxyz987?t={word}"),
+            format!("rtmp://host/app/KEYxyz987?{word}"),
+        ] {
+            assert_eq!(
+                redact(&format!("x{word}x 1{word}1 {word}"), Some(&url)),
+                format!("x{word}x 1{word}1 <redacted>"),
+                "{url}"
+            );
+        }
+    }
+    // Mixed case, letters with digits and anything with a sign in it read
+    // like a credential: hidden wherever they occur.
+    for secret in [
+        "AbCdEf",
+        "sHow",
+        "TOKabc123",
+        "show2",
+        "6000k",
+        "my-show",
+        "live_show",
+        "1.50",
+    ] {
+        for url in [
+            format!("rtmp://host/app/{secret}/KEYxyz987"),
+            format!("rtmp://host/app/KEYxyz987?t={secret}"),
+            format!("rtmp://host/app/KEYxyz987?{secret}"),
+        ] {
+            assert_eq!(
+                redact(&format!("x{secret}x 1{secret}1 {secret}"), Some(&url)),
+                "x<redacted>x 1<redacted>1 <redacted>",
+                "{url}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_key_is_hidden_wherever_it_occurs_however_ordinary_it_looks() {
+    let hide = |text: &str, url: &str| redact(text, Some(url));
+    // The key of this URL is a word. It is the key all the same.
+    assert_eq!(
+        hide("showing the show", "rtmp://host/live/show"),
+        "<redacted>ing the <redacted>"
+    );
+    assert_eq!(hide("16000", "rtmp://host/live/6000"), "1<redacted>");
+    // So is the only segment of a URL, and a piece of the query that
+    // ffmpeg reads as path.
+    assert_eq!(hide("showing", "rtmp://host/show"), "<redacted>ing");
+    assert_eq!(
+        hide("showing", "rtmp://host/live?auth=abc/show"),
+        "<redacted>ing"
+    );
+    // A word that is the key and also a folder, a value or a nameless part
+    // is hidden as the key.
+    for url in [
+        "rtmp://host/app/show/show",
+        "rtmp://host/app/show?t=show",
+        "rtmp://host/app/show?show",
+    ] {
+        assert_eq!(hide("showing", url), "<redacted>ing", "{url}");
+    }
+    // A `#` in the path leaves open where the key ends: each segment
+    // beyond the app name may be it.
+    assert_eq!(
+        hide("xabcdx xpartx app", "rtmp://host/app/abcd#part"),
+        "x<redacted>x x<redacted>x app"
+    );
+    // The user info is treated like a key.
+    assert_eq!(
+        hide(
+            "administrator, passwords",
+            "rtmp://admin:word@host/app/KEYxyz987"
+        ),
+        "<redacted>istrator, pass<redacted>s"
+    );
+}
+
+#[test]
+fn a_secret_next_to_punctuation_is_hidden_whatever_its_kind() {
+    let url = "rtmp://me:pw@host/app/show/KEYxyz987?backup=true&rate=6000&TOKabc123";
+    // A key, a folder, a flag, a number, a token and a short password: the
+    // ones found anywhere and the ones found only where they stand alone.
+    let secrets = ["KEYxyz987", "show", "true", "6000", "TOKabc123", "pw"];
+    let around = [
+        ("", ""),
+        ("'", "'"),
+        ("\"", "\""),
+        ("(", ")"),
+        ("[", "]"),
+        ("{", "}"),
+        ("<", ">"),
+        ("", "."),
+        ("", ","),
+        ("", ":"),
+        ("", ";"),
+        ("", "!"),
+        ("", "?"),
+        ("/", "/"),
+        ("=", "&"),
+        ("?", "#"),
+        ("-", "-"),
+        ("_", "_"),
+        ("@", "@"),
+        ("|", "|"),
+        ("\\", "\\"),
+        ("\t", "\r\n"),
+        ("\u{ab}", "\u{bb}"),
+        ("\u{201c}", "\u{201d}"),
+        ("\u{3001}", "\u{2026}"),
+    ];
+    for secret in secrets {
+        for (before, after) in around {
+            // At the ends of the text and in the middle of a line.
+            assert_eq!(
+                redact(&format!("{before}{secret}{after}"), Some(url)),
+                format!("{before}<redacted>{after}"),
+                "{secret} in {before:?} {after:?}"
+            );
+            assert_eq!(
+                redact(
+                    &format!("stream {before}{secret}{after} refused"),
+                    Some(url)
+                ),
+                format!("stream {before}<redacted>{after} refused"),
+                "{secret} in {before:?} {after:?}"
+            );
+        }
     }
 }

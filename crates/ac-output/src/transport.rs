@@ -9,6 +9,13 @@
 //! snapshots into [`Shared`], whose locks are held for a copy and never
 //! across I/O.
 //!
+//! A fifth thread owns no pipe. The size reader is the only thread that
+//! touches the recording's drive while an encode runs: it reads the size
+//! of the recording, from which the recording's bitrate is worked out, and
+//! no other thread waits for it, so a drive that does not answer holds up
+//! neither the progress reports nor the stream (`recording_size` child
+//! module).
+//!
 //! # Errors
 //!
 //! [`Shared`] keeps the newest error line, and apart from it the newest one
@@ -61,8 +68,12 @@ use crate::stream::StreamMonitor;
 
 mod forward;
 mod readers;
+mod recording_size;
 
 pub use readers::{Watch, progress_reader, stderr_reader};
+pub use recording_size::{
+    SIZE_JOIN_LIMIT, Wake, file_size, join_within, size_mailbox, size_reader,
+};
 
 /// Frames the engine may queue ahead of the video writer.
 pub const VIDEO_QUEUE_FRAMES: usize = 4;
@@ -138,8 +149,14 @@ pub struct Shared {
     pub stdout_closed: AtomicBool,
     /// Newest error lines from ffmpeg or a writer, redacted.
     pub last_error: Mutex<ErrorLog>,
-    /// Newest complete progress report.
+    /// Newest complete progress report, as ffmpeg gave it: without a
+    /// bitrate for a tee. Read it with [`Shared::progress`].
     pub progress: Mutex<Progress>,
+    /// The recording's average bitrate as the size reader last measured it
+    /// (see the `recording_size` module): `None` before the first
+    /// measurement, when the file could not be read, and without a
+    /// recording.
+    pub recording_kbps: Mutex<Option<f64>>,
     /// Bitrate ffmpeg muxed over the newest window, from mux statistics.
     pub muxed_kbps: Mutex<Option<f64>>,
     /// Copy of the stderr reader's stream monitor; `None` without a stream.
@@ -227,9 +244,16 @@ impl Shared {
         lock(&self.recording_failed).clone()
     }
 
-    /// The newest progress report.
+    /// The newest progress report. When ffmpeg reported no bitrate (it
+    /// never does for a tee), the report's bitrate is the recording's
+    /// average as it was last measured, if it has been. The two locks are
+    /// taken one after the other.
     pub fn progress(&self) -> Progress {
-        lock(&self.progress).clone()
+        let mut progress = lock(&self.progress).clone();
+        if progress.bitrate_kbps.is_none() {
+            progress.bitrate_kbps = *lock(&self.recording_kbps);
+        }
+        progress
     }
 
     /// A spare frame buffer, or a new empty one.

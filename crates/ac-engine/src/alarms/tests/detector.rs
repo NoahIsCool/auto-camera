@@ -5,13 +5,16 @@
 //! preparing), results applied again clear it, and a detector that still
 //! delivers but is close to its limit raises the "detector slow" warning.
 //! Sources without a prompt or a detector, and a detector within its
-//! preparation time, raise nothing.
+//! preparation time, raise nothing. A detector that is too slow is told
+//! what makes it faster: the Settings switch first when its passes also
+//! look at tiles, the prompts alone when they do not.
 
 use ac_sidecar::{HostState, HostStats, HostStatus};
+use ac_vision::owl::tiles::Tiling;
 
 use super::*;
 use crate::alarms::detector::{brief, short_path};
-use crate::config::{DetectorSettings, QuerySettings};
+use crate::config::{DetectorSettings, QuerySettings, SidecarSettings};
 use crate::snapshot::{DiscoveryStats, PassOutcome, QueryView};
 
 /// The not-delivering cause of the source `id`.
@@ -548,6 +551,170 @@ fn a_slow_detector_warns_after_five_seconds_and_clears_when_fast_again() {
 /// One observation at `secs` with a result just applied on every source.
 fn show_applied(show: &mut Show, secs: f64) -> Vec<AlarmChange> {
     run(show, secs, secs, true)
+}
+
+/// What a detector that is too slow is told when its passes also look at
+/// tiles: the switch by its exact label, then the prompts.
+const UNTICK: &str = "To make it faster, first untick \"Look closer for small or far-away \
+                      subjects (slower)\" in Settings, then remove prompts you do not need.";
+
+/// What it is told otherwise.
+const PROMPTS: &str = "Remove prompts you do not need to make it faster.";
+
+/// An OWLv2 detector's settings with its `tiles` key as given.
+fn owl(tiles: Option<Tiling>) -> DetectorSettings {
+    DetectorSettings::Owl {
+        model: "detector.onnx".into(),
+        text_encoder: None,
+        tokenizer: "tokenizer.json".into(),
+        input_size: None,
+        score_threshold: None,
+        use_coreml: None,
+        people_first: None,
+        person_threshold: None,
+        tiles,
+    }
+}
+
+/// What the snapshot of a studio with `detector` says of its tiles, as a
+/// real core publishes it.
+fn tiles_of(detector: DetectorSettings) -> bool {
+    let mut config = StudioConfig::with_source("stage", synthetic());
+    config.detector = detector;
+    let info = SourceInfo {
+        id: SourceId("stage".into()),
+        width: 320,
+        height: 180,
+        fps: 30.0,
+        audio: None,
+    };
+    let core = EngineCore::new(&config, vec![info], &[true]).unwrap();
+    core.snapshot(OutputView::default(), TimingView::default(), true)
+        .detector_tiles
+}
+
+#[test]
+fn a_detector_that_looks_closer_is_told_to_untick_the_switch_first() {
+    assert!(UNTICK.contains(LOOK_CLOSER), "the label, word for word");
+    // The warning: results are still applied, but each look is slow.
+    let mut show = only_stage(looking());
+    show.snap.detector_tiles = true;
+    d(&mut show, 0).last_latency = Some(s(1.5));
+    run(&mut show, 0.0, 5.0, true);
+    let warning = &show.alarms.get(&slow("stage")).expect("raised").message;
+    assert_eq!(
+        *warning,
+        format!(
+            "stage: the detector is slow: 1.5 s per look. New people and objects will be \
+             found late. {UNTICK}"
+        )
+    );
+    // The alarm: every result comes back too old to use.
+    let too_slow = sentence_after(|snap| {
+        snap.detector_tiles = true;
+        snap.sources[0].discovery.last_outcome = Some(PassOutcome::Stale);
+        snap.sources[0].discovery.last_latency = Some(s(2.4));
+    });
+    assert_eq!(
+        too_slow,
+        format!(
+            "stage: the detector takes 2.4 s per look, too slow to use its results, so new \
+             people and objects are not found (those already framed are still followed). \
+             {UNTICK}"
+        )
+    );
+    // Stale though a look is fast enough: faster looks help here too.
+    let too_late = sentence_after(|snap| {
+        snap.detector_tiles = true;
+        snap.sources[0].discovery.last_outcome = Some(PassOutcome::Stale);
+    });
+    assert!(
+        too_late.starts_with("stage: the detector's results come too late to use, so"),
+        "{too_late}"
+    );
+    assert!(too_late.ends_with(UNTICK), "{too_late}");
+    // Plain words: the operator reads of a switch, never of tiles.
+    for message in [warning, &too_slow, &too_late] {
+        for word in ["tiles", "config", "toml", "detector."] {
+            assert!(!message.contains(word), "{word} in {message}");
+        }
+        assert!(!message.contains(PROMPTS), "said once: {message}");
+    }
+}
+
+#[test]
+fn the_switch_is_not_named_when_it_would_not_help() {
+    /// A way to leave the detector of "stage" delivering nothing that no
+    /// faster look mends.
+    type Edit = fn(&mut EngineSnapshot);
+    let cases: [(&str, Edit); 4] = [
+        ("failing", |snap| {
+            snap.sources[0].discovery.last_outcome = Some(PassOutcome::Failed);
+        }),
+        ("no answer", |snap| {
+            snap.sources[0].discovery.last_outcome = Some(PassOutcome::TimedOut);
+        }),
+        ("nothing has ended since the last result", |_| {}),
+        ("the process is starting again", |snap| {
+            snap.sidecar = Some(sidecar(HostState::Starting, 0.5, 0.6));
+        }),
+    ];
+    for (case, edit) in cases {
+        let message = sentence_after(|snap| {
+            snap.detector_tiles = true;
+            edit(snap);
+        });
+        assert!(!message.contains(LOOK_CLOSER), "{case}: {message}");
+        assert!(message.contains("Sources button"), "{case}: {message}");
+    }
+    // Nor while the detector is still getting ready.
+    let mut preparing = only_stage(looking());
+    preparing.snap.detector_tiles = true;
+    *d(&mut preparing, 0) = DiscoveryStats {
+        preparing: true,
+        ..DiscoveryStats::default()
+    };
+    preparing.at(600.0);
+    let message = &preparing
+        .alarms
+        .get(&dead("stage"))
+        .expect("raised")
+        .message;
+    assert!(!message.contains(LOOK_CLOSER), "{message}");
+}
+
+#[test]
+fn the_switch_is_named_only_for_a_studio_whose_detector_has_its_tiles_on() {
+    let cases = [
+        // A studio file without the key has the tiles on.
+        (owl(None), true),
+        (owl(Some(Tiling::Auto)), true),
+        (owl(Some(Tiling::Off)), false),
+        // The other detectors have no such switch.
+        (DetectorSettings::Synthetic { score: 0.9 }, false),
+        (
+            DetectorSettings::Sidecar(SidecarSettings::new(["sam"])),
+            false,
+        ),
+    ];
+    for (detector, named) in cases {
+        let tiles = tiles_of(detector.clone());
+        assert_eq!(tiles, named, "{detector:?}");
+        let message = sentence_after(|snap| {
+            snap.detector_tiles = tiles;
+            snap.sources[0].discovery.last_outcome = Some(PassOutcome::Stale);
+            snap.sources[0].discovery.last_latency = Some(s(2.4));
+        });
+        let advice = if named { UNTICK } else { PROMPTS };
+        assert!(message.ends_with(advice), "{detector:?}: {message}");
+        assert_eq!(
+            message.contains(LOOK_CLOSER),
+            named,
+            "{detector:?}: {message}"
+        );
+    }
+    // A studio without a detector has nothing to make faster.
+    assert!(!tiles_of(DetectorSettings::None));
 }
 
 #[test]

@@ -6,14 +6,16 @@
 //! own channel as a helper would send them. The ones that need a running
 //! encoder use a stand-in ffmpeg, a `/bin/sh` script (see [`fake`]), so
 //! they run on Unix only and need no media tooling; those of an encoder
-//! that stops by itself and is started again are in [`restart`].
+//! that stops by itself and is started again are in [`restart`]. The
+//! stand-in is open to the crate's other tests: the runtime's use it to
+//! see a recording finished when the engine stops.
 
 use std::path::Path;
 
 use super::*;
 
 #[cfg(unix)]
-pub(in crate::output) mod fake;
+pub(crate) mod fake;
 #[cfg(unix)]
 mod restart;
 
@@ -273,7 +275,40 @@ fn stopping_while_starting_is_accepted() {
     assert_eq!(c.stop(), Err(CommandError::OutputBusy("stopping")));
     let view = c.view();
     assert!(!view.rtmp_url.unwrap().contains("secret"));
-    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    // The start then fails (there is no such ffmpeg), but the operator
+    // had ended the session already: their Stop stands, and a start they
+    // cancelled is not a failure to show them.
+    wait_for(&mut c, |s| *s != OutputState::Stopping);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(c.view().restart, None);
+    assert_eq!(c.stop(), Err(CommandError::OutputIdle));
+    assert!(c.shutdown() <= 1, "at most the start's helper");
+    assert_eq!(c.state(), &OutputState::Finished);
+}
+
+#[test]
+fn a_start_that_fails_is_a_failure_unless_the_operator_stopped_it() {
+    // The same start, left alone: it fails, and says why.
+    let mut c = OutputController::new(settings());
+    let path = std::env::temp_dir().join(format!("ac-engine-out3-{}.mp4", std::process::id()));
+    c.start(None, Some(path.clone()), None).unwrap();
+    wait_for(&mut c, |s| *s != OutputState::Starting);
+    let OutputState::Failed(why) = c.state().clone() else {
+        panic!("{:?}", c.state());
+    };
+    assert!(why.starts_with("ffmpeg not found at "), "{why}");
+    // A stop that comes after the failure finds nothing to stop, and
+    // leaves the reason where it is.
+    assert_eq!(c.stop(), Err(CommandError::OutputIdle));
+    assert_eq!(c.state(), &OutputState::Failed(why));
+    // A stopped start does not make the next one's failure quiet.
+    c.start(None, Some(path.clone()), None).unwrap();
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s != OutputState::Stopping);
+    assert_eq!(c.state(), &OutputState::Finished);
+    c.start(None, Some(path), None).unwrap();
+    wait_for(&mut c, |s| *s != OutputState::Starting);
+    assert!(matches!(c.state(), OutputState::Failed(_)));
     c.shutdown();
 }
 

@@ -13,7 +13,10 @@
 //! that waits, has a running encoder finished the same way, and waits for
 //! the helpers: the one finishing an encoder, and the one still starting
 //! one, whose encoder is then finished too. A healthy ffmpeg ends in well
-//! under a second, and the recording is final when it has.
+//! under a second, and the recording is final when it has. A start that
+//! fails while the shutdown waits for it leaves the session `Failed` with
+//! the reason, for the final snapshot, unless the operator had stopped
+//! that session already (then it is `Finished`, as their Stop always is).
 //!
 //! The wait is bounded all the same ([`SHUTDOWN_LIMIT`]), because a helper
 //! can be stuck where nothing reaches it: an ffmpeg blocked in a write to a
@@ -134,8 +137,11 @@ impl OutputController {
         for _ in 0..2 {
             match self.state {
                 OutputState::Running => self.state = OutputState::Stopping,
-                // Finished as soon as it reports, like a start the
-                // operator stops.
+                // Its encoder is finished as soon as the start reports,
+                // like one of a start the operator stops. A start that
+                // fails here is still the session's failure, though: the
+                // final snapshot should say what went wrong, and only the
+                // operator's own Stop makes it nobody's business.
                 OutputState::Starting => {
                     self.stop_after_start = true;
                     self.state = OutputState::Stopping;

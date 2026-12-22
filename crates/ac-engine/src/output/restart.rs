@@ -38,8 +38,10 @@
 //! restart, should there be one, tries the recording again.
 //!
 //! The operator stays in charge: their Stop cancels a restart that waits
-//! (the output is then `Finished`, since they ended it), and their Start
-//! during a wait starts at once and afresh.
+//! (the output is then `Finished`, since they ended it) and one that is
+//! being started (it is `Finished` as soon as that start reports, also
+//! when the start fails: a start they cancelled is no failure and is not
+//! tried again), and their Start during a wait starts at once and afresh.
 //!
 //! # Invariants
 //!

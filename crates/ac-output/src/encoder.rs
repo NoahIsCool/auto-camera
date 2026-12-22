@@ -12,7 +12,10 @@
 //! behind), spawns ffmpeg and starts four threads (video writer, audio
 //! writer, progress reader, stderr reader, which owns the stream monitor
 //! and watches for the recording being given up, or failing as the only
-//! destination). The handle is assembled
+//! destination) and, for a recording, a fifth, the size reader: the only
+//! thread that touches the recording's drive while the encode runs, so
+//! that a drive which does not answer holds up none of the others (see
+//! the transport module). The handle is assembled
 //! before the threads start, so a failure at any later step drops it and
 //! kills ffmpeg. [`ProgramEncoder::config`] names the recording really
 //! used.
@@ -34,13 +37,17 @@
 //! immediately. In every case the child is reaped and all threads joined
 //! before the call returns, so no process outlives the handle, and a
 //! recording ffmpeg never wrote to (still the empty file that took its
-//! name) is removed again.
+//! name) is removed again. One thread is joined with a limit: a size
+//! reader whose read of the recording's size hangs on its drive is left
+//! behind after a second (the transport module's `SIZE_JOIN_LIMIT`),
+//! holding neither a pipe nor the process (see `finish`).
 //!
 //! This module holds the handle, its start (with the encoder probe) and its
 //! stats; the non-blocking submission (`push_*`, `repeat_frames`) is in the
 //! private `push` module and finishing and teardown (`finish`, `Drop`) in
 //! `finish`.
 
+use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -125,6 +132,10 @@ pub struct EncoderStats {
     /// ends on ([`crate::recording::fatal`]).
     pub last_error: Option<String>,
     /// Newest `-progress` report: encoded frames, fps, bitrate, speed.
+    /// With a recording its bitrate is the recording's average as last
+    /// measured from the file's size, on a thread of its own: while the
+    /// recording's drive does not answer it is the last one measured (or
+    /// `None`), and nothing else in these stats waits for that drive.
     pub progress: Progress,
     /// The stream's connection and bitrate, when the encode streams (see
     /// the stream module); `Down` once ffmpeg has exited.
@@ -149,6 +160,10 @@ pub struct ProgramEncoder {
     audio_tx: Option<SyncSender<Vec<f32>>>,
     /// Writer and reader threads, joined on shutdown.
     threads: Vec<JoinHandle<()>>,
+    /// The size reader, when the encode records; joined on shutdown for at
+    /// most [`SIZE_JOIN_LIMIT`](transport::SIZE_JOIN_LIMIT), because a read
+    /// of the recording's size can hang on its drive.
+    size_thread: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for ProgramEncoder {
@@ -255,7 +270,18 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>
 
 impl ProgramEncoder {
     /// Starts ffmpeg for `config`. See the module docs for the sequence.
-    pub fn start(mut config: OutputConfig) -> Result<Self, OutputError> {
+    pub fn start(config: OutputConfig) -> Result<Self, OutputError> {
+        Self::start_measuring(config, transport::file_size)
+    }
+
+    /// [`ProgramEncoder::start`] with the function the size reader reads
+    /// the recording's size with: [`transport::file_size`] for every
+    /// encoder but a test's, which gives one of its own (one that hangs,
+    /// as a `stat` does on a drive that stopped answering).
+    fn start_measuring(
+        mut config: OutputConfig,
+        size: impl FnMut(&Path) -> io::Result<u64> + Send + 'static,
+    ) -> Result<Self, OutputError> {
         config.validate()?;
         let encoder = detect_encoder(&config.ffmpeg, config.encoder)?;
         let listener = match config.audio {
@@ -299,6 +325,7 @@ impl ProgramEncoder {
             video_tx: Some(video_tx),
             audio_tx: listener.is_some().then_some(audio_tx),
             threads: Vec::new(),
+            size_thread: None,
             config,
         };
         // From here on, an early return drops `enc`, which kills ffmpeg.
@@ -317,9 +344,22 @@ impl ProgramEncoder {
                 transport::audio_writer(audio_rx, listener, s, AUDIO_ACCEPT_TIMEOUT)
             })?);
         }
-        let (s, path) = (enc.shared.clone(), enc.config.record_path.clone());
+        // The progress reader only wakes the size reader; it never waits
+        // for the recording's drive itself.
+        let wake = match enc.config.record_path.clone() {
+            Some(path) => {
+                let (wake, wakes) = transport::size_mailbox();
+                let s = enc.shared.clone();
+                enc.size_thread = Some(spawn("ac-output-size", move || {
+                    transport::size_reader(wakes, s, path, size)
+                })?);
+                Some(wake)
+            }
+            None => None,
+        };
+        let s = enc.shared.clone();
         enc.threads.push(spawn("ac-output-progress", move || {
-            transport::progress_reader(stdout, s, path)
+            transport::progress_reader(stdout, s, wake)
         })?);
         let monitor = streaming.then(|| {
             let settle = settle_time(enc.config.fps, enc.config.audio.is_some());

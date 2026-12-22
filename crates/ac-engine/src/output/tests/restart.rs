@@ -260,6 +260,52 @@ fn a_stop_while_a_restart_starts_ends_the_session() {
 }
 
 #[test]
+fn a_stop_while_a_restart_starts_wins_when_that_start_fails() {
+    let fake = FakeFfmpeg::new("stop-starting-fails");
+    let mut c = OutputController::new(fake.settings());
+    c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+    run_for(&mut c, ESTABLISHED_AFTER);
+    // No ffmpeg any more: the restart fails in its start.
+    fake.set_gone(true);
+    kill_and_notice(&mut c, &fake, 1);
+    ticks(&mut c, FPS);
+    assert_eq!(c.state(), &OutputState::Starting);
+    assert_eq!(restart(&c).retry_in, None, "the restart is being started");
+    // The Stop comes before the start has reported: a helper's result is
+    // only read by a poll.
+    assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
+    assert_eq!(c.state(), &OutputState::Stopping);
+    assert_eq!(c.view().restart, None);
+    wait_for(&mut c, |s| *s != OutputState::Stopping);
+    // The start failed, and the operator's Stop stands all the same: the
+    // output is stopped, not failed, and nothing is to come.
+    assert_eq!(c.state(), &OutputState::Finished, "the operator ended it");
+    let view = c.view();
+    assert_eq!(view.restart, None);
+    assert_eq!(view.keep_awake, KeepAwakeState::Idle);
+    assert_eq!(c.stop(), Err(CommandError::OutputIdle));
+    // Minutes of engine time later, with ffmpeg back, nothing has been
+    // started again.
+    fake.set_gone(false);
+    ticks(&mut c, 120 * FPS);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(c.view().restart, None);
+    assert_eq!(fake.runs(), 1, "no restart behind the operator's back");
+    // The next start is the operator's own, and a restart of it that
+    // fails in its start is tried again as before.
+    c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+    run_for(&mut c, ESTABLISHED_AFTER);
+    assert_eq!(c.view().restart, None);
+    fake.set_gone(true);
+    kill_and_notice(&mut c, &fake, 2);
+    ticks(&mut c, FPS);
+    assert_eq!(c.state(), &OutputState::Starting);
+    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    assert_eq!(restart(&c).attempt, 2, "a failed start nobody stopped");
+    c.shutdown();
+}
+
+#[test]
 fn a_start_during_the_wait_starts_at_once_and_afresh() {
     let fake = FakeFfmpeg::new("start-over");
     let mut c = OutputController::new(fake.settings());

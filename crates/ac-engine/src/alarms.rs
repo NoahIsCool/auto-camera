@@ -60,6 +60,9 @@
 //! measured by the engine and are long next to the picture alarms', as a
 //! detector looks about once a second and one late look is no failure;
 //! a detector's first look, which a model answers slowly, is not counted.
+//! Their sentences end with what the operator can do in the window; for a
+//! detector that is too slow that is, first, the Settings switch
+//! [`LOOK_CLOSER`] when the detector's passes also look at tiles.
 //! Detector slow is the one cause that is a warning rather than an alarm
 //! ([`AlarmCause::severity`]): the show still works, with less margin.
 //!
@@ -94,6 +97,7 @@ use crate::snapshot::EngineSnapshot;
 mod detector;
 mod rules;
 
+pub use detector::LOOK_CLOSER;
 use rules::{Reading, Session};
 
 /// How long the program must have been black, while the output runs,
