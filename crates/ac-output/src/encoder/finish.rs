@@ -11,6 +11,17 @@
 //! thread that panicked is reported in `last_error`. Last of all, a
 //! recording that is still the empty file which took its name is removed
 //! (ffmpeg never wrote to it; see [`crate::record_path`]).
+//!
+//! The writers and the two readers end with ffmpeg and its pipes, so they
+//! are joined without a limit. The size reader is different: it may be
+//! inside a read of the recording's size that the drive does not answer,
+//! and nothing can end that call. It is joined last, once the progress
+//! reader that wakes it has ended, and for at most [`SIZE_JOIN_LIMIT`].
+//! On a drive that answers it has made its last measurement well within
+//! that, so the final stats carry the recording's final bitrate. On one
+//! that does not, the thread is left behind (it holds no pipe and no
+//! process, and ends when the drive answers or with the process) and the
+//! stats carry the last figure it measured.
 
 use std::process::ExitStatus;
 use std::sync::atomic::Ordering;
@@ -18,6 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{DEFAULT_FINISH_TIMEOUT, EXIT_POLL, EncoderStats, ProgramEncoder};
+use crate::transport::{SIZE_JOIN_LIMIT, join_within};
 use crate::{OutputError, record_path};
 
 impl ProgramEncoder {
@@ -80,12 +92,21 @@ impl ProgramEncoder {
         let _ = child.wait();
     }
 
-    /// Joins every thread, recording a panic as an error.
+    /// Joins every thread, recording a panic as an error. The size reader
+    /// comes last and has [`SIZE_JOIN_LIMIT`] to end; one that is still
+    /// inside a read of the recording's size is left behind (see the
+    /// module docs).
     fn join_threads(&mut self) {
+        let mut panicked = false;
         for t in self.threads.drain(..) {
-            if t.join().is_err() {
-                self.shared.record_error("an ac-output thread panicked");
-            }
+            panicked |= t.join().is_err();
+        }
+        if let Some(t) = self.size_thread.take() {
+            // `Err` gives the handle back: dropping it detaches the thread.
+            panicked |= matches!(join_within(t, SIZE_JOIN_LIMIT), Ok(Err(_)));
+        }
+        if panicked {
+            self.shared.record_error("an ac-output thread panicked");
         }
     }
 }

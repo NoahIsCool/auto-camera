@@ -3,7 +3,11 @@
 //!
 //! The progress reader owns the progress parser and the bitrate window and
 //! publishes a report (with the muxed bitrate beside it) at every block
-//! terminator, twice a second. The stderr reader owns the stream monitor:
+//! terminator, twice a second. For a recording it then wakes the size
+//! reader, which works out the recording's bitrate on a thread of its own:
+//! the progress reader never touches the recording's drive, so a drive
+//! that does not answer cannot keep it from reading (`recording_size`
+//! module). The stderr reader owns the stream monitor:
 //! it parses every line ([`LogLine`]), sends it to the app's log
 //! (`forward` module), records the errors (redacted, and
 //! marked as the stream's when an object of the stream logged them), feeds
@@ -14,20 +18,17 @@
 //! only records, the reason the recording cannot be written becomes the
 //! error and stays it: ffmpeg is on its way out, and what it logs after
 //! the reason (`Error muxing a packet`) only tells of that. Neither holds
-//! a lock across a read.
+//! a lock across a read, and neither reads anything but its pipe.
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::forward::forward;
-use super::{Shared, lock};
+use super::{Shared, Wake, lock};
 use crate::config::redact;
 use crate::logline::LogLine;
-use crate::progress::{
-    BitrateWindow, ProgressParser, STREAM_BITRATE_WINDOW, average_kbps, parse_mux_line,
-};
+use crate::progress::{BitrateWindow, ProgressParser, STREAM_BITRATE_WINDOW, parse_mux_line};
 use crate::recording;
 use crate::stream::{StreamEvent, StreamMonitor, is_stream_line};
 
@@ -48,22 +49,24 @@ fn for_each_line(input: impl Read, mut f: impl FnMut(&str)) {
 /// and its mux statistics into [`Shared::muxed_kbps`].
 ///
 /// When ffmpeg reports no bitrate (the tee case) and a recording exists,
-/// the report's bitrate is the recording's average so far.
-pub fn progress_reader(stdout: impl Read, shared: Arc<Shared>, record_path: Option<PathBuf>) {
+/// each report with a media time wakes the size reader through `size`,
+/// after the report is published: the recording's average so far is then
+/// worked out on that thread and joins the report in [`Shared::progress`].
+/// This thread does not wait for it. Returning drops `size`, which ends
+/// the size reader.
+pub fn progress_reader(stdout: impl Read, shared: Arc<Shared>, size: Option<Wake>) {
     let mut parser = ProgressParser::new();
     let mut window = BitrateWindow::new(STREAM_BITRATE_WINDOW);
     for_each_line(stdout, |line| {
         if let Some((time, bytes)) = parse_mux_line(line) {
             window.push(time, bytes);
-        } else if let Some(mut report) = parser.feed(line) {
-            if report.bitrate_kbps.is_none()
-                && let (Some(path), Some(t)) = (&record_path, report.out_time)
-                && let Ok(meta) = std::fs::metadata(path)
-            {
-                report.bitrate_kbps = average_kbps(meta.len(), t);
-            }
+        } else if let Some(report) = parser.feed(line) {
+            let unmeasured = report.bitrate_kbps.is_none() && report.out_time.is_some();
             *lock(&shared.muxed_kbps) = window.kbps();
             *lock(&shared.progress) = report;
+            if unmeasured && let Some(size) = &size {
+                size.wake();
+            }
         }
     });
     shared.stdout_closed.store(true, Ordering::SeqCst);

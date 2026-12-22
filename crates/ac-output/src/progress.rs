@@ -24,7 +24,11 @@
 //! The tee muxer has no single output byte stream, so ffmpeg reports
 //! `bitrate=N/A` and `total_size=N/A` for it. The encoder fills
 //! [`Progress::bitrate_kbps`] from the recording's size instead (see
-//! [`average_kbps`]), which is the average since the start.
+//! [`average_kbps`]), which is the average since the start. The size is
+//! read on a thread of its own, after the report is published, so the
+//! figure is the newest one measured and may be a report behind; a drive
+//! that does not answer delays this figure and nothing else (see the
+//! transport module).
 //!
 //! # Mux statistics
 //!
@@ -58,7 +62,9 @@ pub struct Progress {
     /// Encoding rate in frames per second, as ffmpeg measures it.
     pub fps: Option<f64>,
     /// Output bitrate in kbit/s: ffmpeg's figure, or the recording's average
-    /// when ffmpeg cannot report one (always the case with the tee muxer).
+    /// when ffmpeg cannot report one (always the case with the tee muxer),
+    /// as it was last measured: `None` before the first measurement and
+    /// when the recording's size cannot be read.
     pub bitrate_kbps: Option<f64>,
     /// Bytes written, when ffmpeg knows it.
     pub total_size: Option<u64>,
