@@ -741,3 +741,31 @@ fn a_failed_apply_shows_why_and_keeps_cancel_only_over_a_studio() {
     h.get_by_label("nothing runs");
     assert!(h.query_by_label(CANCEL).is_none());
 }
+
+#[test]
+fn the_form_is_edited_while_it_holds_something_the_studio_file_does_not() {
+    let mut h = harness(stored(), facts(), two);
+    assert!(!h.state().panel.edited(), "as it opened");
+    // Looking at another tab is nothing to lose.
+    h.get_by_label("Output").click();
+    h.run_steps(2);
+    assert_eq!(h.state().panel.tab, Tab::Output);
+    assert!(!h.state().panel.edited());
+    // A change that could be applied is.
+    h.state_mut().panel.output.fps = 25;
+    assert!(h.state().panel.settings().is_ok());
+    assert!(h.state().panel.edited());
+    // So is a field that cannot be applied as it stands.
+    h.state_mut().panel.output.fps = 30;
+    h.state_mut().panel.output.stream = "not an address".into();
+    assert!(h.state().panel.settings().is_err());
+    assert!(h.state().panel.edited());
+    // Put back as it was, nothing is unsaved; and an Apply that failed
+    // changes nothing about that either way.
+    h.state_mut().panel.output.stream = String::new();
+    assert!(!h.state().panel.edited());
+    h.state_mut()
+        .panel
+        .fail("the studio did not start".into(), true);
+    assert!(!h.state().panel.edited());
+}

@@ -7,9 +7,11 @@
 //! their own content into whatever `Ui` they are given; where that `Ui`
 //! is, is decided here ([`dialog`]). Over a running studio it is a modal,
 //! which dims the console and takes its clicks, and which a click beside
-//! it or Escape dismisses. Without a studio there is nothing behind it to
-//! go back to, so it is a card on the window's background, and only its
-//! own buttons leave it.
+//! it or Escape dismisses; [`dialog`] only reports that, and whether it
+//! closes the form is the shell's to say, which keeps a form with unsaved
+//! changes open ([`super::forms`]). Without a studio there is nothing
+//! behind it to go back to, so it is a card on the window's background,
+//! and only its own buttons leave it.
 //!
 //! # Invariants
 //!

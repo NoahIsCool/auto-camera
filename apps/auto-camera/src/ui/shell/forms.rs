@@ -22,12 +22,25 @@
 //! nothing happened: in the status bar for a press, in the form for an
 //! Apply.
 //!
+//! # Leaving a form
+//!
+//! Over a running studio a form is a modal ([`super::card`]), and a modal
+//! is dismissed by a click beside it or by Escape. That is right for a
+//! form that was only looked at, and wrong for one the operator has
+//! changed: a click that misses the form by a little, or an Escape meant
+//! for a text field, would throw away what they set without a word. So a
+//! dismissal counts as Cancel only while the form holds nothing unsaved
+//! ([`Shell::forms`]); once it does ([`Panel::edited`],
+//! [`Picker::edited`]), a click beside it and Escape do nothing, and the
+//! form's own Cancel is the one way to give the changes up.
+//!
 //! # Invariants
 //!
 //! * No form opens over a studio whose output is live, and no change is
 //!   applied to one.
 //! * At most one form is open: a press that comes while one is open is
 //!   dropped.
+//! * A form that holds unsaved changes is closed only by its own buttons.
 
 use eframe::egui;
 
@@ -136,14 +149,16 @@ impl Shell {
             match action {
                 Some(picker::Action::Apply(choice)) => Some(Answer::Apply(Change::Sources(choice))),
                 Some(picker::Action::Cancel) => Some(Answer::Cancel),
-                None => closed.then_some(Answer::Cancel),
+                // Dismissed: Cancel only for a form with nothing unsaved.
+                None => (closed && !picker.edited()).then_some(Answer::Cancel),
             }
         } else if let Some(panel) = &mut self.settings {
             let (action, closed) = dialog(ui, "settings-panel", over, |ui| panel.show(ui));
             match action {
                 Some(settings::Action::Apply(new)) => Some(Answer::Apply(Change::Settings(new))),
                 Some(settings::Action::Cancel) => Some(Answer::Cancel),
-                None => closed.then_some(Answer::Cancel),
+                // Dismissed: Cancel only for a form with nothing unsaved.
+                None => (closed && !panel.edited()).then_some(Answer::Cancel),
             }
         } else {
             None

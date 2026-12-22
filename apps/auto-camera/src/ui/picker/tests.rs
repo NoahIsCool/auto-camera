@@ -188,3 +188,43 @@ fn a_listing_that_fails_says_why_and_errors_show() {
         "the studio behind it stopped"
     );
 }
+
+#[test]
+fn the_form_is_edited_once_its_path_its_cameras_or_its_mode_change() {
+    let now = Current {
+        cameras: two().unwrap(),
+        ..Current::default()
+    };
+    let mut h = harness(now, true, two);
+    assert!(!h.state().picker.edited(), "as it opened");
+    // The tab shown is nothing to lose.
+    h.state_mut().picker.tab = Tab::File;
+    assert!(!h.state().picker.edited());
+    // A typed path is, and space around nothing is not.
+    h.state_mut().picker.path = " /Movies/clip.mov ".into();
+    assert!(h.state().picker.edited());
+    h.state_mut().picker.path = "  ".into();
+    assert!(!h.state().picker.edited());
+    // A camera unticked is; ticked again it is as it was, though it now
+    // comes last in the form's own list.
+    let first = two().unwrap().remove(0);
+    h.state_mut().picker.set_ticked(&first, false);
+    assert!(h.state().picker.edited());
+    h.state_mut().picker.set_ticked(&first, true);
+    assert_eq!(h.state().picker.ticked, ["0xBB", "0xAA"]);
+    assert!(!h.state().picker.edited());
+    // Another mode is.
+    h.state_mut().picker.mode = MODES[1];
+    assert!(h.state().picker.edited());
+    // A failed Open studio leaves the form holding what was asked for.
+    h.state_mut()
+        .picker
+        .fail("the studio did not start".into(), true);
+    assert!(h.state().picker.edited());
+}
+
+#[test]
+fn a_form_without_a_studio_file_opens_with_nothing_to_lose() {
+    let h = harness(Current::default(), false, two);
+    assert!(!h.state().picker.edited());
+}

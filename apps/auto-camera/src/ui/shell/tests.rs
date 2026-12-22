@@ -4,8 +4,9 @@
 //! open is tested in [`trouble`], the saved show that comes back on
 //! the next launch in [`saved_show`], the notice a frame ahead of a
 //! restart in [`busy`], a change asked of an engine that does not answer
-//! in [`unanswered`], one asked while the output is live in [`live`], and
-//! one that leaves no studio running in [`stopped`].
+//! in [`unanswered`], one asked while the output is live in [`live`], one
+//! that leaves no studio running in [`stopped`], and leaving a form that
+//! holds changes in [`unsaved`].
 
 mod busy;
 mod live;
@@ -13,6 +14,7 @@ mod saved_show;
 mod stopped;
 mod trouble;
 mod unanswered;
+mod unsaved;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

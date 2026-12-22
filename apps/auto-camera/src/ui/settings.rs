@@ -33,6 +33,8 @@
 //! * The stream address holds the stream key: its field is drawn masked,
 //!   as the Output panel's is, and no message names it.
 //! * No label tells the operator to edit a file.
+//! * The form is [`Panel::edited`] exactly while it holds something other
+//!   than what the studio file reads: what leaving it would lose.
 
 mod detector;
 mod output;
@@ -168,6 +170,15 @@ impl Panel {
             return Err(UNCHANGED.into());
         }
         Ok(settings)
+    }
+
+    /// Whether the form holds something the studio file does not: settings
+    /// that could be applied, or a field that cannot be applied as it
+    /// stands. This is what the operator would lose by leaving the form, so
+    /// the shell does not take a click beside it or Escape as Cancel while
+    /// it is so.
+    pub fn edited(&self) -> bool {
+        self.settings().err().as_deref() != Some(UNCHANGED)
     }
 
     /// Whether the audio device listing is still running.
