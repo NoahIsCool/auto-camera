@@ -23,8 +23,12 @@
 //! When the operator changes the sources or the settings, the shell
 //! restarts the studio ([`super::shell`]) and takes from this app what must
 //! survive that: the engine's show as it stands ([`OperatorApp::export`],
-//! the one command the app waits for, briefly, since the engine is about to
-//! be stopped) and what is typed in the forms ([`OperatorApp::typed`]).
+//! the one command the app waits for, since the engine is about to be
+//! stopped) and what is typed in the forms ([`OperatorApp::typed`]). The
+//! wait has three ends ([`Exported`]), and the shell must tell them apart:
+//! an engine that has stopped has no show left to lose, while one that
+//! runs and does not answer still holds it, so restarting that one would
+//! throw the operator's work away behind their back.
 //!
 //! An output session the engine cannot hold awake (no `caffeinate` on this
 //! platform, or one that cannot start or ends early) is noted on stderr and
@@ -63,10 +67,29 @@ use watchdog::Watchdog;
 /// Repaint interval while running (about 30 Hz, the monitor rate).
 const REPAINT: Duration = Duration::from_millis(30);
 
-/// How long [`OperatorApp::export`] waits for the engine's show: many ticks
-/// of an engine that runs, and short enough that a stuck one does not hold
-/// the window.
-const EXPORT_WAIT: Duration = Duration::from_millis(500);
+/// How long [`OperatorApp::export`] waits for the engine's show. An engine
+/// that runs answers within a tick; one that is busy (a slow disk, a
+/// machine under load) may take a second or two, and its show is worth
+/// that wait, which the window has announced ([`super::shell`]). Past this
+/// the engine counts as not answering.
+const EXPORT_WAIT: Duration = Duration::from_secs(5);
+
+/// How long [`OperatorApp::export`] waits, once the engine has answered,
+/// for the snapshot of the tick it answered in.
+const SETTLE_WAIT: Duration = Duration::from_secs(1);
+
+/// What came of asking the engine for its show ([`OperatorApp::export`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Exported {
+    /// The show as the engine holds it now.
+    Show(Box<Show>),
+    /// The engine has stopped: its thread has ended, so there is no show
+    /// to ask for and none that a restart could lose.
+    Stopped,
+    /// The engine runs, as far as anyone can tell, and did not answer in
+    /// time: it still holds the show.
+    Silent,
+}
 
 /// The operator window; see the module docs.
 pub struct OperatorApp {
@@ -92,6 +115,9 @@ pub struct OperatorApp {
     /// The time now, for the watchdog: the system's monotonic clock;
     /// tests give readings of their own.
     now: Box<dyn Fn() -> Instant>,
+    /// How long [`Self::export`] waits for the show: [`EXPORT_WAIT`]; tests
+    /// of an engine that does not answer wait less.
+    export_wait: Duration,
 }
 
 impl std::fmt::Debug for OperatorApp {
@@ -118,6 +144,7 @@ impl OperatorApp {
             saver: ShowSaver::default(),
             watchdog: Watchdog::default(),
             now: Box::new(Instant::now),
+            export_wait: EXPORT_WAIT,
         }
     }
 
@@ -163,19 +190,45 @@ impl OperatorApp {
         self.console.block(blocked);
     }
 
-    /// The show as the engine holds it now (the queries, the director's
-    /// mode and profile, the transition), waiting up to [`EXPORT_WAIT`] for
-    /// its answer; `None` from an engine that has stopped or does not
-    /// answer in time.
-    pub fn export(&self) -> Option<Show> {
-        match self
-            .handle
-            .post(EngineCommand::ExportShow)
-            .wait(EXPORT_WAIT)
-        {
-            Ok(CommandReply::Show(show)) => Some(*show),
-            _ => None,
+    /// Asks the engine for its show as it stands (the queries, the
+    /// director's mode and profile, the transition) and waits up to
+    /// [`EXPORT_WAIT`] for the answer; see [`Exported`] for what can come
+    /// of it.
+    ///
+    /// The engine answers at the start of a tick and publishes that tick's
+    /// snapshot at its end. This waits for that snapshot too (briefly: the
+    /// engine has just shown that it ticks), so that what is read next
+    /// shows every command sent before this call: an output whose start
+    /// was still on its way is live by then.
+    pub fn export(&self) -> Exported {
+        if self.engine.is_none() {
+            return Exported::Stopped;
         }
+        let reply = self.handle.post(EngineCommand::ExportShow);
+        match reply.wait(self.export_wait) {
+            Ok(CommandReply::Show(show)) => {
+                let seen = self.handle.snapshot().tick;
+                self.handle.wait_until(SETTLE_WAIT, |s| s.tick > seen);
+                Exported::Show(show)
+            }
+            _ if self.ended() => Exported::Stopped,
+            _ => Exported::Silent,
+        }
+    }
+
+    /// Whether the engine's thread has ended: its last snapshot says so, or
+    /// its end of the command channel is closed, which a command sent now
+    /// is told at once. A thread that only hangs keeps the channel open.
+    fn ended(&self) -> bool {
+        let probe = self.handle.post(EngineCommand::ExportShow);
+        !self.handle.snapshot().running || matches!(probe.try_get(), Some(Err(_)))
+    }
+
+    /// Makes [`Self::export`] wait `wait` for the show, for tests of an
+    /// engine that does not answer.
+    #[cfg(test)]
+    pub fn wait_for_show(&mut self, wait: Duration) {
+        self.export_wait = wait;
     }
 
     /// What the operator has typed into the console's forms.

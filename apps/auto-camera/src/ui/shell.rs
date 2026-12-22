@@ -13,7 +13,8 @@
 //! 1. the running engine is asked for what the operator built in the
 //!    window (its show: prompts, the director's mode, the transition), and
 //!    the console for what they typed (the Output panel's destinations, a
-//!    prompt being written);
+//!    prompt being written); an engine that runs and does not answer keeps
+//!    its show, so the change stops here and the form says so;
 //! 2. the change is written into the studio file ([`crate::setup::save`]),
 //!    which refuses a result that would not load, leaving the file as it
 //!    was;

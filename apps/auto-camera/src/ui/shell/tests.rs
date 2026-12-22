@@ -2,12 +2,14 @@
 //! of sources or settings while one runs, with what the operator did in
 //! the window carried across the restart. A window whose studio did not
 //! open is tested in [`trouble`], the saved show that comes back on
-//! the next launch in [`saved_show`], and the notice a frame ahead of a
-//! restart in [`busy`].
+//! the next launch in [`saved_show`], the notice a frame ahead of a
+//! restart in [`busy`], and a change asked of an engine that does not
+//! answer in [`unanswered`].
 
 mod busy;
 mod saved_show;
 mod trouble;
+mod unanswered;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

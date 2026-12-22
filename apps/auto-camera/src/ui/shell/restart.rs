@@ -25,10 +25,16 @@
 //! panel instead of what had been typed there, since the operator has just
 //! said what they want it to be.
 //!
-//! An engine that has stopped, or does not answer in time, gives no show:
-//! the change is applied all the same (it may be how the operator gets a
-//! stopped studio going again), and the restarted studio says once that
-//! what was built in the window was not kept ([`NOT_CARRIED`]).
+//! The show may not come, and why decides what happens
+//! ([`crate::ui::app::Exported`]). An engine that has stopped has no show
+//! left: the change is applied all the same (it may be how the operator
+//! gets a stopped studio going again), and the restarted studio says once
+//! that what was built in the window was not kept ([`NOT_CARRIED`]). An
+//! engine that runs and does not answer in time still holds the show, and
+//! restarting it would throw that away without a word, so nothing is
+//! changed: the studio runs on, the file is not written, and the form says
+//! why ([`SILENT`]). The wait is a few seconds, behind the notice the frame
+//! before painted, so an engine that is only busy is waited for.
 //!
 //! In a window without a studio (the first run's picker, or a form opened
 //! from the trouble card) there is nothing to carry, and what opens over
@@ -43,6 +49,8 @@
 //!
 //! * The old engine is stopped only once the new config has been validated
 //!   with the show laid over it.
+//! * An engine that runs is never stopped without its show in hand: a
+//!   restart goes ahead without one only when the engine has stopped.
 //! * When [`apply`] fails, the studio file is as it was before the call, or
 //!   the error says that it could not be put back.
 //! * A restarted studio saves its show where the previous one did, over the
@@ -56,14 +64,22 @@ use super::{Parts, Shell, Studio, open, studio};
 use crate::setup::{self, Carry, Change, Saved};
 use crate::show::{self, ShowTarget};
 use crate::signals::QuitSignal;
+use crate::ui::app::Exported;
 use crate::ui::console::Typed;
 use crate::ui::notices::warnings_notice;
 
-/// What a restarted studio says when the engine it replaces gave no show
-/// (it had stopped, or did not answer in time), so what the operator had
-/// built in the window could not be carried over.
-pub(super) const NOT_CARRIED: &str = "The studio was not answering, so the prompts and choices \
-                                      made in the window were not kept.";
+/// What a restarted studio says when the engine it replaces had stopped
+/// and so gave no show: what the operator had built in the window could not
+/// be carried over.
+pub(super) const NOT_CARRIED: &str = "The studio had stopped, so the prompts and choices made in \
+                                      the window were not kept.";
+
+/// Why a change is not applied while the engine runs and does not give its
+/// show in time; see the module docs.
+pub(super) const SILENT: &str = "Nothing was changed, because the studio did not answer in time \
+                                 and restarting it now would lose the prompts and choices made \
+                                 in the window. Try again in a moment. If it still does not \
+                                 answer, close Auto Camera and open it again.";
 
 /// Applies `change` to the studio file at `path` and restarts the studio
 /// of `shell` on it, at egui time `now`; see the module docs. The studio it
@@ -76,7 +92,12 @@ pub(super) fn apply(
     said: Vec<String>,
     now: f64,
 ) -> Result<(), String> {
-    let carried = shell.studio.as_ref().and_then(|s| s.app.export());
+    let carried = match shell.studio.as_ref().map(|s| s.app.export()) {
+        Some(Exported::Show(show)) => Some(*show),
+        // It still holds the show: left running, with nothing written.
+        Some(Exported::Silent) => return Err(SILENT.to_owned()),
+        Some(Exported::Stopped) | None => None,
+    };
     let lost = shell.studio.is_some() && carried.is_none();
     let typed = shell.studio.as_ref().map(|s| s.app.typed());
     let carry = match (&shell.studio, &carried) {
