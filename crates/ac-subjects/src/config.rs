@@ -82,10 +82,11 @@ pub struct StoreConfig {
     /// Track observations below this confidence are ignored, in `0.0..=1.0`.
     pub track_min_confidence: f32,
     /// At capacity, with no lost subject to evict, a newcomer displaces an
-    /// unretained tracking subject of its own query whose latest detection
-    /// score it beats by at least this much, in `0.0..=1.0`. The margin
-    /// keeps two near-equal boxes from taking turns. Scores of different
-    /// queries are never compared: they are on different scales.
+    /// unretained tracking subject of its own query when it beats the
+    /// score that query last gave the subject by at least this much, in
+    /// `0.0..=1.0`. The margin keeps two near-equal boxes from taking
+    /// turns. Scores of different queries are never compared, a subject's
+    /// alias queries included: they are on different scales.
     pub displace_margin: f32,
 }
 

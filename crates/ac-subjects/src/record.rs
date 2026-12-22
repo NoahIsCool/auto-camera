@@ -12,6 +12,20 @@
 //! detection older than the subject's anchor only confirms it and changes
 //! nothing, its extent included.
 //!
+//! # Two scores
+//!
+//! [`Subject::confidence`] is the score of the newest detection applied to
+//! the subject, whichever of its queries made it: the value the rest of
+//! the studio reads. A subject that answers several prompts is scored by
+//! each on that prompt's own scale (a detector rates a named object several
+//! times higher than any person), so this value jumps between scales from
+//! one pass to the next, depending on which prompt found the subject.
+//! Nothing may be decided by comparing it with another score. The record
+//! therefore also keeps [`SubjectRecord::primary_score`], the newest score
+//! the subject's *primary* query gave it, which is the one value that can
+//! be compared with a new detection of that query
+//! ([`crate::associate`], admission).
+//!
 //! # Motion model
 //!
 //! Detections arrive slowly (0.5–2 Hz) and late, so the store compares a new
@@ -97,6 +111,14 @@ pub struct SubjectRecord {
     pub last_detected: Duration,
     /// PTS at which the subject became lost, while it is lost.
     pub lost_since: Option<Duration>,
+    /// The score the subject's primary query gave it: that of the newest
+    /// detection of that query applied to the subject. Detections of its
+    /// alias queries never change it (module docs, "Two scores"). `None`
+    /// while the primary query has not scored the subject: that query was
+    /// an alias until the one before it was removed
+    /// ([`SubjectStore::remove_query`](crate::SubjectStore::remove_query)),
+    /// and has not matched the subject since.
+    pub primary_score: Option<f64>,
     /// Motion model.
     pub(crate) motion: Motion,
     /// First detection batch at which the subject was unmatched while sitting
@@ -141,6 +163,7 @@ impl SubjectRecord {
             last_seen: pts,
             last_detected: pts,
             lost_since: None,
+            primary_score: Some(f64::from(score)),
             motion: Motion {
                 box_pts: pts,
                 anchor: bbox,
