@@ -1,4 +1,11 @@
 //! The host's configuration, requests, errors and status types.
+//!
+//! # Invariants
+//!
+//! * [`HostConfig::validate`] accepts only values the host can run with:
+//!   a program, positive deadlines, a backoff no longer than its cap.
+//! * [`HostStats`] only counts up, and [`HostStatus`] is a copy: nothing
+//!   here owns a process or reads a pipe.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -7,6 +14,12 @@ use thiserror::Error;
 
 use crate::prep::RgbImage;
 use crate::protocol::{Found, Hello, Phrase};
+
+/// Default of [`HostConfig::hang_timeout`]: six times the default request
+/// deadline and thirty times the slowest pass measured (1.05 s), so only a
+/// process that is stuck, not one that is slow, is killed and made to load
+/// its model again.
+pub const DEFAULT_HANG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How to run the sidecar; see the module docs for the deadlines.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +31,13 @@ pub struct HostConfig {
     pub current_dir: Option<PathBuf>,
     /// Longest wait for `hello` after a spawn.
     pub startup_timeout: Duration,
+    /// How long one pass may run, counted from when its request was handed
+    /// to the writer, before the process is taken to be hung: it is then
+    /// killed and restarted. A request's own deadline is normally much
+    /// shorter, and missing it only fails that request: the process keeps
+    /// working and its late answer is dropped. A request whose own
+    /// deadline is this long or longer is killed at that deadline.
+    pub hang_timeout: Duration,
     /// How long a child may take to exit after its stdin closes at
     /// shutdown, before it is killed.
     pub exit_grace: Duration,
@@ -36,6 +56,7 @@ impl Default for HostConfig {
             command: Vec::new(),
             current_dir: None,
             startup_timeout: Duration::from_secs(60),
+            hang_timeout: DEFAULT_HANG_TIMEOUT,
             exit_grace: Duration::from_secs(2),
             restart_backoff: Duration::from_secs(1),
             max_restart_backoff: Duration::from_secs(30),
@@ -53,8 +74,9 @@ impl HostConfig {
         }
     }
 
-    /// Checks the values: a program to run, a positive startup deadline, a
-    /// backoff no longer than its cap, at least one log line.
+    /// Checks the values: a program to run, a positive startup deadline
+    /// and hang limit, a backoff no longer than its cap, at least one log
+    /// line.
     pub fn validate(&self) -> Result<(), HostError> {
         let bad = |m: &str| Err(HostError::Config(m.into()));
         if self.command.first().is_none_or(|p| p.trim().is_empty()) {
@@ -62,6 +84,9 @@ impl HostConfig {
         }
         if self.startup_timeout.is_zero() {
             return bad("startup_timeout must be positive");
+        }
+        if self.hang_timeout.is_zero() {
+            return bad("hang_timeout must be positive");
         }
         if self.restart_backoff > self.max_restart_backoff {
             return bad("restart_backoff must not exceed max_restart_backoff");
@@ -160,13 +185,31 @@ pub enum HostError {
     /// The command could not be started.
     #[error("{0}")]
     Spawn(String),
-    /// A deadline passed; the process was killed and will be restarted.
+    /// A deadline passed. After a missed startup deadline, or once a pass
+    /// has run for [`HostConfig::hang_timeout`], the process was killed
+    /// and will be restarted (`what` then names its exit and last log
+    /// line). A request that missed only its own deadline is still being
+    /// worked on: the process stays up, refuses requests with
+    /// [`HostError::Busy`] meanwhile, and its late answer is dropped.
     #[error("{what} timed out after {after:?}")]
     Timeout {
-        /// What was waited for, with the exit and last log line.
+        /// What was waited for; with the exit and last log line when the
+        /// process was killed.
         what: String,
         /// The deadline.
         after: Duration,
+    },
+    /// The request was not sent: the process is still working on an
+    /// earlier request that missed its deadline, and it takes one at a
+    /// time. The process is up; the caller's next request brings a newer
+    /// frame.
+    #[error(
+        "the sidecar is still working on an earlier request ({:.1} s so far)",
+        .running.as_secs_f64()
+    )]
+    Busy {
+        /// How long that request has been running.
+        running: Duration,
     },
     /// The process is down: it just failed, or the host is waiting to
     /// restart it.
@@ -247,6 +290,12 @@ pub struct HostStats {
     pub timeouts: u64,
     /// Replies dropped because they did not match the outstanding request.
     pub stale: u64,
+    /// Answers that came after their request's deadline (each also counts
+    /// in `stale`): the process was slow, not stuck.
+    pub late: u64,
+    /// Requests refused because the process was still working on one that
+    /// missed its deadline ([`HostError::Busy`]).
+    pub busy: u64,
     /// Requests refused while waiting to restart.
     pub refused: u64,
     /// Requests not sent because their frame was too old
@@ -283,8 +332,12 @@ pub struct HostStatus {
     pub stats: HostStats,
     /// Failures since the last healthy answer.
     pub consecutive_failures: u32,
-    /// Pass time the sidecar reported for the last result.
+    /// Pass time the sidecar reported with its newest result, whether
+    /// that came in time or late.
     pub last_latency: Option<Duration>,
-    /// Round trip of the last result.
+    /// How long the host waited for the answer to the newest request it
+    /// sent: until its result or error reply came, or, when none came by
+    /// the request's deadline, until then (the pass was still running, so
+    /// it takes longer than this).
     pub last_round_trip: Option<Duration>,
 }

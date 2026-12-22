@@ -52,10 +52,32 @@
 //! only reports, and the results channel stays a channel of passes. A loader
 //! that fails also ends preparing, and turns every later request into an
 //! error result carrying its message, so the failure shows as the newest
-//! detector error. Stopping a worker that is still loading does not wait
-//! for the load: the thread is detached and exits by itself when the load
-//! ends (its slot is closed by then), so quitting is never held up by a
-//! compile. A worker that has loaded is joined, after any pass in progress.
+//! detector error.
+//!
+//! # Stopping
+//!
+//! Stopping a worker never waits for longer than a pass should take.
+//! A worker that is still loading is not waited for at all: its thread is
+//! detached and exits by itself when the load ends (its slot is closed by
+//! then), so quitting is never held up by a compile. A worker that has
+//! loaded is joined after the pass in progress, if any, for at most
+//! [`STOP_TIMEOUT`]; a request it has not started is dropped, as nobody
+//! would read its result. A pass can hang inside the model runtime (a GPU
+//! that stopped answering), and a join without a limit would then hang
+//! the engine's shutdown, and with it quitting the app, for good. So a
+//! worker still in its pass at the limit is detached the same way
+//! ([`join`]): its slot is closed, so it ends by itself if the pass ever
+//! returns, and until then it only keeps its own detector.
+//!
+//! # Invariants
+//!
+//! * A worker holds at most one request it has not started (the slot), and
+//!   runs at most one pass at a time.
+//! * Every result names the frame and the queries of the request it
+//!   answers.
+//! * A stopped worker starts no pass.
+//! * [`DiscoveryWorker::stop`] returns within [`STOP_TIMEOUT`] (and a few
+//!   milliseconds), whatever the detector does.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -71,8 +93,19 @@ use ac_vision::{Detection, Detector, PromptQuery, ScriptedDetector};
 use crate::config::DetectorSettings;
 use crate::mailbox::{Slot, TakeError};
 
+pub(crate) mod join;
+
+use join::join_within;
+
 /// How long a worker waits for a request before re-checking for shutdown.
 const WORKER_POLL: Duration = Duration::from_millis(200);
+
+/// How long [`DiscoveryWorker::stop`] waits for a pass in progress before
+/// it leaves the thread behind. Several times what a pass should take (the
+/// engine drops a result older than `discovery.max_result_age_s`, two
+/// seconds by default, as stale anyway), and short enough that a studio of
+/// hung detectors, stopped one after the other, still quits promptly.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A request for one detector pass.
 #[derive(Debug, Clone)]
@@ -259,8 +292,8 @@ fn build_owl(_: &DetectorSettings) -> Result<DetectorLoader, String> {
 pub struct DiscoveryWorker {
     /// Newest-request mailbox shared with the thread.
     slot: Arc<Slot<DiscoveryRequest>>,
-    /// The thread, joined (or detached while loading) by
-    /// [`DiscoveryWorker::stop`].
+    /// The thread, joined (or detached while loading, or hung in a pass)
+    /// by [`DiscoveryWorker::stop`].
     thread: Option<JoinHandle<()>>,
     /// The thread's one message that its loader returned.
     loaded: Receiver<()>,
@@ -294,6 +327,11 @@ impl DiscoveryWorker {
                         Err(TakeError::Timeout) => continue,
                         Err(TakeError::Closed) => break,
                     };
+                    // Stopped while this request waited (the slot still
+                    // hands it over): nobody will read its result.
+                    if inbox.is_closed() {
+                        break;
+                    }
                     let started = Instant::now();
                     let outcome = match &mut detector {
                         Ok(detector) => catch_unwind(AssertUnwindSafe(|| {
@@ -343,17 +381,25 @@ impl DiscoveryWorker {
     }
 
     /// Stops the worker: joins its thread after a pass in progress, or
-    /// detaches it while it is still loading (see the module docs). Returns
-    /// true when a thread was joined. Idempotent.
+    /// detaches it while it is still loading, or when the pass has not
+    /// ended after [`STOP_TIMEOUT`] (see "Stopping" in the module docs).
+    /// Returns true when a thread was joined. Idempotent.
     pub fn stop(&mut self) -> bool {
+        self.stop_within(STOP_TIMEOUT)
+    }
+
+    /// [`DiscoveryWorker::stop`], waiting at most `limit` for a pass in
+    /// progress.
+    fn stop_within(&mut self, limit: Duration) -> bool {
         self.slot.close();
-        let Some(t) = self.thread.take() else {
+        let Some(thread) = self.thread.take() else {
             return false;
         };
         if self.is_loading() {
             return false;
         }
-        t.join().is_ok()
+        // Still in its pass at the limit: dropping the handle detaches it.
+        join_within(thread, limit).is_ok_and(|ended| ended.is_ok())
     }
 }
 
@@ -364,234 +410,4 @@ impl Drop for DiscoveryWorker {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ac_core::{Rect, SourceId};
-    use std::sync::mpsc::channel;
-
-    /// `v` milliseconds.
-    fn ms(v: u64) -> Duration {
-        Duration::from_millis(v)
-    }
-
-    /// Polls `w` until its loader has returned (at most ten seconds).
-    fn wait_loaded(w: &mut DiscoveryWorker) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while w.is_loading() {
-            assert!(Instant::now() < deadline, "the loader never returned");
-            std::thread::sleep(ms(1));
-        }
-    }
-
-    #[test]
-    fn staleness_rules() {
-        let age = ms(2000);
-        let newest = |v| Some((0, ms(v)));
-        assert_eq!(staleness(0, 10, ms(300), None, newest(400), age), None);
-        assert_eq!(staleness(0, 10, ms(300), Some(9), None, age), None);
-        assert_eq!(
-            staleness(0, 10, ms(300), Some(10), newest(300), age),
-            Some(Staleness::Superseded)
-        );
-        assert_eq!(
-            staleness(0, 10, ms(300), None, newest(2301), age),
-            Some(Staleness::TooOld)
-        );
-        // A result newer than the newest frame seen is fine.
-        assert_eq!(staleness(0, 10, ms(900), None, newest(300), age), None);
-        // The source reconnected since: dropped however recent; a result of
-        // the newest epoch is judged as before.
-        let reconnected = Some((1, ms(310)));
-        let old = staleness(0, 10, ms(300), None, reconnected, age);
-        assert_eq!(old, Some(Staleness::OldEpoch));
-        assert_eq!(staleness(1, 11, ms(310), Some(10), reconnected, age), None);
-    }
-
-    #[test]
-    fn synthetic_detector_reports_ground_truth_for_every_query() {
-        let p = SyntheticPattern::new(64, 36, 30.0, 3).unwrap();
-        let mut d = synthetic_detector(p.clone(), 0.8);
-        let f = p.frame(&SourceId("s".into()), 45);
-        let q = [PromptQuery::new("a", "person"), PromptQuery::new("b", "x")];
-        let out = d.detect(&f, &q).unwrap();
-        assert_eq!(out.len(), 6);
-        let truth = p.ground_truth(f.pts);
-        assert_eq!(out[0].bbox, truth[0].bbox);
-        assert_eq!(out[3].query, QueryId("b".into()));
-        assert!(out.iter().all(|d| d.score == 0.8));
-        assert!(out.iter().all(|d| d.extent == Extent::Object));
-        assert!(d.detect(&f, &[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn detector_factory_follows_the_settings() {
-        let synthetic = SourceConfig::Synthetic {
-            width: 64,
-            height: 36,
-            fps: 30.0,
-            subjects: 1,
-        };
-        let file = SourceConfig::File {
-            path: "a.mp4".into(),
-            loop_playback: false,
-            max_width: None,
-            audio: false,
-            start_s: None,
-            duration_s: None,
-        };
-        assert!(
-            build_detector(&DetectorSettings::None, &synthetic)
-                .unwrap()
-                .is_none()
-        );
-        let s = DetectorSettings::Synthetic { score: 0.9 };
-        assert!(build_detector(&s, &synthetic).unwrap().is_some());
-        assert!(build_detector(&s, &file).is_err());
-        let owl = DetectorSettings::Owl {
-            model: "/nonexistent/owl.onnx".into(),
-            text_encoder: None,
-            tokenizer: "/nonexistent/tokenizer.json".into(),
-            input_size: None,
-            score_threshold: None,
-            use_coreml: None,
-            people_first: None,
-            person_threshold: None,
-        };
-        assert!(build_detector(&owl, &file).is_err());
-    }
-
-    #[test]
-    fn worker_answers_with_the_frame_it_saw_and_survives_panics() {
-        let (tx, rx) = channel();
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let c = calls.clone();
-        let detector = ScriptedDetector::from_fn("flaky", move |_, queries| {
-            if c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                panic!("first call fails");
-            }
-            Ok(vec![Detection {
-                query: queries[0].id.clone(),
-                bbox: Rect::new(0.1, 0.1, 0.2, 0.2),
-                score: 0.5,
-                extent: Extent::Object,
-            }])
-        });
-        let mut w = DiscoveryWorker::spawn(3, "t", ready(Box::new(detector)), tx).unwrap();
-        let p = SyntheticPattern::new(16, 9, 30.0, 0).unwrap();
-        let queries = vec![PromptQuery::new("q", "thing")];
-        for seq in [7, 8] {
-            w.submit(DiscoveryRequest {
-                frame: p.frame(&SourceId("s".into()), seq),
-                queries: queries.clone(),
-            });
-            let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            assert_eq!((r.source, r.frame.seq), (3, seq));
-            assert_eq!(r.queries, [QueryId("q".into())], "what it looked for");
-            if seq == 7 {
-                assert!(r.outcome.unwrap_err().contains("panicked"));
-            } else {
-                assert_eq!(r.outcome.unwrap().len(), 1);
-            }
-        }
-        w.stop();
-        w.stop();
-        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
-    }
-
-    #[test]
-    fn a_worker_whose_loader_fails_answers_every_request_with_the_reason() {
-        let (tx, rx) = channel();
-        let loader: DetectorLoader = Box::new(|| Err("no such model".into()));
-        let mut w = DiscoveryWorker::spawn(0, "t", loader, tx).unwrap();
-        let p = SyntheticPattern::new(16, 9, 30.0, 0).unwrap();
-        for seq in [1, 2] {
-            w.submit(DiscoveryRequest {
-                frame: p.frame(&SourceId("s".into()), seq),
-                queries: vec![PromptQuery::new("q", "thing")],
-            });
-            let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            assert_eq!(r.frame.seq, seq);
-            let message = r.outcome.unwrap_err();
-            assert!(message.contains("failed to load") && message.contains("no such model"));
-        }
-        w.stop();
-    }
-
-    #[test]
-    fn stopping_a_loading_worker_does_not_wait_for_the_load() {
-        let (tx, _rx) = channel();
-        let (release, gate) = channel::<()>();
-        let loader: DetectorLoader = Box::new(move || {
-            let _ = gate.recv_timeout(Duration::from_secs(30));
-            Err("released".into())
-        });
-        let mut w = DiscoveryWorker::spawn(0, "t", loader, tx).unwrap();
-        let started = Instant::now();
-        assert!(!w.stop(), "a loading worker is detached, not joined");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        release.send(()).unwrap();
-    }
-
-    #[test]
-    fn stopping_a_loaded_worker_joins_it() {
-        let (tx, _rx) = channel();
-        let loader: DetectorLoader = Box::new(|| Err("none".into()));
-        let mut w = DiscoveryWorker::spawn(0, "t", loader, tx).unwrap();
-        wait_loaded(&mut w);
-        assert!(w.stop());
-        assert!(!w.stop(), "already stopped");
-    }
-
-    #[test]
-    fn a_worker_is_loading_until_its_loader_returns() {
-        let (tx, rx) = channel();
-        let (release, gate) = channel::<()>();
-        let detector = synthetic_detector(SyntheticPattern::new(16, 9, 30.0, 1).unwrap(), 0.5);
-        let loader: DetectorLoader = Box::new(move || {
-            gate.recv_timeout(Duration::from_secs(30))
-                .map_err(|e| e.to_string())?;
-            Ok(Box::new(detector) as Box<dyn Detector>)
-        });
-        let mut w = DiscoveryWorker::spawn(0, "t", loader, tx).unwrap();
-        let p = SyntheticPattern::new(16, 9, 30.0, 1).unwrap();
-        w.submit(DiscoveryRequest {
-            frame: p.frame(&SourceId("s".into()), 1),
-            queries: vec![PromptQuery::new("q", "thing")],
-        });
-        for _ in 0..20 {
-            assert!(w.is_loading(), "the gate is still shut");
-            std::thread::sleep(ms(5));
-        }
-        assert!(
-            rx.try_recv().is_err(),
-            "no pass runs before the detector is ready"
-        );
-        release.send(()).unwrap();
-        wait_loaded(&mut w);
-        assert!(!w.is_loading(), "ready stays ready");
-        let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!((r.frame.seq, r.outcome.unwrap().len()), (1, 1));
-        assert!(w.stop(), "a loaded worker is joined");
-
-        // A ready-made detector is ready as soon as its thread runs.
-        let (tx, _rx) = channel();
-        let detector = synthetic_detector(SyntheticPattern::new(16, 9, 30.0, 0).unwrap(), 0.5);
-        let mut w = DiscoveryWorker::spawn(0, "t", ready(Box::new(detector)), tx).unwrap();
-        wait_loaded(&mut w);
-        assert!(w.stop());
-    }
-
-    #[test]
-    fn a_panicking_loader_does_not_take_the_worker_down() {
-        let (tx, rx) = channel();
-        let loader: DetectorLoader = Box::new(|| panic!("boom"));
-        let w = DiscoveryWorker::spawn(0, "t", loader, tx).unwrap();
-        let p = SyntheticPattern::new(16, 9, 30.0, 0).unwrap();
-        w.submit(DiscoveryRequest {
-            frame: p.frame(&SourceId("s".into()), 1),
-            queries: vec![PromptQuery::new("q", "thing")],
-        });
-        let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(r.outcome.unwrap_err().contains("panicked"));
-    }
-}
+mod tests;

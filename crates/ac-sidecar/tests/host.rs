@@ -1,6 +1,8 @@
-//! [`SamHost`] against the fake sidecar in every mode: answers, deadlines,
-//! stale replies, protocol errors, crashes, restarts with backoff, stop
-//! and shutdown. Every test checks that its children were reaped.
+//! [`SamHost`] against the fake sidecar in every mode: answers, deadlines
+//! (a slow pass fails its request and is waited for, a hung one ends the
+//! process at the hang limit), stale and late replies, protocol errors,
+//! crashes, restarts with backoff, stop and shutdown. Every test checks
+//! that its children were reaped.
 
 #![cfg(unix)]
 
@@ -107,35 +109,173 @@ fn large_frames_are_written_whole() {
 }
 
 #[test]
-fn a_slow_answer_within_its_deadline_is_kept_and_one_beyond_is_not() {
-    let mut host = host("slow", &["--delay-ms", "300"]);
-    let first = ready_pid(&mut host);
+fn a_slow_answer_within_its_deadline_is_kept_and_one_beyond_fails_only_its_request() {
+    // Passes of 800 ms, so the checks made while one is overdue have
+    // 700 ms to run in on a loaded machine.
+    let mut host = host("slow", &["--delay-ms", "800"]);
+    let pid = ready_pid(&mut host);
     let reply = host.detect(request(1, &["a person"], 0.5), PROMPT).unwrap();
-    assert!(reply.round_trip >= Duration::from_millis(300));
+    assert!(reply.round_trip >= Duration::from_millis(800));
     let err = host
         .detect(request(2, &["a person"], 0.5), Duration::from_millis(100))
         .unwrap_err();
     assert!(
-        matches!(&err, HostError::Timeout { what, after } if what.contains("result") && *after == Duration::from_millis(100)),
+        matches!(&err, HostError::Timeout { what, after }
+            if what == "the sidecar's result" && *after == Duration::from_millis(100)),
         "{err}"
     );
-    assert_reaped(first);
+    // The process was not killed for it: it is up, and still on that pass.
     let status = host.status();
-    assert_eq!((status.stats.timeouts, status.stats.failures), (1, 1));
-    assert!(matches!(status.state, HostState::Unavailable { .. }));
-    // The next request after the backoff starts a new process.
-    thread::sleep(Duration::from_millis(80));
-    host.detect(request(3, &["a person"], 0.5), PROMPT).unwrap();
-    let second = host.pid().unwrap();
-    assert_ne!(first, second);
-    assert_eq!(host.status().stats.spawns, 2);
+    assert_eq!((status.stats.timeouts, status.stats.failures), (1, 0));
+    assert_eq!((&status.state, status.pid), (&HostState::Ready, Some(pid)));
+    let waited = status.last_round_trip.unwrap();
+    assert!(
+        waited >= Duration::from_millis(100) && waited < Duration::from_millis(800),
+        "how long the host waited, not the pass: {waited:?}"
+    );
+    assert!(status.last_latency.unwrap() >= Duration::from_millis(800));
+    assert!(
+        host.logs()
+            .iter()
+            .any(|l| l.starts_with("[host] slow: request 2 got no answer within 100ms")),
+        "{:?}",
+        host.logs()
+    );
+    // It takes one request at a time, so the next is skipped, not queued.
+    let started = Instant::now();
+    let err = host
+        .detect(request(3, &["a person"], 0.5), PROMPT)
+        .unwrap_err();
+    assert!(
+        matches!(&err, HostError::Busy { running } if *running >= Duration::from_millis(100)),
+        "{err}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "refused at once, not after the pass"
+    );
+    assert_eq!(host.status().stats.busy, 1);
+    assert_eq!(host.ready().unwrap().model, "fake-sam", "the process is up");
+    // Once the late answer is in, it is dropped and the same process
+    // answers the next request with that request's own result.
+    thread::sleep(Duration::from_millis(900));
+    let reply = host
+        .detect(request(4, &["a person", "a guitar"], 0.5), PROMPT)
+        .unwrap();
+    assert_eq!(reply.detections.len(), 2, "request 4's two phrases");
+    let status = host.status();
+    assert_eq!(status.pid, Some(pid));
+    let stats = status.stats;
+    assert_eq!((stats.spawns, stats.failures, stats.requests), (1, 0, 3));
+    assert_eq!((stats.results, stats.stale, stats.late), (2, 1, 1));
+    assert_eq!(status.consecutive_failures, 0);
+    assert!(
+        host.logs()
+            .iter()
+            .any(|l| l.starts_with("[host] late: request 2 was answered late")),
+        "{:?}",
+        host.logs()
+    );
     drop(host);
-    assert_reaped(second);
+    assert_reaped(pid);
 }
 
 #[test]
-fn a_hung_sidecar_is_killed_at_the_deadline() {
-    let mut host = host("hang", &[]);
+fn every_slow_pass_is_waited_for_and_none_restarts_the_sidecar() {
+    // Each pass takes 250 ms against a 100 ms deadline, again and again:
+    // no answer is ever in time, and the process is never killed for it.
+    let mut host = host("slow", &["--delay-ms", "250"]);
+    let pid = ready_pid(&mut host);
+    let (mut timeouts, mut busy) = (0, 0);
+    let started = Instant::now();
+    let mut seq = 0;
+    while started.elapsed() < Duration::from_millis(1500) {
+        seq += 1;
+        match host.detect(request(seq, &["a person"], 0.5), Duration::from_millis(100)) {
+            Err(HostError::Timeout { .. }) => timeouts += 1,
+            Err(HostError::Busy { .. }) => busy += 1,
+            other => panic!("{other:?}"),
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert!(
+        timeouts >= 3 && busy >= 3,
+        "{timeouts} timeouts, {busy} busy"
+    );
+    let status = host.status();
+    assert_eq!((status.pid, &status.state), (Some(pid), &HostState::Ready));
+    let stats = status.stats;
+    assert_eq!((stats.spawns, stats.failures, stats.results), (1, 0, 0));
+    assert_eq!((stats.timeouts, stats.busy), (timeouts, busy));
+    assert_eq!(
+        stats.requests, timeouts,
+        "only the passes that ran were sent"
+    );
+    assert!(stats.late >= timeouts - 1, "{stats:?}");
+    // The sidecar's own count of its passes is known from the late answers.
+    assert!(status.last_latency.unwrap() >= Duration::from_millis(250));
+    drop(host);
+    assert_reaped(pid);
+}
+
+#[test]
+fn a_hung_sidecar_is_killed_at_the_hang_limit() {
+    let config = HostConfig {
+        hang_timeout: Duration::from_secs(1),
+        ..backing_off("hang", &[])
+    };
+    let mut host = SamHost::new(config).unwrap();
+    let pid = ready_pid(&mut host);
+    let err = host
+        .detect(request(1, &["a person"], 0.5), Duration::from_millis(100))
+        .unwrap_err();
+    assert!(matches!(err, HostError::Timeout { .. }), "{err}");
+    assert!(exists(pid), "a missed deadline alone kills nothing");
+    // Until the limit the process may only be slow: requests are skipped.
+    let err = host
+        .detect(request(2, &["a person"], 0.5), PROMPT)
+        .unwrap_err();
+    assert!(matches!(err, HostError::Busy { .. }), "{err}");
+    assert!(exists(pid));
+    // Past it the process is hung: the next request ends it.
+    thread::sleep(Duration::from_secs(1));
+    let err = host
+        .detect(request(3, &["a person"], 0.5), PROMPT)
+        .unwrap_err();
+    assert!(
+        matches!(&err, HostError::Timeout { what, after }
+            if what.contains("result") && *after == Duration::from_secs(1)),
+        "{err}"
+    );
+    assert!(err.to_string().contains("killed by the host"), "{err}");
+    assert_reaped(pid);
+    let status = host.status();
+    assert_eq!((status.stats.failures, status.stats.busy), (1, 1));
+    let HostState::Unavailable { reason, .. } = &status.state else {
+        panic!("{status:?}");
+    };
+    assert!(
+        reason.starts_with("the sidecar's result timed out after 1s (pid "),
+        "{reason}"
+    );
+    // Then it is like any lost process: refused while backing off.
+    let err = host
+        .detect(request(4, &["a person"], 0.5), PROMPT)
+        .unwrap_err();
+    assert!(
+        matches!(&err, HostError::Unavailable { reason, retry_in: Some(_) }
+            if reason.contains("timed out after 1s")),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_request_whose_deadline_is_the_hang_limit_is_killed_at_its_deadline() {
+    let config = HostConfig {
+        hang_timeout: Duration::from_millis(200),
+        ..fake("hang", &[])
+    };
+    let mut host = SamHost::new(config).unwrap();
     let pid = ready_pid(&mut host);
     let started = Instant::now();
     let err = host
@@ -145,6 +285,96 @@ fn a_hung_sidecar_is_killed_at_the_deadline() {
     assert!(started.elapsed() < PROMPT);
     assert!(err.to_string().contains("killed by the host"), "{err}");
     assert_reaped(pid);
+    assert_eq!(host.status().stats.failures, 1);
+}
+
+#[test]
+fn a_sidecar_that_hangs_once_is_restarted_and_recovers() {
+    let marker = common::temp_path("hang-once");
+    let _ = std::fs::remove_file(&marker);
+    let config = HostConfig {
+        hang_timeout: Duration::from_millis(300),
+        ..fake("hang-once", &["--marker", marker.to_str().unwrap()])
+    };
+    let mut host = SamHost::new(config).unwrap();
+    let first = ready_pid(&mut host);
+    let err = host.detect(request(1, &["a person"], 0.5), Duration::from_millis(100));
+    assert!(matches!(err, Err(HostError::Timeout { .. })), "{err:?}");
+    thread::sleep(Duration::from_millis(300));
+    let err = host.detect(request(2, &["a person"], 0.5), PROMPT);
+    assert!(matches!(err, Err(HostError::Timeout { .. })), "{err:?}");
+    assert_reaped(first);
+    // After the backoff a new process answers.
+    thread::sleep(Duration::from_millis(80));
+    let reply = host.detect(request(3, &["a person"], 0.5), PROMPT).unwrap();
+    assert_eq!(reply.detections.len(), 1);
+    let status = host.status();
+    assert_eq!(status.state, HostState::Ready);
+    assert_eq!((status.stats.spawns, status.stats.failures), (2, 1));
+    let second = status.pid.unwrap();
+    assert_ne!(first, second);
+    drop(host);
+    assert_reaped(second);
+    let _ = std::fs::remove_file(&marker);
+}
+
+#[test]
+fn a_sidecar_that_dies_on_an_overdue_request_is_noticed_and_restarted() {
+    let mut host = SamHost::new(backing_off("hang", &[])).unwrap();
+    let pid = ready_pid(&mut host);
+    let err = host.detect(request(1, &["a person"], 0.5), Duration::from_millis(100));
+    assert!(matches!(err, Err(HostError::Timeout { .. })), "{err:?}");
+    // The process is really gone now, as after a crash or an OOM kill.
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let mut err = None;
+    assert!(
+        eventually(PROMPT, || {
+            err = host.detect(request(2, &["a person"], 0.5), PROMPT).err();
+            !matches!(err, Some(HostError::Busy { .. }))
+        }),
+        "{err:?}"
+    );
+    let err = err.unwrap();
+    assert!(
+        matches!(&err, HostError::Unavailable { reason, .. } if reason.contains("exited while idle")),
+        "{err}"
+    );
+    assert_reaped(pid);
+    assert_eq!(host.status().stats.failures, 1);
+    // A new process after the backoff, with no request held against it.
+    thread::sleep(WINDOW);
+    let err = host.detect(request(3, &["a person"], 0.5), Duration::from_millis(100));
+    assert!(matches!(err, Err(HostError::Timeout { .. })), "{err:?}");
+    let second = host.pid().unwrap();
+    assert_ne!(pid, second);
+    drop(host);
+    assert_reaped(second);
+}
+
+#[test]
+fn shutting_down_with_an_overdue_request_ends_the_process() {
+    let mut host = host("slow", &["--delay-ms", "5000"]);
+    let pid = ready_pid(&mut host);
+    let err = host.detect(request(1, &["a person"], 0.5), Duration::from_millis(100));
+    assert!(matches!(err, Err(HostError::Timeout { .. })), "{err:?}");
+    let started = Instant::now();
+    host.shutdown();
+    // The fake is in its pass and does not see its input end: killed after
+    // the grace, long before the pass would end.
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_reaped(pid);
+    assert_eq!(host.status().state, HostState::Idle);
+    // A later request starts a new process, with nothing held against it.
+    let err = host.detect(request(2, &["a person"], 0.5), Duration::from_millis(100));
+    assert!(matches!(err, Err(HostError::Timeout { .. })), "{err:?}");
+    let second = host.pid().unwrap();
+    assert_ne!(pid, second);
+    drop(host);
+    assert_reaped(second);
 }
 
 #[test]
@@ -409,7 +639,11 @@ fn a_clean_exit_takes_the_sidecars_helpers_along() {
 
 #[test]
 fn killing_the_sidecar_kills_its_helpers_too() {
-    let mut host = host("hang", &["--grandchild"]);
+    let config = HostConfig {
+        hang_timeout: Duration::from_millis(200),
+        ..fake("hang", &["--grandchild"])
+    };
+    let mut host = SamHost::new(config).unwrap();
     let pid = ready_pid(&mut host);
     let helper = helper_of(&host);
     assert!(running(helper));

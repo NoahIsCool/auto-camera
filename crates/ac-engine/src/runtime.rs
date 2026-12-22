@@ -53,11 +53,26 @@
 //! sends [`EngineCommand::Shutdown`]; the engine thread then stops the
 //! sidecar (interrupting a pass or a load in progress, so the workers end
 //! at once; see [`crate::detectors`]; its final status stays readable for
-//! the final snapshot), stops and joins the workers,
+//! the final snapshot), stops and joins the workers (each for at most
+//! [`crate::discovery::STOP_TIMEOUT`]: a pass that hangs is left behind),
 //! finishes the encoder (the recording is finalized), stops every source
 //! and audio input,
 //! publishes a final snapshot with `running == false` and exits, and
-//! `shutdown` joins it. No thread or child process outlives the engine.
+//! `shutdown` joins it. No thread or child process outlives an engine that
+//! stops.
+//!
+//! Stopping must end even when a part of the engine does not: quitting the
+//! app runs through `shutdown`, and an app that cannot be quit is worse
+//! than a thread left behind. Most steps above have a time limit of their
+//! own (a few seconds each), but a step can still hang in a call nobody
+//! bounded (a probe of a destination or a device that never answers). So
+//! `shutdown` waits for the engine thread for at most
+//! [`SHUTDOWN_TIMEOUT`], several times what all the steps of a healthy
+//! studio take together, and then gives the thread up: it returns
+//! [`EngineError::ShutdownTimedOut`] and detaches the thread, which keeps
+//! what it owns and finishes by itself if its call ever returns. The
+//! snapshots then still say `running`, since only the engine thread
+//! publishes them; the error is how the caller learns of it.
 //!
 //! The engine thread can also die: a bug that panics anywhere in a tick or
 //! a command unwinds it. Unwinding drops what the thread owned (sources
@@ -91,6 +106,7 @@ use crate::config::{ConfigError, StudioConfig};
 use crate::core::EngineCore;
 use crate::detection_log::{PassRecord, PassSender};
 use crate::detectors::Detectors;
+use crate::discovery::join::join_within;
 use crate::discovery::{DiscoveryResult, DiscoveryWorker};
 use crate::mailbox::Latest;
 use crate::output::OutputController;
@@ -109,6 +125,14 @@ pub use handle::{EngineHandle, PendingReply};
 
 /// How long [`EngineHandle::send`] waits for the engine's answer.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long [`Engine::shutdown`] (and dropping an [`Engine`]) waits for the
+/// engine thread to stop before it gives the thread up; see the module
+/// docs. A healthy studio stops within a few seconds: about two for the
+/// sidecar, five for the encoder to flush. Thirty leaves room for four
+/// detector passes that hang (five seconds each) before the recording is
+/// finalized, so a limit reached means a hang, not a slow stop.
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Errors from starting or stopping an engine.
 #[derive(Debug, Error)]
@@ -146,6 +170,16 @@ pub enum EngineError {
     /// The engine thread panicked.
     #[error("the engine thread panicked")]
     Panicked,
+    /// The engine thread did not stop in time and was left to finish by
+    /// itself; see the module docs.
+    #[error(
+        "the engine did not stop within {after:?} and was left behind: a part of it hangs (a \
+         detector pass, the output or a source)"
+    )]
+    ShutdownTimedOut {
+        /// How long the stop waited for it.
+        after: Duration,
+    },
 }
 
 /// How an engine is run.
@@ -391,13 +425,22 @@ impl Engine {
         self.handle.send(command)
     }
 
-    /// Stops the engine and joins its thread.
+    /// Stops the engine and joins its thread, waiting at most
+    /// [`SHUTDOWN_TIMEOUT`] for it: an engine that has not stopped by then
+    /// is left behind with [`EngineError::ShutdownTimedOut`] (see the
+    /// module docs).
     pub fn shutdown(mut self) -> Result<EngineReport, EngineError> {
         self.stop_thread()
     }
 
-    /// Sends shutdown (also when every handle is gone) and joins.
+    /// Sends shutdown (also when every handle is gone) and joins, for at
+    /// most [`SHUTDOWN_TIMEOUT`].
     fn stop_thread(&mut self) -> Result<EngineReport, EngineError> {
+        self.stop_thread_within(SHUTDOWN_TIMEOUT)
+    }
+
+    /// [`Engine::stop_thread`], waiting at most `limit` for the thread.
+    fn stop_thread_within(&mut self, limit: Duration) -> Result<EngineReport, EngineError> {
         let Some(thread) = self.thread.take() else {
             return Err(EngineError::Setup("the engine was already stopped".into()));
         };
@@ -405,7 +448,11 @@ impl Engine {
             command: EngineCommand::Shutdown,
             reply: None,
         });
-        thread.join().map_err(|_| EngineError::Panicked)
+        match join_within(thread, limit) {
+            Ok(ended) => ended.map_err(|_| EngineError::Panicked),
+            // Still running: dropping its handle detaches it.
+            Err(_) => Err(EngineError::ShutdownTimedOut { after: limit }),
+        }
     }
 }
 
@@ -416,3 +463,6 @@ impl Drop for Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

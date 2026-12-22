@@ -39,7 +39,11 @@ knows where a model runs.
   match the outstanding request is dropped and counted. The protocol does
   not depend on its transport, so it can later run over TCP to a GPU node.
 - **Deadlines and restarts.** 60 s for the hello, 5 s per request once the
-  child has it, 2 s to exit after stdin closes. A missed deadline, an exit,
+  child has it, 30 s before a pass still running counts as a hang, 2 s to
+  exit after stdin closes. A request that misses its 5 s fails by itself:
+  the child is left to finish the pass (one slow pass must not cost a
+  model reload), requests are skipped meanwhile and its late answer is
+  dropped. A missed hello, a hang, an exit,
   a protocol error or a fatal error kills and reaps the process; requests
   are refused while a backoff of 1 s, doubling up to 30 s, runs, and the
   next request starts a new process. That includes the first start: a

@@ -74,6 +74,11 @@
 //!   channels; its PTS moves back by the frames the resampler held back
 //!   (half a millisecond at 48 kHz) and the silence, and on by the cut.
 //!   One that came out empty is not passed on.
+//! * Total: no block and no figure from the corrector makes this panic. It
+//!   runs on the engine thread, where a panic ends the show, so a shift
+//!   that is not a time (not finite, or longer than a duration can hold)
+//!   moves the PTS nowhere ([`moved`]) rather than being converted on
+//!   trust.
 //! * Pure: blocks in, blocks out, time from PTS and sample counts only.
 
 use std::time::Duration;
@@ -89,6 +94,23 @@ pub(crate) fn settings() -> DriftSettings {
     DriftSettings {
         discontinuity: AUDIO_SLACK,
         ..DriftSettings::default()
+    }
+}
+
+/// `pts` moved back by the time `behind` frames take at `rate` (on, for
+/// frames below zero), stopping at zero and at the longest duration.
+///
+/// Total, where `Duration::from_secs_f64` panics: a shift that is not a
+/// time (`behind` not finite, or more seconds than a [`Duration`] holds,
+/// as for a rate of zero) leaves `pts` where it is. Such a figure says the
+/// correction went wrong, not where the audio belongs, and the block's own
+/// PTS is the one time known to be sound.
+fn moved(pts: Duration, behind: f64, rate: u32) -> Duration {
+    let by = Duration::try_from_secs_f64(behind.abs() / f64::from(rate)).unwrap_or_default();
+    if behind >= 0.0 {
+        pts.saturating_sub(by)
+    } else {
+        pts.saturating_add(by)
     }
 }
 
@@ -126,19 +148,11 @@ impl InputDrift {
         match corrector.process(block.pts, &block.samples) {
             Corrected::Unchanged => Some(block),
             Corrected::Resampled(r) if r.samples.is_empty() => None,
-            Corrected::Resampled(r) => {
-                let by = Duration::from_secs_f64(r.behind.abs() / f64::from(block.sample_rate));
-                let pts = if r.behind >= 0.0 {
-                    block.pts.saturating_sub(by)
-                } else {
-                    block.pts.saturating_add(by)
-                };
-                Some(AudioBlock {
-                    pts,
-                    samples: r.samples.into(),
-                    ..block
-                })
-            }
+            Corrected::Resampled(r) => Some(AudioBlock {
+                pts: moved(block.pts, r.behind, block.sample_rate),
+                samples: r.samples.into(),
+                ..block
+            }),
         }
     }
 

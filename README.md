@@ -109,6 +109,23 @@ delivers), so a studio restarted after a crash goes out on a clean wide
 instead of black. Scoring a trace of such a run (`ac-eval`) counts that
 black as the start-up wait, not as a loss on program.
 
+Two more rows watch the detector, for each source that looks for prompts.
+*Detector not delivering*: no detection result has been applied for five
+seconds (longer when a source's looks are spaced further apart: a low
+`discovery.rate_hz`, or several sources taking turns on one detector), so
+nobody new is found, though the people already framed are still followed
+and the window otherwise looks healthy. The row says why in plain words (a
+look takes longer than its result stays usable, the detector fails, its
+process is starting again, or it does not answer) and what to do about it.
+*Detector slow* is a warning in the same list: results are still applied,
+but a look has taken at least three quarters of the time a result stays
+usable (`discovery.max_result_age_s`) for five seconds, so new people are
+found late. Neither is raised while the detector is preparing (a first run
+compiles the model for two to three minutes; one still preparing after
+ten is reported), for a source without prompts or off the air, or for a
+detector's first look, which a model answers slowly; both clear after
+five seconds of results, or of fast looks.
+
 | Input | Action |
 |---|---|
 | click a tile | stage it on preview |
@@ -885,9 +902,12 @@ cargo run -p auto-camera -- --config config/sam3-sidecar.example.toml
   waits for it (for at least `startup_timeout_s`), but not for a restart.
   A sidecar that fails to start (a wrong `--model` is
   reported in milliseconds, a cold load can miss `startup_timeout_s`), or
-  that crashes or misses a deadline later, is restarted after a backoff of
-  1 s, doubling up to 30 s; meanwhile its passes fail with the reason,
-  shown in amber in the window. Quitting, by closing the window or with
+  that crashes or hangs later (no answer to a pass for 30 s), is restarted
+  after a backoff of 1 s, doubling up to 30 s; meanwhile its passes fail
+  with the reason, shown in amber in the window. A pass that only misses
+  `request_timeout_s` fails by itself: the sidecar is left to finish it
+  (passes are skipped meanwhile) rather than restarted and made to load
+  its model again. Quitting, by closing the window or with
   Ctrl-C, closes its stdin, waits up to 2 s, then kills and reaps it, and
   the sidecar exits by itself if the app dies: no process is left behind.
 - Sources take turns once the sidecar is ready: one frame is with it at a

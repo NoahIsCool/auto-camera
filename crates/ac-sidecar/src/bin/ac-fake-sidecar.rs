@@ -10,6 +10,7 @@
 //! | `ok` | hello, then one deterministic box per phrase (see `answer`) |
 //! | `slow` | like `ok`, but each answer waits `--delay-ms` (default 1500) |
 //! | `hang` | hello, then never answers and ignores the end of its input |
+//! | `hang-once` | like `hang` if `--marker` does not exist (and creates it), else like `ok`: a process that gets stuck once |
 //! | `crash-after-hello` | hello, then exits with status 3 on the first request |
 //! | `crash-before-hello` | exits with status 2 before saying hello |
 //! | `crash-once` | like `crash-after-hello` if `--marker` does not exist (and creates it), else like `ok` |
@@ -56,6 +57,8 @@ enum Mode {
     Slow,
     /// Never answers.
     Hang,
+    /// Never answers the first time, answers afterwards.
+    HangOnce,
     /// Exits on the first request.
     CrashAfterHello,
     /// Exits before hello.
@@ -83,6 +86,7 @@ impl Mode {
             "ok" => Mode::Ok,
             "slow" => Mode::Slow,
             "hang" => Mode::Hang,
+            "hang-once" => Mode::HangOnce,
             "crash-after-hello" => Mode::CrashAfterHello,
             "crash-before-hello" => Mode::CrashBeforeHello,
             "crash-once" => Mode::CrashOnce,
@@ -108,7 +112,7 @@ struct Args {
     hello_delay: Duration,
     /// The input side the hello reports.
     input_side: u32,
-    /// Marker file of `crash-once`.
+    /// Marker file of `crash-once`, `fail-load-once` and `hang-once`.
     marker: Option<PathBuf>,
     /// Start a `sleep` helper first.
     grandchild: bool,
@@ -209,10 +213,18 @@ fn run(args: Args) -> io::Result<ExitCode> {
         eprintln!("fake: grandchild {}", helper.id());
     }
     let mode = match (args.mode, &args.marker) {
-        (Mode::CrashOnce | Mode::FailLoadOnce, Some(marker)) if marker.exists() => Mode::Ok,
+        (Mode::CrashOnce | Mode::FailLoadOnce | Mode::HangOnce, Some(marker))
+            if marker.exists() =>
+        {
+            Mode::Ok
+        }
         (Mode::CrashOnce, Some(marker)) => {
             std::fs::write(marker, b"crashed once\n")?;
             Mode::CrashAfterHello
+        }
+        (Mode::HangOnce, Some(marker)) => {
+            std::fs::write(marker, b"hung once\n")?;
+            Mode::Hang
         }
         (Mode::FailLoadOnce, Some(marker)) => {
             std::fs::write(marker, b"failed to load once\n")?;
@@ -273,7 +285,7 @@ fn run(args: Args) -> io::Result<ExitCode> {
             d.phrases.len()
         );
         match mode {
-            Mode::Ok | Mode::CrashOnce | Mode::FailLoadOnce => {
+            Mode::Ok | Mode::CrashOnce | Mode::FailLoadOnce | Mode::HangOnce => {
                 send(&mut out, Message::Result(answer(&d, started)))?
             }
             Mode::Slow => {

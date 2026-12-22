@@ -42,6 +42,14 @@ fn configs_are_checked() {
         ..ok.clone()
     };
     assert!(zero.validate().is_err());
+    assert_eq!(ok.hang_timeout, Duration::from_secs(30));
+    let no_hang_limit = HostConfig {
+        hang_timeout: Duration::ZERO,
+        ..ok.clone()
+    };
+    assert!(
+        matches!(no_hang_limit.validate(), Err(HostError::Config(m)) if m.contains("hang_timeout"))
+    );
     let inverted = HostConfig {
         restart_backoff: Duration::from_secs(5),
         max_restart_backoff: Duration::from_secs(1),
@@ -149,6 +157,13 @@ fn errors_read_well() {
         after: Duration::from_secs(5),
     };
     assert_eq!(e.to_string(), "the sidecar's result timed out after 5s");
+    let busy = HostError::Busy {
+        running: Duration::from_millis(7260),
+    };
+    assert_eq!(
+        busy.to_string(),
+        "the sidecar is still working on an earlier request (7.3 s so far)"
+    );
 }
 
 #[test]

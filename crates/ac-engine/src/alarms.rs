@@ -25,16 +25,19 @@
 //! (the window draws about one per frame, which may skip ticks or draw
 //! one twice), so every rule is written over values that hold between
 //! samples, never over a single tick a reader could miss: when the
-//! program's run of black frames began, a source's frame age, the
-//! encoder's drop counters, the program audio pushed and the program audio
-//! blocks dropped for their format, the last three compared with the
-//! previous observation of the same output session.
+//! program's run of black frames began, a source's frame age, since when
+//! a source has waited for a detection result and how its newest pass
+//! went, the encoder's drop counters, the program audio pushed and the
+//! program audio blocks dropped for their format, the last three compared
+//! with the previous observation of the same output session.
 //!
 //! | Alarm | Raised when | Cleared when |
 //! |---|---|---|
 //! | program black | the output runs and the program has been black (nearly every pixel dark) for [`BLACK_AFTER`] | no black frame for [`CLEAR_AFTER`]; the output stops |
 //! | program on a lost subject | the program shot's subject has been lost for [`LOST_AFTER`] | it has tracked again for [`CLEAR_AFTER`]; another shot is on program |
 //! | program source stale | the program shot's source sent no new frame for over [`STALE_AFTER`] (or none in the first [`STALE_AFTER`] of media time, since the engine started) | its frames have been younger than that for [`CLEAR_AFTER`]; another source is on program |
+//! | detector not delivering | a source that looks for prompts has had no detection result applied for [`DETECTOR_AFTER`] (longer when its passes are spaced further apart), or its detector is still preparing after [`PREPARING_AFTER`] | results have been applied again for [`QUIET_AFTER`]; the source has no prompts left, stops delivering, or the engine stops |
+//! | detector slow (a warning) | results are applied, but the newest pass has taken at least [`SLOW_SHARE`] of the oldest a result may be, for [`SLOW_AFTER`] | passes at [`FAST_SHARE`] of it or below for [`QUIET_AFTER`]; the detector stops delivering (its alarm takes over) |
 //! | encoder drops | the encoder dropped frames or audio since the last observation | no new drop for [`QUIET_AFTER`]; the session ends |
 //! | output failed | the output failed to start or ffmpeg exited with an error | the output starts again |
 //! | stream reconnecting | the stream lost its connection and ffmpeg reopens it, or the ingest stopped taking packets (stalled: connected, it cannot keep up or went silent; connecting, it does not answer) | connected and taking packets for [`QUIET_AFTER`]; the stream is down or the session ends |
@@ -49,6 +52,16 @@
 //! starts a black program is normal. The program alarms follow whatever
 //! is on program, output or not, since the operator rehearses on it.
 //!
+//! The two detector causes are per source and have their own module
+//! (`detector`): the slow detector is what finds new subjects, and when
+//! its results stop being applied nothing on screen changes, so the
+//! operator must be told, with the reason and what to do. Their waits are
+//! measured by the engine and are long next to the picture alarms', as a
+//! detector looks about once a second and one late look is no failure;
+//! a detector's first look, which a model answers slowly, is not counted.
+//! Detector slow is the one cause that is a warning rather than an alarm
+//! ([`AlarmCause::severity`]): the show still works, with less margin.
+//!
 //! # Acknowledging
 //!
 //! [`Alarms::acknowledge`] marks an active alarm as seen: it stays listed
@@ -62,7 +75,8 @@
 //!   about, so the program cutting from one lost subject to another clears
 //!   the first and raises the second.
 //! * Alarms are listed in the order they were raised, ties in the order
-//!   their causes first read bad (within one observation, the table's).
+//!   their causes first read bad (within one observation, the table's,
+//!   except that the detector causes are read after all the others).
 //! * Only a newer snapshot than the newest one observed is taken in: a
 //!   higher tick, or the same tick's final snapshot (published with
 //!   `running` false when the engine stops). The same snapshot again (a
@@ -76,6 +90,7 @@ use ac_core::{ShotId, SourceId};
 
 use crate::snapshot::EngineSnapshot;
 
+mod detector;
 mod rules;
 
 use rules::{Reading, Session};
@@ -106,9 +121,47 @@ pub const AUDIO_RECENT: Duration = Duration::from_millis(250);
 /// clears.
 pub const CLEAR_AFTER: Duration = Duration::from_secs(1);
 
-/// How long the encoder must go without a new drop, or the stream stay
-/// connected and taking packets, before their alarms clear.
+/// How long the encoder must go without a new drop, the stream stay
+/// connected and taking packets, or the detector keep delivering (or keep
+/// fast), before their alarms clear.
 pub const QUIET_AFTER: Duration = Duration::from_secs(5);
+
+/// How long a source that looks for prompts may go without an applied
+/// detection result before its detector alarm is raised: five looks at
+/// the default rate. The wait is longer for a source whose results are
+/// spaced further apart even when its detector keeps up (a low
+/// `discovery.rate_hz`, or several sources taking turns on one detector),
+/// and it starts when the detector's first look has ended.
+pub const DETECTOR_AFTER: Duration = Duration::from_secs(5);
+
+/// How long a detector may be preparing (loading its model, which on a
+/// first run is compiled and takes two to three minutes) before that
+/// raises the detector alarm: several times the longest preparation
+/// measured.
+pub const PREPARING_AFTER: Duration = Duration::from_secs(600);
+
+/// The share of the oldest a result may be (`discovery.max_result_age_s`)
+/// from which a pass counts as slow: a quarter more time and its result
+/// is dropped.
+pub const SLOW_SHARE: f64 = 0.75;
+
+/// The share of the oldest a result may be at or below which a pass
+/// counts as fast again; between this and [`SLOW_SHARE`] the slow warning
+/// neither raises nor clears.
+pub const FAST_SHARE: f64 = 0.6;
+
+/// How long the detector must have been slow, pass after pass, before its
+/// warning is raised: one slow look in a busy moment is not news.
+pub const SLOW_AFTER: Duration = Duration::from_secs(5);
+
+/// How urgent a cause is, for a reader that draws the two apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlarmSeverity {
+    /// Something is wrong now.
+    Alarm,
+    /// Everything still works, but with little margin left.
+    Warning,
+}
 
 /// What an alarm is about; see the module docs for each one's rules.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -119,6 +172,13 @@ pub enum AlarmCause {
     ProgramSubjectLost(ShotId),
     /// The source of the shot on program sends no new frames.
     ProgramSourceStale(SourceId),
+    /// The source looks for prompts but gets no detection results: its
+    /// detector is too slow, failing, restarting or still preparing, so
+    /// nobody new is found there.
+    DetectorNotDelivering(SourceId),
+    /// The source's detector delivers, but each pass takes nearly as long
+    /// as its result stays usable. A warning ([`AlarmSeverity::Warning`]).
+    DetectorSlow(SourceId),
     /// The encoder drops frames or audio: its queue was full.
     EncoderDrops,
     /// The output failed to start or ffmpeg exited with an error.
@@ -145,6 +205,8 @@ impl AlarmCause {
             AlarmCause::ProgramBlack => "program_black",
             AlarmCause::ProgramSubjectLost(_) => "program_subject_lost",
             AlarmCause::ProgramSourceStale(_) => "program_source_stale",
+            AlarmCause::DetectorNotDelivering(_) => "detector_not_delivering",
+            AlarmCause::DetectorSlow(_) => "detector_slow",
             AlarmCause::EncoderDrops => "encoder_drops",
             AlarmCause::OutputFailed => "output_failed",
             AlarmCause::StreamReconnecting => "stream_reconnecting",
@@ -154,12 +216,21 @@ impl AlarmCause {
         }
     }
 
+    /// Whether the cause is an alarm or a warning; see [`AlarmSeverity`].
+    pub fn severity(&self) -> AlarmSeverity {
+        match self {
+            AlarmCause::DetectorSlow(_) => AlarmSeverity::Warning,
+            _ => AlarmSeverity::Alarm,
+        }
+    }
+
     /// How long the cause must read bad before it raises. The black,
-    /// stale and silence rules have their thresholds in the reading
-    /// itself, measured by the engine or between observations, so they
-    /// raise on the first bad reading.
+    /// stale, silence and detector-not-delivering rules have their
+    /// thresholds in the reading itself, measured by the engine or between
+    /// observations, so they raise on the first bad reading.
     fn raise_after(&self) -> Duration {
         match self {
+            AlarmCause::DetectorSlow(_) => SLOW_AFTER,
             AlarmCause::ProgramSubjectLost(_) => LOST_AFTER,
             _ => Duration::ZERO,
         }
@@ -168,6 +239,7 @@ impl AlarmCause {
     /// How long the cause must read good before it clears.
     fn clear_after(&self) -> Duration {
         match self {
+            AlarmCause::DetectorNotDelivering(_) | AlarmCause::DetectorSlow(_) => QUIET_AFTER,
             AlarmCause::EncoderDrops | AlarmCause::StreamReconnecting => QUIET_AFTER,
             AlarmCause::OutputFailed | AlarmCause::StreamDown => Duration::ZERO,
             _ => CLEAR_AFTER,
@@ -320,7 +392,8 @@ impl Alarms {
             track.read = false;
         }
         let mut changes = Vec::new();
-        for r in rules::read(snap, &mut self.session) {
+        let readings = rules::read(snap, &mut self.session);
+        for r in readings.into_iter().chain(detector::read(snap)) {
             let i = match self.tracks.iter().position(|t| t.cause == r.cause) {
                 Some(i) => i,
                 None if r.reading == Reading::Bad => {

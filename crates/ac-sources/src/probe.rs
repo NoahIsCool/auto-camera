@@ -13,6 +13,26 @@
 //! ([`crate::audio_input`]) reads the first audio stream alone
 //! ([`probe_audio`]), whatever else the file holds.
 //!
+//! A probe has a time limit ([`PROBE_TIMEOUT`]). It runs on the thread that
+//! opens the file: a source's supervisor, at every open and every
+//! reconnect. Reading a file's header takes milliseconds on a healthy disk,
+//! but a file on a network share or a USB disk that stopped answering makes
+//! ffprobe wait for as long as the mount does, and a probe without a limit
+//! made the supervisor wait with it, and then whoever stopped the source
+//! and joined that thread: quitting the app hung. So ffprobe runs under the
+//! bounded-run helper the camera listings use
+//! ([`run_listing`](crate::capture::inventory::run_listing)): past the limit
+//! it is killed and reaped, and the probe fails with an error that says the
+//! file could not be read in time, which the supervisor reports and retries
+//! like any other failed open. The helper also keeps at most a megabyte of
+//! what ffprobe prints, hundreds of times a description's size.
+//!
+//! # Invariants
+//!
+//! * A probe returns within [`PROBE_TIMEOUT`] plus the time the system
+//!   takes to kill ffprobe, whatever the file or its disk does.
+//! * No ffprobe process outlives the probe that started it.
+//!
 //! Parsing is separate from running the tool ([`parse_probe`]), so it is
 //! tested against canned ffprobe output without ffmpeg installed.
 //!
@@ -31,17 +51,24 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ac_media::MediaError;
 use serde::Deserialize;
 
+use crate::capture::inventory::run_listing;
 use crate::frame_rate::FrameRate;
 
 /// Environment variable overriding the `ffmpeg` executable.
 pub const FFMPEG_ENV: &str = "AC_FFMPEG";
 /// Environment variable overriding the `ffprobe` executable.
 pub const FFPROBE_ENV: &str = "AC_FFPROBE";
+
+/// How long ffprobe may take to describe a file before it is killed; see
+/// the module docs. Far more than a header needs, also from a slow disk or
+/// over a network, and short enough that a source whose file cannot be
+/// read is reported and retried instead of waited for.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where a tool missing from `PATH` is also looked for on macOS (Homebrew on
 /// Apple Silicon, then on Intel).
@@ -173,16 +200,18 @@ pub struct ProbeInfo {
     pub start_time: Option<f64>,
 }
 
-/// Runs ffprobe on `path` and parses the result.
+/// Runs ffprobe on `path`, for at most [`PROBE_TIMEOUT`], and parses the
+/// result.
 pub fn probe(tools: &FfmpegTools, path: &Path) -> Result<ProbeInfo, MediaError> {
-    let json = run_ffprobe(tools, path)?;
+    let json = run_ffprobe(tools, path, PROBE_TIMEOUT)?;
     parse_probe(&json).map_err(|e| in_file(path, e))
 }
 
-/// Runs ffprobe on `path` and parses its first audio stream, for an
-/// audio-only input; a file without one is an error.
+/// Runs ffprobe on `path`, for at most [`PROBE_TIMEOUT`], and parses its
+/// first audio stream, for an audio-only input; a file without one is an
+/// error.
 pub fn probe_audio(tools: &FfmpegTools, path: &Path) -> Result<AudioStreamInfo, MediaError> {
-    let json = run_ffprobe(tools, path)?;
+    let json = run_ffprobe(tools, path, PROBE_TIMEOUT)?;
     parse_audio_probe(&json).map_err(|e| in_file(path, e))
 }
 
@@ -194,29 +223,41 @@ fn in_file(path: &Path, e: MediaError) -> MediaError {
     }
 }
 
-/// ffprobe's JSON description of `path`.
-fn run_ffprobe(tools: &FfmpegTools, path: &Path) -> Result<String, MediaError> {
-    let output = Command::new(&tools.ffprobe)
-        .args(["-v", "error", "-print_format", "json"])
+/// ffprobe's JSON description of `path`. An ffprobe that has not finished
+/// within `timeout` is killed and reaped, and the error says that the file
+/// could not be read in time; see the module docs.
+fn run_ffprobe(tools: &FfmpegTools, path: &Path, timeout: Duration) -> Result<String, MediaError> {
+    let mut cmd = Command::new(&tools.ffprobe);
+    cmd.args(["-v", "error", "-print_format", "json"])
         .args(["-show_streams", "-show_format"])
-        .arg(file_url(path))
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            MediaError::Open(format!(
+        .arg(file_url(path));
+    let started = Instant::now();
+    let output = run_listing(cmd, timeout).map_err(|e| {
+        // The helper's error is text. It fails either before the limit
+        // (the tool could not be run) or at it (the tool was killed), so
+        // the time taken tells the two apart.
+        MediaError::Open(if started.elapsed() >= timeout {
+            format!(
+                "{} could not be read within {} s (ffprobe did not finish): check that the \
+                 disk or network share it is on is still connected",
+                path.display(),
+                timeout.as_secs_f64()
+            )
+        } else {
+            format!(
                 "cannot run {} (install ffmpeg or set {FFPROBE_ENV}): {e}",
                 tools.ffprobe.display()
-            ))
-        })?;
+            )
+        })
+    })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(MediaError::Open(format!(
             "ffprobe failed on {}: {}",
             path.display(),
-            stderr.trim()
+            output.stderr.trim()
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }
 
 /// `path` as an ffmpeg `file:` URL, so names that look like options or other
@@ -408,185 +449,4 @@ fn parse_audio(s: &RawStream) -> Result<AudioStreamInfo, MediaError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tools_off_the_path_are_found_in_fallback_directories() {
-        let root = std::env::temp_dir().join(format!("ac-sources-locate-{}", std::process::id()));
-        let (on_path, brew) = (root.join("bin"), root.join("brew"));
-        std::fs::create_dir_all(&on_path).unwrap();
-        std::fs::create_dir_all(&brew).unwrap();
-        std::fs::write(brew.join("ffmpeg"), b"").unwrap();
-        let brew_dir = brew.to_str().unwrap();
-        let path = std::env::join_paths([&on_path]).unwrap();
-        // Not on PATH: the fallback's full path.
-        assert_eq!(
-            locate("ffmpeg", Some(&path), &[brew_dir]),
-            brew.join("ffmpeg")
-        );
-        // On PATH: the bare name, so PATH order still decides.
-        std::fs::write(on_path.join("ffmpeg"), b"").unwrap();
-        assert_eq!(
-            locate("ffmpeg", Some(&path), &[brew_dir]),
-            PathBuf::from("ffmpeg")
-        );
-        // Nowhere: the bare name, so the error names the tool.
-        assert_eq!(
-            locate("ffprobe", Some(&path), &[brew_dir]),
-            PathBuf::from("ffprobe")
-        );
-        assert_eq!(locate("ffprobe", None, &[]), PathBuf::from("ffprobe"));
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    /// Trimmed real ffprobe output for a 160x120 30 fps clip with stereo audio.
-    const CLIP: &str = r#"{
-        "streams": [
-            {"index": 0, "codec_type": "video", "width": 160, "height": 120,
-             "r_frame_rate": "30/1", "avg_frame_rate": "30/1",
-             "disposition": {"default": 0, "attached_pic": 0},
-             "tags": {"DURATION": "00:00:01.000000000"}},
-            {"index": 1, "codec_type": "audio", "sample_rate": "48000",
-             "channels": 2, "r_frame_rate": "0/0", "avg_frame_rate": "0/0"}
-        ],
-        "format": {"filename": "t.mkv", "duration": "1.000000"}
-    }"#;
-
-    #[test]
-    fn parses_video_audio_and_duration() {
-        let p = parse_probe(CLIP).unwrap();
-        assert_eq!(
-            (p.video.index, p.video.width, p.video.height),
-            (0, 160, 120)
-        );
-        assert_eq!(p.video.frame_rate, FrameRate::new(30, 1).unwrap());
-        assert_eq!(p.video.rotation, 0);
-        assert_eq!(p.video.color_space, None);
-        let a = p.audio.unwrap();
-        assert_eq!((a.index, a.sample_rate, a.channels), (1, 48_000, 2));
-        assert_eq!(p.duration, Some(Duration::from_secs(1)));
-        assert_eq!((p.start_time, p.video.start_time), (None, None));
-    }
-
-    #[test]
-    fn reads_where_the_container_and_its_video_start() {
-        // Trimmed real ffprobe output for an MPEG-TS recording: audio from
-        // 1.4 s, video from 1.421333 s.
-        let json = r#"{"streams": [
-            {"index": 0, "codec_type": "video", "width": 64, "height": 36,
-             "avg_frame_rate": "30000/1001", "start_time": "1.421333"},
-            {"index": 1, "codec_type": "audio", "sample_rate": "48000", "channels": 2,
-             "start_time": "1.400000"}
-        ], "format": {"format_name": "mpegts", "start_time": "1.400000", "duration": "6.0"}}"#;
-        let p = parse_probe(json).unwrap();
-        assert_eq!(p.start_time, Some(1.4));
-        assert_eq!(p.video.start_time, Some(1.421333));
-        // Unreadable or missing times are unknown, not zero.
-        let json = r#"{"streams": [{"index": 0, "codec_type": "video", "width": 8,
-            "height": 8, "avg_frame_rate": "25/1", "start_time": "N/A"}],
-            "format": {"start_time": "nan"}}"#;
-        let p = parse_probe(json).unwrap();
-        assert_eq!((p.start_time, p.video.start_time), (None, None));
-    }
-
-    #[test]
-    fn video_only_file_has_no_audio() {
-        let json = r#"{"streams": [{"index": 0, "codec_type": "video", "width": 64,
-            "height": 48, "avg_frame_rate": "25/1", "color_space": "bt709"}]}"#;
-        let p = parse_probe(json).unwrap();
-        assert_eq!(p.audio, None);
-        assert_eq!(p.duration, None);
-        assert_eq!(p.video.color_space.as_deref(), Some("bt709"));
-    }
-
-    #[test]
-    fn skips_cover_art_and_takes_the_real_video_stream() {
-        let json = r#"{"streams": [
-            {"index": 0, "codec_type": "video", "width": 600, "height": 600,
-             "avg_frame_rate": "0/0", "r_frame_rate": "90000/1",
-             "disposition": {"attached_pic": 1}},
-            {"index": 1, "codec_type": "audio", "sample_rate": "44100", "channels": 1},
-            {"index": 2, "codec_type": "video", "width": 1920, "height": 1080,
-             "avg_frame_rate": "30000/1001"}
-        ]}"#;
-        let p = parse_probe(json).unwrap();
-        assert_eq!(p.video.index, 2);
-        assert_eq!(p.video.frame_rate, FrameRate::new(30000, 1001).unwrap());
-    }
-
-    #[test]
-    fn falls_back_to_r_frame_rate() {
-        let json = r#"{"streams": [{"index": 0, "codec_type": "video", "width": 8,
-            "height": 8, "avg_frame_rate": "0/0", "r_frame_rate": "24/1"}]}"#;
-        assert_eq!(
-            parse_probe(json).unwrap().video.frame_rate,
-            FrameRate::new(24, 1).unwrap()
-        );
-    }
-
-    #[test]
-    fn reads_rotation_from_display_matrix_or_tag() {
-        let matrix = r#"{"streams": [{"index": 0, "codec_type": "video", "width": 1920,
-            "height": 1080, "avg_frame_rate": "30/1",
-            "side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]}]}"#;
-        let v = parse_probe(matrix).unwrap().video;
-        assert_eq!(v.rotation, 90);
-        assert_eq!(v.display_size(), (1080, 1920));
-        let tag = r#"{"streams": [{"index": 0, "codec_type": "video", "width": 1920,
-            "height": 1080, "avg_frame_rate": "30/1", "tags": {"rotate": "180"}}]}"#;
-        let v = parse_probe(tag).unwrap().video;
-        assert_eq!(v.rotation, 180);
-        assert_eq!(v.display_size(), (1920, 1080));
-    }
-
-    #[test]
-    fn rejects_unusable_files() {
-        let cases = [
-            ("not json", "unreadable"),
-            (r#"{"streams": []}"#, "no video stream"),
-            (
-                r#"{"streams": [{"codec_type": "audio", "sample_rate": "48000", "channels": 2}]}"#,
-                "no video stream",
-            ),
-            (
-                r#"{"streams": [{"codec_type": "video", "width": 0, "height": 8, "avg_frame_rate": "30/1"}]}"#,
-                "picture size",
-            ),
-            (
-                r#"{"streams": [{"codec_type": "video", "width": 8, "height": 8, "avg_frame_rate": "0/0"}]}"#,
-                "frame rate",
-            ),
-            (
-                r#"{"streams": [{"codec_type": "video", "width": 8, "height": 8, "avg_frame_rate": "30/1"},
-                    {"codec_type": "audio", "sample_rate": "0", "channels": 2}]}"#,
-                "sample rate",
-            ),
-        ];
-        for (json, needle) in cases {
-            match parse_probe(json) {
-                Err(MediaError::Open(msg)) => assert!(msg.contains(needle), "{msg}"),
-                other => panic!("{json}: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn file_urls_protect_odd_names() {
-        assert_eq!(
-            file_url(Path::new("/a/-x.mp4")),
-            OsString::from("file:/a/-x.mp4")
-        );
-    }
-
-    #[test]
-    fn missing_ffprobe_is_an_open_error() {
-        let tools = FfmpegTools {
-            ffmpeg: "/nonexistent/ffmpeg".into(),
-            ffprobe: "/nonexistent/ffprobe".into(),
-        };
-        assert!(!tools.is_available());
-        let err = probe(&tools, Path::new("/tmp/x.mp4")).unwrap_err();
-        assert!(matches!(err, MediaError::Open(m) if m.contains("ffprobe")));
-    }
-}
+mod tests;
