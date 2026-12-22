@@ -11,6 +11,10 @@
 //! repository root. A relative recording path is taken from the working
 //! folder (the config's other paths from the config's folder), so the
 //! examples' `recordings/...` then names the tree's `recordings` folder.
+//! Every tree has the file-source example in its `config` folder, which
+//! makes it the app's home: a launch without `--config` then stays in the
+//! tree, and never goes looking for the studio of the checkout these tests
+//! were built in.
 //!
 //! Writing an executable while another thread forks can leave the child a
 //! writable copy of it, and executing it then fails ("text file busy"), so
@@ -62,6 +66,8 @@ impl Studio {
         ] {
             fs::create_dir_all(studio.path(dir)).unwrap();
         }
+        // What makes the tree the app's home; see the module docs.
+        studio.example("file-source.example.toml");
         for file in [
             "media/rehearsal.mp4",
             "models/owlv2-split-onnx/detector.onnx",

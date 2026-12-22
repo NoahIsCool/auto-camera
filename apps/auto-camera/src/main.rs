@@ -21,7 +21,11 @@
 //!   the UIDs a `kind = "device"` audio input names.
 //!
 //! `--config` opens a studio file or a show saved from one ([`show`]);
-//! without it the app opens `config/show.toml`, the operator's own studio.
+//! without it the app opens `config/show.toml`, the operator's own studio,
+//! in the app's home: the working folder when the studio or the example
+//! configs are there, else the checkout the executable was built in, which
+//! the launch then moves to ([`home`]), so that the studio is found from
+//! the Finder, the Dock or any folder of a terminal.
 //! When that is missing the window opens on the source picker, which
 //! writes it from the video file or cameras the operator chooses
 //! ([`setup`]; the window's Sources button opens the same picker later),
@@ -69,6 +73,7 @@ mod check;
 mod cli;
 mod detections;
 mod headless;
+mod home;
 mod logs;
 mod setup;
 mod show;
@@ -91,7 +96,13 @@ use signals::QuitSignal;
 /// and runs the window or a headless run; see the module docs for the exit
 /// status.
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // First, before a path is read or a thread started: a launch from
+    // another folder moves to the app's home.
+    let settled = home::settle(&mut cli);
+    if let Some(note) = &settled.note {
+        eprintln!("auto-camera: {note}");
+    }
     let config = cli.config_path();
     let default_config = cli.default_config();
     if cli.check {
@@ -109,6 +120,9 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let mut log = logs::LogSession::start(cli.log_dir.as_deref());
+    if let Some(note) = &settled.note {
+        tracing::info!("{note}");
+    }
     let quit = QuitSignal::new();
     if let Err(e) = quit.install() {
         eprintln!("auto-camera: {e}");
@@ -125,6 +139,7 @@ fn main() -> ExitCode {
         return run_window(
             ui::Start::Picker,
             save_show,
+            settled.lost,
             cli.trace.as_deref(),
             passes,
             &quit,
@@ -189,6 +204,7 @@ fn main() -> ExitCode {
         run_window(
             start,
             cli.save_show.clone(),
+            settled.lost,
             cli.trace.as_deref(),
             passes,
             &quit,
@@ -199,11 +215,13 @@ fn main() -> ExitCode {
 /// Runs the operator window on `start` until it is closed, writing the
 /// first engine's per-tick trace to `trace` and its applied detector
 /// passes to `log` if given; a studio opened from the source picker saves
-/// its show to `save_show` when given. See the module docs for the exit
-/// status.
+/// its show to `save_show` when given, and the picker of a launch without
+/// a home says `lost` ([`home::Settled::lost`]). See the module docs for
+/// the exit status.
 fn run_window(
     start: ui::Start,
     save_show: Option<std::path::PathBuf>,
+    lost: Option<String>,
     trace: Option<&Path>,
     log: Option<&Path>,
     quit: &QuitSignal,
@@ -229,6 +247,7 @@ fn run_window(
     let setup = ui::Setup {
         studio: cli::DEFAULT_CONFIG.into(),
         save_show,
+        lost,
         options: Some(options),
         lister: ui::LIST_CAMERAS,
         audio: ui::LIST_AUDIO,

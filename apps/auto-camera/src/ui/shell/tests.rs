@@ -60,6 +60,7 @@ fn setup(dir: &Path) -> Setup {
     Setup {
         studio: dir.join("default.toml"),
         save_show: None,
+        lost: None,
         options: None,
         lister: none,
         audio: no_audio,
@@ -378,6 +379,36 @@ fn without_a_studio_the_picker_writes_one_and_opens_it() {
     h.run_steps(steps + 2);
     assert!(h.query_by_label_contains(once).is_none());
     h.get_by_label(panels::NO_DETECTOR);
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn a_window_without_a_home_says_so_above_its_first_picker_only() {
+    let dir = Folder::new("shell-lost");
+    let lost = "Auto Camera cannot find its own folder.";
+    let setup = Setup {
+        lost: Some(lost.into()),
+        ..setup(&dir.0)
+    };
+    let shell = Shell::new(Start::Picker, setup, QuitSignal::new()).unwrap();
+    let mut h = harness(shell);
+    h.run_steps(2);
+    h.get_by_label(lost);
+    // The picker under it works as ever.
+    let video = dir.0.join("clip.mp4");
+    std::fs::write(&video, b"x").unwrap();
+    h.state_mut().picker.as_mut().unwrap().path = video.display().to_string();
+    h.run_steps(2);
+    h.get_by_label(OPEN).click();
+    h.run_steps(2);
+    assert!(h.state().running(), "{:?}", h.state());
+    assert!(h.query_by_label(lost).is_none());
+    // Over the running studio the picker is about its sources, not about
+    // where the studio is kept.
+    h.get_by_label(header::SOURCES).click();
+    h.run_steps(2);
+    assert!(h.state().picking());
+    assert!(h.query_by_label(lost).is_none());
     h.state_mut().shutdown();
 }
 

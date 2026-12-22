@@ -135,6 +135,11 @@ pub struct Setup {
     pub studio: PathBuf,
     /// `--save-show`, for the Save show of a studio opened here.
     pub save_show: Option<PathBuf>,
+    /// What a window without a studio says above its picker when the app's
+    /// own folder was not found ([`crate::home::Settled::lost`]): the
+    /// studio made here will be a new one, somewhere else than the
+    /// operator's.
+    pub lost: Option<String>,
     /// The next engine's options, taken by the first engine started.
     pub options: Option<EngineOptions>,
     /// How the picker lists cameras.
@@ -345,7 +350,13 @@ impl Shell {
         }
         let over = self.studio.is_some();
         let answer = if let Some(picker) = &mut self.picker {
-            let (action, closed) = dialog(ui, "source-picker", over, |ui| picker.show(ui));
+            let lost = self.setup.lost.as_deref().filter(|_| !over);
+            let (action, closed) = dialog(ui, "source-picker", over, |ui| {
+                if let Some(lost) = lost {
+                    caution(ui, lost, picker::WIDTH);
+                }
+                picker.show(ui)
+            });
             match action {
                 Some(picker::Action::Apply(choice)) => Some(Answer::Apply(Change::Sources(choice))),
                 Some(picker::Action::Cancel) => Some(Answer::Cancel),
@@ -446,6 +457,21 @@ impl eframe::App for Shell {
         self.shutdown();
         self.studio = None;
     }
+}
+
+/// Draws `text` as a caution across the top of a card `width` points wide:
+/// something the operator must know before they use the form under it.
+fn caution(ui: &mut egui::Ui, text: &str, width: f32) {
+    ui.set_width(width);
+    egui::Frame::new()
+        .fill(theme::AMBER)
+        .corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::semibold(ui, text, theme::BODY).color(theme::text_on(theme::AMBER)));
+        });
+    ui.add_space(12.0);
 }
 
 /// Draws a form with `show`: as a modal named `id` over the running

@@ -22,7 +22,13 @@ cargo run --release -p auto-camera --features onnx,coreaudio
 ```
 
 With no `--config`, the app opens `config/show.toml` (not in git: each
-machine has its own). If it is missing, the window opens on the source
+machine has its own), wherever it is started from: in the working folder
+when the studio or the example configs are there, else in the checkout
+the app was built in, which it then makes its working folder (and says so
+on stderr and in the log), so the Finder, the Dock and a terminal in any
+folder all open the same studio. The installer also writes
+`Auto Camera.command` into the checkout, a launcher to double-click. If
+the studio is missing, the window opens on the source
 picker: choose a video file (Choose…, a typed path, or drop it on the
 window) or tick the cameras macOS lists, and Open studio writes
 `config/show.toml` from `config/file-source.example.toml` and starts.
@@ -478,7 +484,9 @@ half-reads a newer file. Every section but `sources` is optional, unknown
 keys are errors, and relative paths are resolved against the config file's
 directory, except `output.ffmpeg` and `output.record_path`, which, like a
 path typed at Start Output, are taken from the working folder (a bare
-`ffmpeg` from `PATH`). A recording path may start with `~` for the home
+`ffmpeg` from `PATH`); for a launch without `--config` that is the app's
+own folder, whichever folder it was started from. A recording path may
+start with `~` for the home
 folder (`~/Movies/show.mp4`); its folder is made when the output starts,
 and a recording that is already there is kept (the new one becomes
 `show-2.mp4`). Beside a stream, the recording's drive may stop answering

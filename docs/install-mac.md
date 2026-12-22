@@ -41,7 +41,7 @@ What it does, in order:
 | Tools | `ffmpeg`, Python 3.12 (Homebrew), Rust 1.97 (rustup) | Homebrew, `~/.cargo`, `~/.rustup` |
 | OWLv2 | `google/owlv2-base-patch16-ensemble` exported to ONNX | `models/.venv`, `models/hf`, `models/owlv2-split-onnx` |
 | SAM 3.1 | sidecar venv, MLX weights checked against their SHA-256, CLIP tokenizer | `models/sam3/.venv`, `models/sam31-mlx` |
-| Build | `cargo build --release --features onnx,coreaudio` | `target/release/auto-camera` |
+| Build | `cargo build --release --features onnx,coreaudio`, and a launcher to double-click | `target/release/auto-camera`, `Auto Camera.command` |
 | Warm-up | a 5 s headless run on a generated test clip | `models/warmup`, CoreML caches |
 
 Options: `--skip-sam` leaves out SAM 3.1 (OWLv2 alone), `--skip-warmup`
@@ -54,10 +54,20 @@ before using them.
 
 ## First run
 
+Double-click **Auto Camera.command** in the checkout
+(`~/repos/auto-camera`); the installer wrote it there, and it can be
+dragged to the Dock or the Desktop. It opens a Terminal window, which stays
+open while Auto Camera runs: macOS asks about the camera and the microphone
+in Terminal's name. From a terminal the same is:
+
 ```sh
 target/release/auto-camera
 target/release/auto-camera --demo     # demo studio: no camera or model
 ```
+
+Either way, and from whichever folder it is started, Auto Camera works in
+its own folder (the checkout): your studio, the models and the
+`recordings` folder are always the ones there.
 
 The first time, the window asks what to film: choose a video file
 (Choose…, a typed path, or drop it on the window) or tick the cameras macOS
