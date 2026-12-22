@@ -20,9 +20,13 @@
 //!    was;
 //! 3. the file is read as a launch reads it and the show is laid over it
 //!    ([`crate::setup::lay_over`]);
-//! 4. the running engine, if any, is shut down (both buttons are off while
-//!    output is live, so no recording is cut short), and a new one is
-//!    started with a console of its own, which gets back what was typed.
+//! 4. the running engine, if any, is shut down, and a new one is started
+//!    with a console of its own, which gets back what was typed.
+//!
+//! No recording is cut short by this: the header's two buttons are off
+//! while the output is live, and since a button drawn off is no guard, the
+//! press that opens a form and the Apply that restarts each ask again
+//! ([`forms`]), and say why nothing happened.
 //!
 //! Steps 2 to 4 run on the window's thread and can take seconds, so the
 //! frame in which Apply was pressed only says that the studio is
@@ -68,6 +72,7 @@
 //!   one starts (they would open the same cameras).
 //! * While a form is open over a studio, the console's shortcuts are off,
 //!   so a key typed at the form never cuts.
+//! * A studio whose output is live is never restarted from the window.
 //! * A failed Apply leaves the studio file byte for byte as it was.
 //! * There is a trouble card only while no studio runs: whatever starts a
 //!   studio takes the card away.
@@ -75,6 +80,7 @@
 
 mod busy;
 mod card;
+mod forms;
 mod open;
 mod recover;
 mod restart;
@@ -93,11 +99,12 @@ use super::picker::{self, Picker};
 use super::settings::{self, Panel};
 use super::theme;
 use crate::logs::Watch;
-use crate::setup::{self, Change};
+use crate::setup::Change;
 use crate::show::ShowTarget;
 use crate::signals::QuitSignal;
 use busy::{Job, Pending};
-use card::{caution, dialog};
+use card::dialog;
+use forms::Answer;
 use trouble::{Trouble, Way};
 
 pub use open::{Launch, Opened, Start, load};
@@ -161,15 +168,6 @@ struct Parts {
     base: StudioConfig,
     /// Where it saves shows, or why it cannot.
     show: Result<ShowTarget, String>,
-}
-
-/// What a form answered, whichever form it was.
-#[derive(Debug, Clone, PartialEq)]
-enum Answer {
-    /// Leave the studio as it is.
-    Cancel,
-    /// Write this change and restart the studio.
-    Apply(Change),
 }
 
 /// The window's state; see the module docs.
@@ -322,41 +320,6 @@ impl Shell {
         self.picker.is_some()
     }
 
-    /// A picker on the studio file: on what it reads now, or empty when
-    /// `fresh` (a new studio is being made in its place); none for a
-    /// studio whose file the window cannot change. It has a Cancel when
-    /// there is something to go back to: a running studio, or the trouble
-    /// card.
-    fn new_picker(&self, fresh: bool) -> Option<Picker> {
-        let path = self.file.as_ref().ok()?;
-        let now = match std::fs::read_to_string(path) {
-            Ok(text) if !fresh => setup::current(&text),
-            _ => setup::Current::default(),
-        };
-        Some(Picker::new(
-            path,
-            &setup::folder(path),
-            now,
-            self.studio.is_some() || self.trouble.is_some(),
-            self.setup.lister,
-        ))
-    }
-
-    /// A Settings panel on what the studio file reads now and what this
-    /// machine has; the error says why the file cannot be read or changed.
-    fn new_settings(&self) -> Result<Panel, String> {
-        let path = self.file.clone()?;
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let dir = setup::absolute(&setup::folder(&path));
-        let facts = settings::Facts {
-            detectors: setup::detectors(&text, &path),
-            video: setup::current(&text).file.is_some(),
-        };
-        let now = setup::current_settings(&text, &dir);
-        Ok(Panel::new(&path, now, facts, self.setup.audio))
-    }
-
     /// Applies `change` (see the module docs); the error says why the
     /// studio did not change.
     fn open(&mut self, change: &Change, ctx: &egui::Context) -> Result<(), String> {
@@ -418,15 +381,7 @@ impl Shell {
             }
             None => {}
         }
-        // A press that came while a form was open is not for the console.
-        if sources && !form {
-            self.picker = self.new_picker(false);
-        } else if settings && !form {
-            match self.new_settings() {
-                Ok(panel) => self.settings = Some(panel),
-                Err(e) => self.report(&format!("Settings cannot open: {e}"), &ctx),
-            }
-        }
+        self.pressed(sources, settings, &ctx);
         let card = match &self.trouble {
             Some(trouble) if self.studio.is_none() && !form => {
                 Some(dialog(ui, "trouble", false, |ui| trouble.show(ui)).0)
@@ -465,43 +420,6 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.titled = title;
         }
-    }
-
-    /// Draws the open form, if any, and returns what the operator answered
-    /// in it this frame.
-    fn forms(&mut self, ui: &mut egui::Ui) -> Option<Answer> {
-        let over = self.studio.is_some();
-        if let Some(picker) = &mut self.picker {
-            let first = !over && self.trouble.is_none();
-            let lost = self.setup.lost.as_deref().filter(|_| first);
-            let (action, closed) = dialog(ui, "source-picker", over, |ui| {
-                if let Some(lost) = lost {
-                    caution(ui, lost, picker::WIDTH);
-                }
-                picker.show(ui)
-            });
-            match action {
-                Some(picker::Action::Apply(choice)) => Some(Answer::Apply(Change::Sources(choice))),
-                Some(picker::Action::Cancel) => Some(Answer::Cancel),
-                None => closed.then_some(Answer::Cancel),
-            }
-        } else if let Some(panel) = &mut self.settings {
-            let (action, closed) = dialog(ui, "settings-panel", over, |ui| panel.show(ui));
-            match action {
-                Some(settings::Action::Apply(new)) => Some(Answer::Apply(Change::Settings(new))),
-                Some(settings::Action::Cancel) => Some(Answer::Cancel),
-                None => closed.then_some(Answer::Cancel),
-            }
-        } else {
-            None
-        }
-    }
-
-    /// Closes whichever form is open.
-    fn close_forms(&mut self) {
-        self.picker = None;
-        self.settings = None;
-        self.fresh = false;
     }
 
     /// Tells the operator `text`, a failure, in the running studio's status

@@ -56,6 +56,7 @@ use ac_engine::{
 };
 use eframe::egui;
 
+use super::close_guard;
 use super::console::{Console, Typed};
 use super::notices::notice_for;
 use super::save::ShowSaver;
@@ -229,6 +230,14 @@ impl OperatorApp {
     #[cfg(test)]
     pub fn wait_for_show(&mut self, wait: Duration) {
         self.export_wait = wait;
+    }
+
+    /// Whether the output has something to lose, as the engine's newest
+    /// snapshot tells it ([`close_guard::output_live`]): what the shell
+    /// asks before it opens a form that ends in a restart, and before it
+    /// restarts.
+    pub fn output_live(&self) -> bool {
+        close_guard::output_live(&self.handle.snapshot())
     }
 
     /// What the operator has typed into the console's forms.

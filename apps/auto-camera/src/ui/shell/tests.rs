@@ -3,10 +3,11 @@
 //! the window carried across the restart. A window whose studio did not
 //! open is tested in [`trouble`], the saved show that comes back on
 //! the next launch in [`saved_show`], the notice a frame ahead of a
-//! restart in [`busy`], and a change asked of an engine that does not
-//! answer in [`unanswered`].
+//! restart in [`busy`], a change asked of an engine that does not answer
+//! in [`unanswered`], and one asked while the output is live in [`live`].
 
 mod busy;
+mod live;
 mod saved_show;
 mod trouble;
 mod unanswered;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::setup::{AudioDevices, Camera, Detector, Sound};
+use crate::setup::{self, AudioDevices, Camera, Detector, Sound};
 use crate::testing::temp_path;
 use crate::ui::panels;
 use crate::ui::picker::{CANCEL, OPEN};

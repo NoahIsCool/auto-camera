@@ -45,10 +45,15 @@
 //! show that is itself at fault) does the studio file open alone, since a
 //! studio that runs is worth more than the card.
 //!
+//! Nothing is changed while the output is live, since the restart would
+//! end the stream and the recording: [`apply`] asks before it troubles the
+//! engine and again once the engine has answered ([`super::forms`]), and
+//! the form says why ([`LIVE`]).
+//!
 //! # Invariants
 //!
 //! * The old engine is stopped only once the new config has been validated
-//!   with the show laid over it.
+//!   with the show laid over it, and never while its output is live.
 //! * An engine that runs is never stopped without its show in hand: a
 //!   restart goes ahead without one only when the engine has stopped.
 //! * When [`apply`] fails, the studio file is as it was before the call, or
@@ -74,6 +79,12 @@ use crate::ui::notices::warnings_notice;
 pub(super) const NOT_CARRIED: &str = "The studio had stopped, so the prompts and choices made in \
                                       the window were not kept.";
 
+/// Why a change is not applied while the output is live: applying it
+/// restarts the engine, which would end the stream and the recording
+/// ([`super::forms`]).
+pub(super) const LIVE: &str = "Nothing was changed, because the output is live and applying \
+                               this would restart the studio.";
+
 /// Why a change is not applied while the engine runs and does not give its
 /// show in time; see the module docs.
 pub(super) const SILENT: &str = "Nothing was changed, because the studio did not answer in time \
@@ -92,12 +103,20 @@ pub(super) fn apply(
     said: Vec<String>,
     now: f64,
 ) -> Result<(), String> {
+    if shell.live() {
+        return Err(LIVE.to_owned());
+    }
     let carried = match shell.studio.as_ref().map(|s| s.app.export()) {
         Some(Exported::Show(show)) => Some(*show),
         // It still holds the show: left running, with nothing written.
         Some(Exported::Silent) => return Err(SILENT.to_owned()),
         Some(Exported::Stopped) | None => None,
     };
+    // Asked again: the engine answered after every command sent before the
+    // question, so an output whose start was on its way shows by now.
+    if shell.live() {
+        return Err(LIVE.to_owned());
+    }
     let lost = shell.studio.is_some() && carried.is_none();
     let typed = shell.studio.as_ref().map(|s| s.app.typed());
     let carry = match (&shell.studio, &carried) {
