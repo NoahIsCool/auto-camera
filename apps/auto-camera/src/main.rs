@@ -37,6 +37,14 @@
 //! window cannot save to (the studio file itself) is a usage error before
 //! anything starts.
 //!
+//! A config that does not load, or a studio whose engine does not start
+//! (a detector that cannot run here), ends a headless run, which has no
+//! way to put it right. The window opens all the same, on a card that says
+//! what is wrong and offers the ways out ([`ui`]): an operator is never
+//! left with an app that will not open and a file to edit. Closing the
+//! window with the studio still not open gives the status the headless
+//! run gives.
+//!
 //! Ctrl-C, `SIGTERM` and `SIGHUP` shut the engine down as closing the
 //! window does ([`signals`]), so the detector sidecar never outlives the
 //! app; a second signal exits at once. Warnings about the config (a missing
@@ -45,8 +53,10 @@
 //! In either mode `--trace PATH` writes the engine's per-tick trace as JSON
 //! Lines ([`trace`]): the file is created before the engine starts, the
 //! engine is given its channel, and the app waits for the last line once
-//! the engine has stopped. A run whose engine does not start (a setup no
-//! retry mends, such as a detector sidecar whose program is missing)
+//! the engine has stopped. In the window it is the trace of the first
+//! engine that starts. A run in which no engine started (a setup no
+//! retry mends, such as a detector sidecar whose program is missing, in a
+//! headless run or in a window closed on its trouble card)
 //! removes the empty file, so that the same command works once the cause
 //! is fixed. A source that cannot be opened does not stop the engine (it
 //! starts offline and is retried), so a run with a missing source file
@@ -63,9 +73,9 @@
 //! prints on stderr go to the log too.
 //!
 //! Exit status: 0 on success, 1 when the engine, the output, the trace or
-//! the detection log failed (or the audio devices could not be listed), 2
-//! for usage and configuration errors and when `--check` found a problem,
-//! 130 after a termination signal.
+//! the detection log failed (or the audio devices could not be listed, or
+//! the window could not open), 2 for usage and configuration errors and
+//! when `--check` found a problem, 130 after a termination signal.
 
 mod audio_devices;
 mod awake;
@@ -128,100 +138,120 @@ fn main() -> ExitCode {
         eprintln!("auto-camera: {e}");
         tracing::error!("{e}");
     }
-    if first_run {
+    if cli.headless {
+        return run_headless(cli, &config, &mut log, &quit);
+    }
+    let launch = ui::Launch {
+        config,
+        demo: cli.demo,
+        plain: default_config,
+    };
+    let start = if first_run {
         // The window opens on the source picker, which writes the studio.
         tracing::info!(
             "no studio config at {}: opening the source picker",
             cli::DEFAULT_CONFIG
         );
-        let passes = cli.record_detections.as_deref();
-        let save_show = cli.save_show.clone();
-        return run_window(
-            ui::Start::Picker,
-            save_show,
-            settled.lost,
-            cli.trace.as_deref(),
-            passes,
-            &quit,
-        );
+        ui::Start::Picker
+    } else {
+        match ui::load(&launch, cli.save_show.as_deref(), show::shows_dir()) {
+            Ok(found) => {
+                warn(&found.loaded.warnings);
+                log.studio(&found.path, &found.loaded);
+                if let (Some(_), Err(e)) = (&cli.save_show, &found.show) {
+                    eprintln!("auto-camera: --save-show: {e}");
+                    tracing::error!("--save-show: {e}");
+                    return ExitCode::from(2);
+                }
+                ui::Start::Studio(Box::new(ui::Opened::found(found, cli.demo)))
+            }
+            Err(e) => {
+                // The window opens all the same, on a card that says this
+                // and offers the ways to put it right.
+                eprintln!("auto-camera: {e}");
+                tracing::error!("{e}");
+                ui::Start::Unloaded(e)
+            }
+        }
+    };
+    let setup = ui::Setup {
+        launch,
+        save_show: cli.save_show,
+        shows: show::shows_dir(),
+        lost: settled.lost,
+        options: None,
+        lister: ui::LIST_CAMERAS,
+        audio: ui::LIST_AUDIO,
+    };
+    let passes = cli.record_detections.as_deref();
+    run_window(start, setup, cli.trace.as_deref(), passes, &quit)
+}
+
+/// Prints the loader's `warnings` on stderr and writes them to the log.
+fn warn(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("auto-camera: warning: {warning}");
+        tracing::warn!("{warning}");
     }
-    let loaded = match StudioConfig::load_with_warnings(&config) {
+}
+
+/// Loads the studio at `config` and runs it headless as `cli` says,
+/// printing the summary; see the module docs for the exit status. A config
+/// that does not load ends the run with status 2: there is no window to
+/// put it right in.
+fn run_headless(
+    cli: Cli,
+    config: &Path,
+    log: &mut logs::LogSession,
+    quit: &QuitSignal,
+) -> ExitCode {
+    let loaded = match StudioConfig::load_with_warnings(config) {
         Ok(loaded) => loaded,
         Err(e) => {
             eprintln!("auto-camera: {e}");
             tracing::error!("{e}");
-            if default_config {
+            if cli.default_config() {
                 eprintln!("{}", check::DEFAULT_CONFIG_HINT);
             }
             return ExitCode::from(2);
         }
     };
-    for warning in &loaded.warnings {
-        eprintln!("auto-camera: warning: {warning}");
-        tracing::warn!("{warning}");
+    warn(&loaded.warnings);
+    log.studio(config, &loaded);
+    let options = headless::HeadlessOptions {
+        seconds: cli.seconds,
+        record: cli.record,
+        trace: cli.trace,
+        record_detections: cli.record_detections,
+    };
+    let summary = headless::run(loaded.config, config, &options, quit);
+    match &summary.error {
+        Some(e) => tracing::error!("headless run failed: {e}"),
+        None => tracing::info!("headless run done"),
     }
-    log.studio(&config, &loaded);
-    if cli.headless {
-        let options = headless::HeadlessOptions {
-            seconds: cli.seconds,
-            record: cli.record,
-            trace: cli.trace,
-            record_detections: cli.record_detections,
-        };
-        let summary = headless::run(loaded.config, &config, &options, &quit);
-        match &summary.error {
-            Some(e) => tracing::error!("headless run failed: {e}"),
-            None => tracing::info!("headless run done"),
+    match serde_json::to_string_pretty(&summary) {
+        Ok(json) => println!("{json}"),
+        Err(e) => {
+            eprintln!("auto-camera: cannot print the summary: {e}");
+            tracing::error!("cannot print the summary: {e}");
         }
-        match serde_json::to_string_pretty(&summary) {
-            Ok(json) => println!("{json}"),
-            Err(e) => {
-                eprintln!("auto-camera: cannot print the summary: {e}");
-                tracing::error!("cannot print the summary: {e}");
-            }
-        }
-        if quit.requested() {
-            ExitCode::from(signals::INTERRUPTED)
-        } else if summary.ok {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
+    }
+    if quit.requested() {
+        ExitCode::from(signals::INTERRUPTED)
+    } else if summary.ok {
+        ExitCode::SUCCESS
     } else {
-        let target = show::ShowTarget::for_run(
-            &loaded,
-            &config,
-            cli.save_show.as_deref(),
-            show::shows_dir(),
-        );
-        if let (Some(_), Err(e)) = (&cli.save_show, &target) {
-            eprintln!("auto-camera: --save-show: {e}");
-            tracing::error!("--save-show: {e}");
-            return ExitCode::from(2);
-        }
-        let passes = cli.record_detections.as_deref();
-        let start = ui::Start::Studio(Box::new(ui::Opened::new(loaded, target, cli.demo)));
-        run_window(
-            start,
-            cli.save_show.clone(),
-            settled.lost,
-            cli.trace.as_deref(),
-            passes,
-            &quit,
-        )
+        ExitCode::FAILURE
     }
 }
 
-/// Runs the operator window on `start` until it is closed, writing the
-/// first engine's per-tick trace to `trace` and its applied detector
-/// passes to `log` if given; a studio opened from the source picker saves
-/// its show to `save_show` when given, and the picker of a launch without
-/// a home says `lost` ([`home::Settled::lost`]). See the module docs for
-/// the exit status.
+/// Runs the operator window on `start` until it is closed, opening studios
+/// as `setup` says, and writing the per-tick trace of the first engine
+/// that starts to `trace` and its applied detector passes to `log` if
+/// given. See the module docs for the exit status.
 fn run_window(
     start: ui::Start,
-    save_show: Option<std::path::PathBuf>,
-    lost: Option<String>,
+    setup: ui::Setup,
     trace: Option<&Path>,
     log: Option<&Path>,
     quit: &QuitSignal,
@@ -245,24 +275,22 @@ fn run_window(
         }
     };
     let setup = ui::Setup {
-        studio: cli::DEFAULT_CONFIG.into(),
-        save_show,
-        lost,
         options: Some(options),
-        lister: ui::LIST_CAMERAS,
-        audio: ui::LIST_AUDIO,
+        ..setup
     };
+    let unloaded = matches!(start, ui::Start::Unloaded(_));
     let result = ui::run(start, setup, quit.clone());
     // The window's engine has stopped, and its senders with it. A window
-    // that failed, most often because its engine did not start, leaves no
-    // empty trace or log behind.
-    let report = trace.map(|t| match result {
-        Ok(()) => t.finish(),
-        Err(_) => t.discard_if_empty(),
+    // in which no engine started (it did not open, or stayed on its
+    // trouble card) leaves no empty trace or log behind.
+    let ticked = result.as_ref().is_ok_and(|ended| ended.started);
+    let report = trace.map(|t| match ticked {
+        true => t.finish(),
+        false => t.discard_if_empty(),
     });
-    let log_report = log.map(|l| match result {
-        Ok(()) => l.finish(),
-        Err(_) => l.discard_if_empty(),
+    let log_report = log.map(|l| match ticked {
+        true => l.finish(),
+        false => l.discard_if_empty(),
     });
     let trace_error = report.and_then(|r| r.error);
     let log_error = log_report.and_then(|r| r.error);
@@ -274,9 +302,18 @@ fn run_window(
         eprintln!("auto-camera: {e}");
         tracing::error!("{e}");
     }
+    let failed = trace_error.is_some() || log_error.is_some();
     match result {
-        Ok(()) if quit.requested() => ExitCode::from(signals::INTERRUPTED),
-        Ok(()) if trace_error.is_none() && log_error.is_none() => ExitCode::SUCCESS,
+        Ok(_) if quit.requested() => ExitCode::from(signals::INTERRUPTED),
+        Ok(ended) if !failed => match ended.trouble {
+            // Closed with the studio still not open: what stood in the way
+            // decides the status, as it does for a headless run.
+            Some(ui::Kind::Config) => ExitCode::from(2),
+            Some(ui::Kind::Engine) => ExitCode::FAILURE,
+            None => ExitCode::SUCCESS,
+        },
+        // No window to show the config's error in: it is the error still.
+        Err(_) if unloaded => ExitCode::from(2),
         _ => ExitCode::FAILURE,
     }
 }

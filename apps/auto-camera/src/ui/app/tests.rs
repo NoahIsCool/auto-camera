@@ -60,8 +60,10 @@ fn start(config: &StudioConfig, options: EngineOptions) -> Engine {
 fn frames_draw_and_shortcuts_reach_the_engine() {
     let config = small_studio();
     let warning = "studio.toml: no `schema` key".to_owned();
-    let mut app = OperatorApp::new(start(&config, EngineOptions::default()), &config)
-        .with_warnings(&[warning]);
+    let mut app = OperatorApp::new(start(&config, EngineOptions::default()), &config);
+    // As the shell opens a studio: with its load warnings in the status bar.
+    let (text, error) = crate::ui::notices::warnings_notice(&[warning]).unwrap();
+    app.raise(text, error, 0.0);
     assert!(
         app.console
             .notice(&app.handle.snapshot())

@@ -152,6 +152,14 @@ detector to be ready.
 
 ## When something goes wrong
 
+- **"The studio did not open"** or **"The studio did not start"** in the
+  window: the card says why, in a grey box, and offers what can be done
+  about it. Settings… turns the detector off or chooses another when the
+  reason is about the detector, and changes where the sound comes from
+  when it is about the sound; Sources… chooses another video file or other
+  cameras; Start a fresh studio sets up a new one and keeps the file you
+  had beside it (`config/show.kept.toml`); Try again reads the studio once
+  more. Nothing is changed until you press a form's own button.
 - **"Error compiling model"** when OWLv2 loads: a first compile was
   interrupted. Delete `models/owlv2-split-onnx/coreml-cache` and start
   again.

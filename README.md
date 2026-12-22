@@ -57,6 +57,14 @@ model files, its detector is left off: the window says so once, and the
 Prompts panel says "No detector is running" until one is turned on in
 Settings….
 
+A studio that does not open never leaves you without a window. When the
+studio file cannot be read as a studio, or the studio cannot start on this
+machine (a detector whose files are gone), the window opens on a card that
+says why and offers the ways out that fit: **Sources…** and **Settings…**
+on that file, **Start a fresh studio** (a new one in its place; the file
+you had is kept beside it, as `show.kept.toml`, never deleted), or **Try
+again**. A headless run and `--check` say what is wrong and stop.
+
 `--check` lists anything missing; a headless run without the file says how
 to make one and stops. Nothing ever falls back to the demo. The first run after a build spends
 2 to 3 minutes on the detector's CoreML compile ("preparing detector").

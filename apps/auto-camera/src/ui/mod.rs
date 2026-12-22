@@ -34,7 +34,10 @@
 //! ([`settings`]: sound, detector, output) when they press Settings, and
 //! restarts the engine on what either changed, with what the operator had
 //! built in the window carried over. So nothing an operator has to choose
-//! needs the studio file opened in an editor.
+//! needs the studio file opened in an editor. A studio that does not load
+//! or does not start opens the window all the same, on a card that says
+//! why and offers those two forms, a fresh studio, or another try, so a
+//! broken studio is repaired where a working one is changed.
 //!
 //! eframe runs with the OpenGL (glow) renderer and, on Linux, X11 (Wayland
 //! sessions use XWayland); both load their system libraries at run time.
@@ -90,7 +93,7 @@ mod theme;
 use eframe::egui;
 
 use crate::signals::QuitSignal;
-pub use shell::{Opened, Setup, Start};
+pub use shell::{Ended, Kind, Launch, Opened, Setup, Start, load};
 
 /// The camera lister the window's source picker uses.
 pub const LIST_CAMERAS: picker::Lister = crate::setup::list_cameras;
@@ -101,11 +104,14 @@ pub const LIST_AUDIO: settings::Lister = crate::setup::list_audio_devices;
 /// Runs the window on `start` until it is closed, or until `quit` is
 /// requested (a termination signal), which closes it: a studio (its
 /// engine started here, opening with the config's warnings in its status
-/// bar) or the source picker, with `setup` saying where the picker writes
-/// and how studios opened from it start ([`shell`]). No engine runs when
-/// this returns, whether the window opened or not.
-pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<(), String> {
-    let shell = shell::Shell::new(start, setup, quit.clone())?;
+/// bar), the source picker, or the trouble card of a config that did not
+/// load, with `setup` saying what the launch asked for and how studios
+/// opened in the window start ([`shell`]). Returns how the window ended;
+/// the error is why it did not open. No engine runs when this returns,
+/// whether the window opened or not.
+pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<Ended, String> {
+    let (ended, how) = std::sync::mpsc::channel();
+    let shell = shell::Shell::new(start, setup, quit.clone()).reporting(ended);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(shell.title())
@@ -128,7 +134,9 @@ pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<(), String> {
             Ok(Box::new(shell))
         }),
     )
-    .map_err(|e| format!("cannot open the operator window: {e}"))
+    .map_err(|e| format!("cannot open the operator window: {e}"))?;
+    // The shell said how it ended as the window went.
+    Ok(how.try_recv().unwrap_or_default())
 }
 
 /// How the Mac's event loop is built: without winit's default menu, so

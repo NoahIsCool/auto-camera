@@ -34,17 +34,27 @@
 //!
 //! The picker and the Settings panel write the studio file that is open:
 //! the one the launch read, or the one a show it opened lies over
-//! ([`Opened::file`]), and for a window opened without any,
-//! [`Setup::studio`]. Two studios are not changed from the window, and
-//! their Sources and Settings buttons are off with the reason: the demo
-//! (`--demo`), which is the app's own file and no operator's studio, and a
-//! studio written as JSON, which cannot be edited in place with its
-//! comments kept.
+//! ([`Opened::file`]), and for a window opened without any, the file the
+//! launch named ([`Launch::config`]). Two studios are not changed from the
+//! window, and their Sources and Settings buttons are off with the reason:
+//! the demo (`--demo`), which is the app's own file and no operator's
+//! studio, and a studio written as JSON, which cannot be edited in place
+//! with its comments kept.
 //!
-//! The first engine gets the run's [`EngineOptions`] (the trace and
-//! detection log of `--trace` and `--record-detections`); an engine started
-//! after a change gets the defaults, so those files cover the first studio
-//! only.
+//! The first engine that starts gets the run's [`EngineOptions`] (the trace
+//! and detection log of `--trace` and `--record-detections`); an engine
+//! started after it gets the defaults, so those files cover the first
+//! studio only.
+//!
+//! # When no studio can be opened
+//!
+//! A launch whose config does not load, or whose engine does not start,
+//! still opens the window, on a card that says what is wrong and offers
+//! the ways out that fit ([`trouble`]): the same two forms on the studio
+//! file, a fresh studio in its place, or reading it again. What each way
+//! does to the window's state is in [`recover`]. The card is drawn only
+//! while no studio runs and no form is open, and a form opened from it has
+//! a Cancel that leads back to it.
 //!
 //! # Invariants
 //!
@@ -53,12 +63,20 @@
 //! * While a form is open over a studio, the console's shortcuts are off,
 //!   so a key typed at the form never cuts.
 //! * A failed Apply leaves the studio file byte for byte as it was.
+//! * There is a trouble card only while no studio runs: whatever starts a
+//!   studio takes the card away.
+//! * The window always has a way on: the console, a form, or the card.
 
+mod card;
+mod open;
+mod recover;
 mod restart;
+mod trouble;
 
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 
-use ac_engine::{Engine, EngineOptions, LoadedConfig, StudioConfig};
+use ac_engine::{Engine, EngineOptions, StudioConfig};
 use eframe::egui;
 
 use super::app::OperatorApp;
@@ -71,81 +89,46 @@ use crate::logs::Watch;
 use crate::setup::{self, Change};
 use crate::show::ShowTarget;
 use crate::signals::QuitSignal;
+use card::{caution, dialog};
+use trouble::Trouble;
 
-/// Why Sources and Settings are off in the demo studio.
-pub const DEMO_LOCKED: &str = "This is the demo studio, which stays as it is. Start Auto Camera \
-                               without --demo to set up your own studio.";
-/// Why Sources and Settings are off for a studio written as JSON.
-pub const JSON_LOCKED: &str = "This studio is a JSON file, which the window cannot change. \
-                               Sources and Settings work on a studio the window made.";
-
-/// What the window starts on.
-#[derive(Debug)]
-pub enum Start {
-    /// A studio loaded from the command line's config (boxed: a config
-    /// is large).
-    Studio(Box<Opened>),
-    /// No studio file yet: the source picker.
-    Picker,
-}
-
-/// A studio loaded from the command line's config.
-#[derive(Debug)]
-pub struct Opened {
-    /// Its config.
-    pub config: StudioConfig,
-    /// The config's load warnings, for the status bar.
-    pub warnings: Vec<String>,
-    /// Where Save show writes, or why it cannot.
-    pub show: Result<ShowTarget, String>,
-    /// The studio file the config was read from, which Sources and
-    /// Settings write, or why the window cannot change it (see the module
-    /// docs).
-    pub file: Result<PathBuf, String>,
-    /// That file's config as read, before any show was laid over it.
-    pub base: StudioConfig,
-}
-
-impl Opened {
-    /// The studio a launch read as `loaded`, saving shows to `show`;
-    /// `demo` when it is the demo studio.
-    pub fn new(loaded: LoadedConfig, show: Result<ShowTarget, String>, demo: bool) -> Self {
-        let file = if demo {
-            Err(DEMO_LOCKED.to_owned())
-        } else if loaded.studio.extension().is_some_and(|e| e == "json") {
-            Err(JSON_LOCKED.to_owned())
-        } else {
-            Ok(loaded.studio)
-        };
-        Self {
-            config: loaded.config,
-            warnings: loaded.warnings,
-            show,
-            file,
-            base: loaded.base,
-        }
-    }
-}
+pub use open::{Launch, Opened, Start, load};
+pub use trouble::Kind;
 
 /// What the shell needs to open studios; see the module docs.
 #[derive(Debug)]
 pub struct Setup {
-    /// The studio file the picker writes when the window opens without
-    /// one ([`crate::cli::DEFAULT_CONFIG`]).
-    pub studio: PathBuf,
+    /// What the launch asked the window to open, which Try again reads
+    /// once more; its config is also the studio file the picker writes
+    /// when the window opens without one.
+    pub launch: Launch,
     /// `--save-show`, for the Save show of a studio opened here.
     pub save_show: Option<PathBuf>,
+    /// The folder shows are saved in by default
+    /// ([`crate::show::shows_dir`]), or why there is none.
+    pub shows: Result<PathBuf, String>,
     /// What a window without a studio says above its picker when the app's
     /// own folder was not found ([`crate::home::Settled::lost`]): the
     /// studio made here will be a new one, somewhere else than the
     /// operator's.
     pub lost: Option<String>,
-    /// The next engine's options, taken by the first engine started.
+    /// The run's engine options, kept until an engine has started with
+    /// them.
     pub options: Option<EngineOptions>,
     /// How the picker lists cameras.
     pub lister: picker::Lister,
     /// How the Settings panel lists audio inputs.
     pub audio: settings::Lister,
+}
+
+/// How the window ended, for the run's exit status.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ended {
+    /// What stood in the way of a studio, when the window was closed with
+    /// its trouble card still to be dealt with.
+    pub trouble: Option<Kind>,
+    /// Whether an engine started at any time while the window was open.
+    pub started: bool,
 }
 
 /// A running studio: its console (which owns the engine), its log watcher,
@@ -189,6 +172,12 @@ pub struct Shell {
     picker: Option<Picker>,
     /// The Settings panel, while it is open.
     settings: Option<Panel>,
+    /// What stands in the way of a studio, while none could be opened: the
+    /// card drawn when no form is open.
+    trouble: Option<Trouble>,
+    /// The open picker is making a fresh studio: the studio file there now
+    /// is moved aside when it applies.
+    fresh: bool,
     /// The studio file Sources and Settings write, or why the window
     /// cannot change it.
     file: Result<PathBuf, String>,
@@ -196,6 +185,12 @@ pub struct Shell {
     setup: Setup,
     /// Termination signals.
     quit: QuitSignal,
+    /// The window title last asked for.
+    titled: String,
+    /// Whether an engine has started in this window.
+    started: bool,
+    /// Where the window says how it ended, once.
+    ended: Option<Sender<Ended>>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -204,6 +199,8 @@ impl std::fmt::Debug for Shell {
             .field("studio", &self.studio.is_some())
             .field("picker", &self.picker)
             .field("settings", &self.settings)
+            .field("trouble", &self.trouble)
+            .field("fresh", &self.fresh)
             .field("file", &self.file)
             .field("setup", &self.setup)
             .finish()
@@ -212,54 +209,89 @@ impl std::fmt::Debug for Shell {
 
 impl Shell {
     /// A shell on `start`, opening studios with `setup` and closing on
-    /// `quit`. A [`Start::Studio`] starts its engine here; the error says
-    /// why it did not start.
-    pub fn new(start: Start, mut setup: Setup, quit: QuitSignal) -> Result<Self, String> {
-        let mut shell = match start {
-            Start::Studio(opened) => {
-                let Opened {
-                    config,
-                    warnings,
-                    show,
-                    file,
-                    base,
-                } = *opened;
-                let options = setup.options.take().unwrap_or_default();
-                let engine =
-                    Engine::start_with(config.clone(), options).map_err(|e| e.to_string())?;
-                let parts = Parts { config, base, show };
-                let locked = file.as_ref().err().cloned();
-                let studio = studio(engine, parts, locked, &warnings, &quit);
-                Self {
-                    studio: Some(studio),
-                    picker: None,
-                    settings: None,
-                    file,
-                    setup,
-                    quit,
-                }
-            }
-            Start::Picker => Self {
-                studio: None,
-                picker: None,
-                settings: None,
-                file: Ok(setup.studio.clone()),
-                setup,
-                quit,
-            },
+    /// `quit`. A [`Start::Studio`] starts its engine here; when that does
+    /// not start, or the launch's config did not load
+    /// ([`Start::Unloaded`]), the shell is on its trouble card.
+    pub fn new(start: Start, setup: Setup, quit: QuitSignal) -> Self {
+        let mut shell = Self {
+            studio: None,
+            picker: None,
+            settings: None,
+            trouble: None,
+            fresh: false,
+            file: Ok(setup.launch.config.clone()),
+            setup,
+            quit,
+            titled: String::new(),
+            started: false,
+            ended: None,
         };
-        if shell.studio.is_none() {
-            shell.picker = shell.new_picker();
+        match start {
+            Start::Studio(opened) => shell.start(*opened, 0.0),
+            Start::Picker => shell.picker = shell.new_picker(false),
+            Start::Unloaded(error) => recover::unloaded(&mut shell, &error),
         }
-        Ok(shell)
+        shell.titled = shell.title();
+        shell
     }
 
-    /// The window title for the studio running now, or the open form's.
+    /// The same shell, saying how it ended to `ended` as the window goes.
+    pub fn reporting(mut self, ended: Sender<Ended>) -> Self {
+        self.ended = Some(ended);
+        self
+    }
+
+    /// Starts the studio `opened` at egui time `now`: its engine, and a
+    /// console that opens with the loader's warnings. When the engine does
+    /// not start, the window is on its trouble card instead.
+    fn start(&mut self, opened: Opened, now: f64) {
+        let Opened {
+            config,
+            warnings,
+            show,
+            file,
+            base,
+        } = opened;
+        self.file = file;
+        match self.run(Parts { config, base, show }) {
+            Ok(mut studio) => {
+                if let Some(text) = restart::opening_notice(Vec::new(), &warnings) {
+                    studio.app.raise(text, false, now);
+                }
+                self.studio = Some(studio);
+                self.trouble = None;
+            }
+            Err(why) => {
+                eprintln!("auto-camera: the studio did not start: {why}");
+                tracing::error!("the studio did not start: {why}");
+                self.trouble = Some(Trouble::start(&why, &self.file));
+            }
+        }
+    }
+
+    /// A studio running an engine started from `parts`, with the run's
+    /// options when no engine has had them yet; the error says why the
+    /// engine did not start.
+    fn run(&mut self, parts: Parts) -> Result<Studio, String> {
+        let options = self.setup.options.clone().unwrap_or_default();
+        let engine =
+            Engine::start_with(parts.config.clone(), options).map_err(|e| e.to_string())?;
+        // An engine has the run's trace and detection log now: letting go
+        // of them here closes each file when that engine stops.
+        self.setup.options = None;
+        self.started = true;
+        let locked = self.file.as_ref().err().cloned();
+        Ok(studio(engine, parts, locked, &self.quit))
+    }
+
+    /// The window title for the studio running now, the open form's, or
+    /// the app's alone on the trouble card.
     pub fn title(&self) -> String {
-        match (&self.studio, &self.settings) {
-            (Some(s), _) => format!("Auto Camera · {}", s.title),
-            (None, Some(_)) => "Auto Camera · Settings".into(),
-            (None, None) => "Auto Camera · Sources".into(),
+        match (&self.studio, &self.settings, &self.picker) {
+            (Some(s), ..) => format!("Auto Camera · {}", s.title),
+            (None, Some(_), _) => "Auto Camera · Settings".into(),
+            (None, None, Some(_)) => "Auto Camera · Sources".into(),
+            (None, None, None) => "Auto Camera".into(),
         }
     }
 
@@ -275,18 +307,22 @@ impl Shell {
         self.picker.is_some()
     }
 
-    /// A picker on what the studio file reads now; none for a studio whose
-    /// file the window cannot change.
-    fn new_picker(&self) -> Option<Picker> {
+    /// A picker on the studio file: on what it reads now, or empty when
+    /// `fresh` (a new studio is being made in its place); none for a
+    /// studio whose file the window cannot change. It has a Cancel when
+    /// there is something to go back to: a running studio, or the trouble
+    /// card.
+    fn new_picker(&self, fresh: bool) -> Option<Picker> {
         let path = self.file.as_ref().ok()?;
-        let now = std::fs::read_to_string(path)
-            .map(|t| setup::current(&t))
-            .unwrap_or_default();
+        let now = match std::fs::read_to_string(path) {
+            Ok(text) if !fresh => setup::current(&text),
+            _ => setup::Current::default(),
+        };
         Some(Picker::new(
             path,
             &setup::folder(path),
             now,
-            self.studio.is_some(),
+            self.studio.is_some() || self.trouble.is_some(),
             self.setup.lister,
         ))
     }
@@ -311,13 +347,11 @@ impl Shell {
     fn open(&mut self, change: &Change, ctx: &egui::Context) -> Result<(), String> {
         let path = self.file.clone()?;
         let now = ctx.input(|i| i.time);
-        let result = restart::apply(self, &path, change, now);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
-        result
+        recover::apply(self, &path, change, now)
     }
 
-    /// Draws one frame into `ui`: the console, a form over it, or a form
-    /// alone.
+    /// Draws one frame into `ui`: the console, a form over it, or, in a
+    /// window without a studio, a form or the trouble card alone.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         theme::ensure(&ctx);
@@ -341,16 +375,63 @@ impl Shell {
         }
         // A press that came while a form was open is not for the console.
         if sources && !form {
-            self.picker = self.new_picker();
+            self.picker = self.new_picker(false);
         } else if settings && !form {
             match self.new_settings() {
                 Ok(panel) => self.settings = Some(panel),
                 Err(e) => self.report(&format!("Settings cannot open: {e}"), &ctx),
             }
         }
+        let card = match &self.trouble {
+            Some(trouble) if self.studio.is_none() && !form => {
+                Some(dialog(ui, "trouble", false, |ui| trouble.show(ui)).0)
+            }
+            _ => None,
+        };
+        let answer = match card {
+            // The card filled this frame; a form it opened is drawn from
+            // the next one on.
+            Some(way) => {
+                if let Some(way) = way {
+                    recover::take(self, way, ctx.input(|i| i.time));
+                    ctx.request_repaint();
+                }
+                None
+            }
+            None => self.forms(ui),
+        };
+        match answer {
+            Some(Answer::Cancel) => self.close_forms(),
+            Some(Answer::Apply(change)) => match self.open(&change, &ctx) {
+                Ok(()) => self.close_forms(),
+                Err(e) => {
+                    eprintln!("auto-camera: {e}");
+                    tracing::error!("{e}");
+                    // Cancel stays while there is something to go back to.
+                    let back = self.studio.is_some() || self.trouble.is_some();
+                    if let Some(picker) = &mut self.picker {
+                        picker.fail(e, back);
+                    } else if let Some(panel) = &mut self.settings {
+                        panel.fail(e, back);
+                    }
+                }
+            },
+            None => {}
+        }
+        let title = self.title();
+        if title != self.titled {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.titled = title;
+        }
+    }
+
+    /// Draws the open form, if any, and returns what the operator answered
+    /// in it this frame.
+    fn forms(&mut self, ui: &mut egui::Ui) -> Option<Answer> {
         let over = self.studio.is_some();
-        let answer = if let Some(picker) = &mut self.picker {
-            let lost = self.setup.lost.as_deref().filter(|_| !over);
+        if let Some(picker) = &mut self.picker {
+            let first = !over && self.trouble.is_none();
+            let lost = self.setup.lost.as_deref().filter(|_| first);
             let (action, closed) = dialog(ui, "source-picker", over, |ui| {
                 if let Some(lost) = lost {
                     caution(ui, lost, picker::WIDTH);
@@ -371,23 +452,6 @@ impl Shell {
             }
         } else {
             None
-        };
-        match answer {
-            Some(Answer::Cancel) => self.close_forms(),
-            Some(Answer::Apply(change)) => match self.open(&change, &ctx) {
-                Ok(()) => self.close_forms(),
-                Err(e) => {
-                    eprintln!("auto-camera: {e}");
-                    tracing::error!("{e}");
-                    let running = self.studio.is_some();
-                    if let Some(picker) = &mut self.picker {
-                        picker.fail(e, running);
-                    } else if let Some(panel) = &mut self.settings {
-                        panel.fail(e, running);
-                    }
-                }
-            },
-            None => {}
         }
     }
 
@@ -395,6 +459,7 @@ impl Shell {
     fn close_forms(&mut self) {
         self.picker = None;
         self.settings = None;
+        self.fresh = false;
     }
 
     /// Tells the operator `text`, a failure, in the running studio's status
@@ -418,20 +483,11 @@ impl Shell {
 }
 
 /// A running studio on `engine`, started from `parts`, with Sources and
-/// Settings off for the reason `locked` when its file cannot be changed,
-/// opening with its load `warnings` when it is the one the window opens
-/// with.
-fn studio(
-    engine: Engine,
-    parts: Parts,
-    locked: Option<String>,
-    warnings: &[String],
-    quit: &QuitSignal,
-) -> Studio {
+/// Settings off for the reason `locked` when its file cannot be changed.
+fn studio(engine: Engine, parts: Parts, locked: Option<String>, quit: &QuitSignal) -> Studio {
     let watch = crate::logs::watch(engine.handle());
     let mut app = OperatorApp::new(engine, &parts.config)
         .with_quit(quit.clone())
-        .with_warnings(warnings)
         .with_show_target(parts.show.clone());
     app.lock(locked);
     Studio {
@@ -449,63 +505,23 @@ impl eframe::App for Shell {
 
     /// The window is going: the engine is shut down in order, which ends
     /// the stream and finishes the recording, and the studio is let go
-    /// here, which waits for a show still being saved. A quit the system
-    /// asked for (the Dock's Quit on the Mac) ends the process right after
-    /// this call, without dropping the shell, so nothing may be left to
-    /// its drop.
+    /// here, which waits for a show still being saved; then the window
+    /// says how it ended. A quit the system asked for (the Dock's Quit on
+    /// the Mac) ends the process right after this call, without dropping
+    /// the shell, so nothing may be left to its drop.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown();
         self.studio = None;
+        // Options no engine took still hold the trace's and the detection
+        // log's channels open.
+        self.setup.options = None;
+        if let Some(ended) = self.ended.take() {
+            let _ = ended.send(Ended {
+                trouble: self.trouble.as_ref().map(Trouble::kind),
+                started: self.started,
+            });
+        }
     }
-}
-
-/// Draws `text` as a caution across the top of a card `width` points wide:
-/// something the operator must know before they use the form under it.
-fn caution(ui: &mut egui::Ui, text: &str, width: f32) {
-    ui.set_width(width);
-    egui::Frame::new()
-        .fill(theme::AMBER)
-        .corner_radius(theme::RADIUS)
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(theme::semibold(ui, text, theme::BODY).color(theme::text_on(theme::AMBER)));
-        });
-    ui.add_space(12.0);
-}
-
-/// Draws a form with `show`: as a modal named `id` over the running
-/// console when `over`, else alone on a card in the middle of the window.
-/// Returns the form's answer, and whether the operator dismissed the modal
-/// (a click beside it, or Escape).
-fn dialog<A>(
-    ui: &mut egui::Ui,
-    id: &str,
-    over: bool,
-    show: impl FnOnce(&mut egui::Ui) -> Option<A>,
-) -> (Option<A>, bool) {
-    if over {
-        let modal = egui::Modal::new(egui::Id::new(id)).show(ui.ctx(), show);
-        let closed = modal.should_close();
-        return (modal.inner, closed);
-    }
-    let central = egui::Frame::central_panel(ui.style()).fill(theme::BACKGROUND);
-    egui::CentralPanel::default()
-        .frame(central)
-        .show(ui, |_| {});
-    let answer = egui::Area::new(egui::Id::new(id).with("card"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::PANEL)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
-                .corner_radius(theme::CARD_RADIUS)
-                .inner_margin(24)
-                .show(ui, show)
-                .inner
-        })
-        .inner;
-    (answer, false)
 }
 
 #[cfg(test)]

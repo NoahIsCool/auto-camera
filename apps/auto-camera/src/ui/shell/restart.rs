@@ -30,6 +30,14 @@
 //! stopped studio going again), and the restarted studio says once that
 //! what was built in the window was not kept ([`NOT_CARRIED`]).
 //!
+//! In a window without a studio (the first run's picker, or a form opened
+//! from the trouble card) there is nothing to carry, and what opens over
+//! the file just written is what the launch asked for ([`first`]): the
+//! show `--config` named, laid over its studio file as repaired, and not
+//! that file alone. Only when the launch's config still does not load (a
+//! show that is itself at fault) does the studio file open alone, since a
+//! studio that runs is worth more than the card.
+//!
 //! # Invariants
 //!
 //! * The old engine is stopped only once the new config has been validated
@@ -43,7 +51,7 @@ use std::path::Path;
 
 use ac_engine::{Engine, EngineOptions, LoadedConfig, Show, StudioConfig};
 
-use super::{Parts, Shell, Studio, studio};
+use super::{Parts, Shell, Studio, open, studio};
 use crate::setup::{self, Carry, Change, Saved};
 use crate::show::{self, ShowTarget};
 use crate::signals::QuitSignal;
@@ -57,12 +65,14 @@ pub(super) const NOT_CARRIED: &str = "The studio was not answering, so the promp
                                       made in the window were not kept.";
 
 /// Applies `change` to the studio file at `path` and restarts the studio
-/// of `shell` on it, at egui time `now`; see the module docs. The error
-/// says why the studio did not change.
+/// of `shell` on it, at egui time `now`; see the module docs. The studio it
+/// starts opens saying `said`, then what the change itself has to say. The
+/// error says why the studio did not change.
 pub(super) fn apply(
     shell: &mut Shell,
     path: &Path,
     change: &Change,
+    said: Vec<String>,
     now: f64,
 ) -> Result<(), String> {
     let carried = shell.studio.as_ref().and_then(|s| s.app.export());
@@ -76,7 +86,15 @@ pub(super) fn apply(
         _ => None,
     };
     let saved = setup::save(path, change, carry)?;
-    let (loaded, config) = match read(path, carry) {
+    let read = match &shell.studio {
+        Some(_) => read(path, carry),
+        None => first(shell, path),
+    };
+    let Read {
+        loaded,
+        config,
+        show,
+    } = match read {
         Ok(read) => read,
         Err(e) => return Err(put_back(path, &saved, e)),
     };
@@ -96,39 +114,37 @@ pub(super) fn apply(
         );
         old.parts
     });
-    let show = match &previous {
-        Some(old) => old.show.clone().map(|target| ShowTarget {
+    let show = match (show, &previous) {
+        (Some(show), _) => show,
+        (None, Some(old)) => old.show.clone().map(|target| ShowTarget {
             base: loaded.base.clone(),
             ..target
         }),
-        None => ShowTarget::for_run(
+        (None, None) => ShowTarget::for_run(
             &loaded,
             path,
             shell.setup.save_show.as_deref(),
-            show::shows_dir(),
+            shell.setup.shows.clone(),
         ),
     };
-    let options = shell.setup.options.take().unwrap_or_default();
-    match Engine::start_with(config.clone(), options) {
-        Ok(engine) => {
-            tracing::info!(
-                "studio opened from {}: {} sources",
-                path.display(),
-                config.sources.len()
-            );
-            let parts = Parts {
-                config,
-                base: loaded.base,
-                show,
-            };
-            let mut new = studio(engine, parts, None, &[], &shell.quit);
+    let parts = Parts {
+        config,
+        base: loaded.base,
+        show,
+    };
+    let sources = parts.config.sources.len();
+    match shell.run(parts) {
+        Ok(mut new) => {
+            tracing::info!("studio opened from {}: {sources} sources", path.display());
             if let (Some(typed), Some(old)) = (typed, &previous) {
                 let (was, is) = (&old.config.output, &new.parts.config.output);
                 let stream = was.rtmp_url == is.rtmp_url;
                 let recording = was.record_path == is.record_path;
                 new.app.retype(typed, stream, recording);
             }
-            if let Some(text) = opening_notice(saved.note, lost, &loaded.warnings) {
+            let lost = lost.then(|| NOT_CARRIED.to_owned());
+            let said = said.into_iter().chain(saved.note).chain(lost).collect();
+            if let Some(text) = opening_notice(said, &loaded.warnings) {
                 new.app.raise(text, false, now);
             }
             shell.studio = Some(new);
@@ -155,13 +171,48 @@ pub(super) fn apply(
     }
 }
 
+/// What a restart starts.
+struct Read {
+    /// The studio file as the loader read it.
+    loaded: LoadedConfig,
+    /// The config the studio starts with.
+    config: StudioConfig,
+    /// Where it saves shows, when what was read decides that (a launch's
+    /// own show); `None` to keep saving where the studio it replaces did.
+    show: Option<Result<ShowTarget, String>>,
+}
+
 /// The studio file at `path` read as a launch reads it, and the config a
 /// studio starts with: the file's with `carry` laid over it, validated.
-fn read(path: &Path, carry: Option<Carry<'_>>) -> Result<(LoadedConfig, StudioConfig), String> {
+fn read(path: &Path, carry: Option<Carry<'_>>) -> Result<Read, String> {
     let loaded = StudioConfig::read_file(path).map_err(|e| e.to_string())?;
     let config = setup::lay_over(&loaded.config, carry);
     config.validate().map_err(|e| e.to_string())?;
-    Ok((loaded, config))
+    Ok(Read {
+        loaded,
+        config,
+        show: None,
+    })
+}
+
+/// What a window without a studio opens over the studio file just written
+/// at `path`: what the launch asked for, when that lies over this file and
+/// loads, else the file alone; see the module docs.
+fn first(shell: &Shell, path: &Path) -> Result<Read, String> {
+    let setup = &shell.setup;
+    let found = open::load(
+        &setup.launch,
+        setup.save_show.as_deref(),
+        setup.shows.clone(),
+    );
+    match found {
+        Ok(found) if show::same_file(&found.loaded.studio, path) => Ok(Read {
+            config: found.loaded.config.clone(),
+            loaded: found.loaded,
+            show: Some(found.show),
+        }),
+        _ => read(path, None),
+    }
 }
 
 /// Puts the studio file at `path` back as it was before `saved`, and
@@ -191,20 +242,19 @@ fn resume(
     }
     let engine = Engine::start_with(old.config.clone(), EngineOptions::default())
         .map_err(|e| e.to_string())?;
-    let mut studio = studio(engine, old, None, &[], quit);
+    let mut studio = studio(engine, old, None, quit);
     if let Some(typed) = typed {
         studio.app.retype(typed, true, true);
     }
     Ok(studio)
 }
 
-/// What a restarted studio's status bar opens with: the `note` of the
-/// change that opened it (a detector left off), [`NOT_CARRIED`] when what
-/// the operator built in the window was `lost`, then the file's load
-/// `warnings`; `None` when there is nothing to say.
-fn opening_notice(note: Option<String>, lost: bool, warnings: &[String]) -> Option<String> {
-    let lost = lost.then(|| NOT_CARRIED.to_owned());
+/// What a newly opened studio's status bar opens with: what there is to
+/// be `said` about how it was opened (a fresh studio's old file kept, a
+/// detector left off, [`NOT_CARRIED`]), then the file's load `warnings`;
+/// `None` when there is nothing to say.
+pub(super) fn opening_notice(said: Vec<String>, warnings: &[String]) -> Option<String> {
     let warned = warnings_notice(warnings).map(|(text, _)| text);
-    let said: Vec<String> = note.into_iter().chain(lost).chain(warned).collect();
+    let said: Vec<String> = said.into_iter().chain(warned).collect();
     (!said.is_empty()).then(|| said.join(" · "))
 }

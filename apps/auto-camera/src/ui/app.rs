@@ -14,8 +14,9 @@
 //! them, but the next tick's cannot. The window repaints at about the
 //! monitor rate while the engine runs.
 //!
-//! The config's load warnings (a missing `schema` key) open the window as
-//! a notice in the status bar ([`OperatorApp::with_warnings`]). The show
+//! The config's load warnings (a missing `schema` key) open the studio as
+//! a notice in the status bar, raised by the shell with whatever else it
+//! has to say about the studio it opened ([`OperatorApp::raise`]). The show
 //! in the reply to Save show goes to the [`ShowSaver`], which writes it off
 //! this thread and raises its notice once written ([`super::save`]).
 //!
@@ -43,7 +44,7 @@ use ac_engine::{
 use eframe::egui;
 
 use super::console::{Console, Typed};
-use super::notices::{notice_for, warnings_notice};
+use super::notices::notice_for;
 use super::save::ShowSaver;
 use crate::awake::{self, SessionNotes};
 use crate::show::ShowTarget;
@@ -112,15 +113,6 @@ impl OperatorApp {
     /// The same app, closing its window once `quit` is requested.
     pub fn with_quit(mut self, quit: QuitSignal) -> Self {
         self.quit = quit;
-        self
-    }
-
-    /// The same app, opening with the config's load `warnings` in the
-    /// status bar (for as long as any notice stays).
-    pub fn with_warnings(mut self, warnings: &[String]) -> Self {
-        if let Some((text, error)) = warnings_notice(warnings) {
-            self.raise(text, error, 0.0);
-        }
         self
     }
 

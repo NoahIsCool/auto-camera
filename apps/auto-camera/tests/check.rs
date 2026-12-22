@@ -303,7 +303,7 @@ fn a_config_with_three_problems_lists_all_three() {
 #[test]
 fn the_default_path_gets_a_hint_only_when_nothing_is_there() {
     let studio = Studio::new("hint");
-    let hint = "cp config/file-source.example.toml config/show.toml";
+    let hint = "Start Auto Camera on its own, without --check or --headless";
     let (code, report) = stdout_of(studio.run(&["--check"]));
     assert_eq!(code, Some(2), "{report}");
     assert!(
@@ -311,7 +311,11 @@ fn the_default_path_gets_a_hint_only_when_nothing_is_there() {
         "{report}"
     );
     assert!(report.contains(hint), "{report}");
-    // The operator's studio, made from an example as the hint says.
+    // Nobody is sent to copy and edit a file: the window makes the studio.
+    for advice in ["cp ", "edit"] {
+        assert!(!report.contains(advice), "{advice:?} in {report}");
+    }
+    // The operator's studio, here a copy of the demo.
     fs::copy(
         Path::new(EXAMPLES).join("demo.toml"),
         studio.path("config/show.toml"),

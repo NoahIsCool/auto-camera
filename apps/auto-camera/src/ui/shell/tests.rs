@@ -1,6 +1,9 @@
 //! Tests of the window's shell: the picker before a studio, and a change
 //! of sources or settings while one runs, with what the operator did in
-//! the window carried across the restart.
+//! the window carried across the restart. A window whose studio did not
+//! open is tested in [`trouble`].
+
+mod trouble;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,11 +15,12 @@ use crate::testing::temp_path;
 use crate::ui::panels;
 use crate::ui::picker::{CANCEL, OPEN};
 use ac_director::DirectorMode;
-use ac_engine::{EngineCommand, EngineSnapshot, MonitorSettings, QuerySettings};
+use ac_engine::{EngineCommand, EngineSnapshot, LoadedConfig, MonitorSettings, QuerySettings};
 use ac_sources::SourceConfig;
 use ac_switcher::{Transition, TransitionKind};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use open::{DEMO_LOCKED, JSON_LOCKED};
 
 /// No cameras.
 fn none() -> Result<Vec<Camera>, String> {
@@ -53,17 +57,35 @@ impl Drop for Folder {
     }
 }
 
-/// How the shell opens studios in these tests: the window's own studio
+/// How the shell opens studios in these tests: a plain launch whose studio
 /// file would be `default.toml` in `dir`, which no test that opens another
-/// studio may write.
+/// studio may write, with shows saved in a folder of `dir`.
 fn setup(dir: &Path) -> Setup {
     Setup {
-        studio: dir.join("default.toml"),
+        launch: Launch {
+            config: dir.join("default.toml"),
+            demo: false,
+            plain: true,
+        },
         save_show: None,
+        shows: Ok(dir.join("shows")),
         lost: None,
         options: None,
         lister: none,
         audio: no_audio,
+    }
+}
+
+/// [`setup`] for a launch that named the studio file `config`, as
+/// `--config` does.
+fn named(dir: &Path, config: &Path) -> Setup {
+    Setup {
+        launch: Launch {
+            config: config.to_owned(),
+            demo: false,
+            plain: false,
+        },
+        ..setup(dir)
     }
 }
 
@@ -105,7 +127,7 @@ fn opened(path: &Path, demo: bool) -> Start {
 /// path.
 fn hall(dir: &Path) -> (Harness<'static, Shell>, PathBuf) {
     let path = studio_file(dir);
-    let shell = Shell::new(opened(&path, false), setup(dir), QuitSignal::new()).unwrap();
+    let shell = Shell::new(opened(&path, false), named(dir, &path), QuitSignal::new());
     let mut h = harness(shell);
     h.run_steps(2);
     (h, path)
@@ -250,7 +272,7 @@ fn the_macs_quit_and_close_keys_ask_the_window_to_close() {
 #[test]
 fn the_quit_key_closes_a_window_without_a_studio_too() {
     let dir = Folder::new("shell-cmd-q-picker");
-    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new()).unwrap();
+    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new());
     let mut h = harness(shell);
     h.run_steps(2);
     let sent = press(&mut h, egui::Key::Q, CMD);
@@ -347,7 +369,7 @@ fn leaving_the_window_stops_the_engine_and_lets_the_studio_go() {
 fn without_a_studio_the_picker_writes_one_and_opens_it() {
     let dir = Folder::new("shell-first-run");
     let studio = dir.0.join("default.toml");
-    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new()).unwrap();
+    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new());
     assert!(shell.picking() && !shell.running());
     assert_eq!(shell.title(), "Auto Camera · Sources");
     let mut h = harness(shell);
@@ -390,7 +412,7 @@ fn a_window_without_a_home_says_so_above_its_first_picker_only() {
         lost: Some(lost.into()),
         ..setup(&dir.0)
     };
-    let shell = Shell::new(Start::Picker, setup, QuitSignal::new()).unwrap();
+    let shell = Shell::new(Start::Picker, setup, QuitSignal::new());
     let mut h = harness(shell);
     h.run_steps(2);
     h.get_by_label(lost);
@@ -618,13 +640,21 @@ fn the_demo_and_a_json_studio_are_not_changed_from_the_window() {
     };
     assert_eq!(file(&json, false), Err(JSON_LOCKED.into()));
 
-    let shell = Shell::new(opened(&path, true), setup(&dir.0), QuitSignal::new()).unwrap();
+    let demo = Setup {
+        launch: Launch {
+            config: path.clone(),
+            demo: true,
+            plain: false,
+        },
+        ..setup(&dir.0)
+    };
+    let shell = Shell::new(opened(&path, true), demo, QuitSignal::new());
     let mut h = harness(shell);
     h.run_steps(2);
     for button in [header::SOURCES, header::SETTINGS] {
         assert!(h.get_by_label(button).accesskit_node().is_disabled());
     }
-    assert!(h.state_mut().new_picker().is_none());
+    assert!(h.state_mut().new_picker(false).is_none());
     assert_eq!(
         h.state_mut().new_settings().unwrap_err(),
         DEMO_LOCKED.to_owned()
