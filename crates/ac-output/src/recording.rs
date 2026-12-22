@@ -1,6 +1,6 @@
 //! The recording's fate, read from ffmpeg's log.
 //!
-//! # What ffmpeg says
+//! # Beside a stream
 //!
 //! The MP4 slave of the tee has no connection to lose and nothing to
 //! retry: it writes to a file until a write fails. With a stream beside it
@@ -18,11 +18,28 @@
 //! protocol writes in 256 KiB pieces, so that is within a second of the
 //! disk filling up at a program's bitrate.
 //!
-//! # What it cannot say
+//! # As the only destination
 //!
-//! * A recording that is the only destination: its failure ends the tee
-//!   (`All tee outputs failed.`) and ffmpeg with it, so the session fails
-//!   as a whole and there is nothing to go on without.
+//! There is nothing to go on without: the failure ends the tee (`All tee
+//! outputs failed.`) and ffmpeg with it, so the session fails as a whole.
+//! The lines ffmpeg ends on then say nothing of the reason (`Error muxing
+//! a packet`, or `Nothing was written into output file, because at least
+//! one of its streams received no packets.`); it is in an earlier one,
+//! either the tee's notice that the file cannot be opened or its header
+//! cannot be written, or ffmpeg's own that the muxer refused a packet:
+//!
+//! ```text
+//! [tee @ 0x…] [error] Slave '[f=mp4:…]file:/rec/show.mp4': error writing header: No space left on device
+//! [vost#0:0/libx264 @ 0x…] [error] Error submitting a packet to the muxer: No space left on device
+//! ```
+//!
+//! [`fatal`] reads those (worded alike by ffmpeg 6.1 and 7.1) and returns
+//! a sentence for the operator. It is only right for an encode whose one
+//! destination is the recording: there the muxer is the tee with the
+//! recording as its only slave, so every such notice is about the file.
+//!
+//! # What the log cannot say
+//!
 //! * A disk that stops answering without an error (a drive that hangs):
 //!   ffmpeg waits in the write, and the engine sees the encoder fall
 //!   behind and drop frames instead.
@@ -48,6 +65,38 @@ pub fn failure(line: &LogLine, slave: usize) -> Option<String> {
         Some(why) => plain_reason(why),
         None => NO_REASON.to_owned(),
     })
+}
+
+/// The words between a slave and the reason in the tee's notices that the
+/// slave's file cannot be opened, or that its header cannot be written.
+const SLAVE_NOTICES: [&str; 2] = ["': error opening:", "': error writing header:"];
+
+/// The words before the reason in ffmpeg's notice that the muxer refused a
+/// packet.
+const MUXER_NOTICE: &str = "Error submitting a packet to the muxer:";
+
+/// Why the recording cannot be written, as a sentence in the operator's
+/// words, when `line` is ffmpeg's notice of that in an encode whose only
+/// destination is the recording (see the module docs); `None` for every
+/// other line.
+pub fn fatal(line: &LogLine) -> Option<String> {
+    let message = line.message;
+    let why = if line.context == Some("tee") && message.starts_with("Slave '") {
+        // The slave's own text, with the file's path, comes before the
+        // words: the reason is what follows their last occurrence.
+        SLAVE_NOTICES
+            .iter()
+            .filter_map(|words| message.rsplit_once(words))
+            .map(|(_, why)| why)
+            .min_by_key(|why| why.len())?
+    } else {
+        message.strip_prefix(MUXER_NOTICE)?
+    };
+    let why = match why.trim() {
+        "" => NO_REASON.to_owned(),
+        why => plain_reason(why),
+    };
+    Some(format!("the recording could not be written: {why}"))
 }
 
 /// The `<why>` of `Slave muxer #<k> failed: <why>, continuing with …`.
@@ -168,6 +217,107 @@ mod tests {
             "[tee @ 0x1] [error] Slave muxer #1 failed: Broken pipe, continuing with 1/2 slaves.",
         );
         assert_eq!(failure(&stream, 1).as_deref(), Some("Broken pipe"));
+    }
+
+    /// The sentence `text`, a whole stderr line, gives an encode that only
+    /// records.
+    fn sentence(text: &str) -> Option<String> {
+        fatal(&LogLine::parse(text))
+    }
+
+    #[test]
+    fn a_recording_alone_names_its_reason_at_every_stage() {
+        // As ffmpeg 6.1 logs a header that cannot be written and a write
+        // that fails later; a file that cannot be opened and the audio's
+        // packet are worded by the same code.
+        for (text, why) in [
+            (
+                "[tee @ 0x5618471df480] [error] Slave '[f=mp4:movflags=+frag_keyframe+empty_moov\
+                 +default_base_moof]file:/rec/show.mp4': error writing header: \
+                 No space left on device",
+                "the disk is full",
+            ),
+            (
+                "[vost#0:0/libx264 @ 0x55f94c64ec40] [error] Error submitting a packet to the \
+                 muxer: File too large",
+                "the file reached the largest size this disk allows",
+            ),
+            (
+                "[tee @ 0x1] [error] Slave '[f=mp4]file:/gone/show.mp4': error opening: \
+                 No such file or directory",
+                "the recording's folder is missing",
+            ),
+            (
+                "[aost#0:1/aac @ 0x1] [error] Error submitting a packet to the muxer: \
+                 Input/output error",
+                "the disk reported a write error",
+            ),
+            // A reason this does not know is kept, a missing one is said
+            // to be missing.
+            (
+                "[vost#0:0/h264_videotoolbox @ 0x1] [error] Error submitting a packet to the \
+                 muxer: Stale file handle",
+                "Stale file handle",
+            ),
+            (
+                "[tee @ 0x1] [error] Slave '[f=mp4]file:a.mp4': error opening: ",
+                NO_REASON,
+            ),
+        ] {
+            assert_eq!(
+                sentence(text),
+                Some(format!("the recording could not be written: {why}")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_worded_like_a_notice_does_not_change_the_reason() {
+        assert_eq!(
+            sentence(
+                "[tee @ 0x1] [error] Slave '[f=mp4]file:/rec/it': error writing header: x/a.mp4': \
+                 error opening: Permission denied"
+            )
+            .as_deref(),
+            Some("the recording could not be written: the folder does not allow writing")
+        );
+        assert_eq!(
+            sentence(
+                "[tee @ 0x1] [error] Slave '[f=mp4]file:/rec/it': error opening: x/a.mp4': \
+                 error writing header: Read-only file system"
+            )
+            .as_deref(),
+            Some("the recording could not be written: the disk is read-only")
+        );
+    }
+
+    #[test]
+    fn what_ffmpeg_says_around_the_reason_is_not_one() {
+        // The lines ffmpeg 6.1 and 7.1 end on, the tee's notice of a
+        // recording given up beside a stream, and other objects' lines.
+        for text in [
+            "[tee @ 0x1] [error] All tee outputs failed.",
+            "[out#0/tee @ 0x1] [error] Error muxing a packet",
+            "[out#0/tee @ 0x1] [error] Could not write header (incorrect codec parameters ?): \
+             File too large",
+            "[error] Error while filtering: File too large",
+            "[out#0/tee @ 0x1] [error] Nothing was written into output file, because at least \
+             one of its streams received no packets.",
+            "[out#0/tee @ 0x1] [error] Task finished with error code: -28 (No space left on device)",
+            "[out#0/tee @ 0x1] [error] Terminating thread with return code -28 (No space left on \
+             device)",
+            "[tee @ 0x1] [error] Slave muxer #0 failed: No space left on device, continuing \
+             with 1/2 slaves.",
+            "[fifo @ 0x1] [error] Slave 'x': error opening: Connection refused",
+            "[tee @ 0x1] [error] Slave 'x' is fine",
+            "[tee @ 0x1] [error] error opening: Permission denied",
+            "[vost#0:0/libx264 @ 0x1] [error] Error submitting a packet to the encoder: no",
+            "fake ffmpeg failed on purpose",
+            "",
+        ] {
+            assert_eq!(sentence(text), None, "{text}");
+        }
     }
 
     #[test]

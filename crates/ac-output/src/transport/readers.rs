@@ -10,8 +10,11 @@
 //! the monitor with the media time of the newest progress report and
 //! publishes a copy after each event. A reconnection clears the stream's
 //! error. It also watches for the tee giving the recording up beside a
-//! stream ([`crate::recording`]) and keeps the reason. Neither holds a
-//! lock across a read.
+//! stream ([`crate::recording`]) and keeps the reason. In an encode that
+//! only records, the reason the recording cannot be written becomes the
+//! error and stays it: ffmpeg is on its way out, and what it logs after
+//! the reason (`Error muxing a packet`) only tells of that. Neither holds
+//! a lock across a read.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -86,28 +89,38 @@ pub struct Watch {
     /// The recording's tee slave, when the tee goes on without it
     /// ([`isolated_recording_slave`](crate::args::isolated_recording_slave)).
     pub recording_slave: Option<usize>,
+    /// The recording is the encode's only destination, so ffmpeg ends
+    /// when it cannot be written ([`recording::fatal`]).
+    pub recording_alone: bool,
 }
 
 /// Sends every line of stderr to the log, keeps the newest error line, and
 /// watches every line for what `watch` names: the stream's monitor runs
-/// over it, and the tee giving the recording up is kept with its reason;
-/// see the module docs.
+/// over it, the tee giving the recording up is kept with its reason, and
+/// the reason a recording that is the only destination cannot be written
+/// is the error from then on; see the module docs.
 pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
     let Watch {
         rtmp_url,
         mut monitor,
         recording_slave,
+        recording_alone,
     } = watch;
+    // Why the only destination cannot be written, once ffmpeg has said so.
+    let mut cause: Option<String> = None;
     for_each_line(stderr, |line| {
         for piece in line.split('\r').map(str::trim).filter(|p| !p.is_empty()) {
             let parsed = LogLine::parse(piece);
             let text = line_text(&parsed, rtmp_url.as_deref());
             forward(&parsed, &text);
             if parsed.is_error() {
-                if is_stream_line(&parsed) {
-                    shared.record_stream_error(&text);
-                } else {
-                    shared.record_error(&text);
+                if recording_alone && cause.is_none() {
+                    cause = recording::fatal(&parsed);
+                }
+                match &cause {
+                    Some(cause) => shared.record_error(cause),
+                    None if is_stream_line(&parsed) => shared.record_stream_error(&text),
+                    None => shared.record_error(&text),
                 }
             }
             if let Some(slave) = recording_slave
@@ -249,5 +262,70 @@ mod tests {
         stderr_reader(&stderr[..], shared.clone(), Watch::default());
         assert_eq!(shared.recording_failure(), None);
         assert!(shared.last_error().is_some());
+    }
+
+    #[test]
+    fn the_reason_a_recording_alone_cannot_be_written_stays_the_error() {
+        let alone = || Watch {
+            recording_alone: true,
+            ..Watch::default()
+        };
+        // As ffmpeg 6.1 ends when a write fails in the middle of a
+        // recording, with the two lines ffmpeg 7.1 adds.
+        let late = b"[libx264 @ 0x1] [error] an older error\n\
+            [tee @ 0x2] [error] All tee outputs failed.\n\
+            [vost#0:0/libx264 @ 0x3] [error] Error submitting a packet to the muxer: \
+            No space left on device\n\
+            [out#0/tee @ 0x4] [error] Error muxing a packet\n\
+            [out#0/tee @ 0x4] [error] Task finished with error code: -28 (No space left on device)\n\
+            [out#0/tee @ 0x4] [error] Terminating thread with return code -28 (No space left on device)\n\
+            [info] Conversion failed!\n";
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&late[..], shared.clone(), alone());
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("the recording could not be written: the disk is full")
+        );
+        // Nothing went on without it, so nothing was "given up".
+        assert_eq!(shared.recording_failure(), None);
+
+        // As it ends when the header cannot be written; the first reason
+        // stays.
+        let early = b"[tee @ 0x2] [error] Slave '[f=mp4]file:/rec/a.mp4': error writing header: \
+            Read-only file system\n\
+            [tee @ 0x2] [error] All tee outputs failed.\n\
+            [out#0/tee @ 0x4] [error] Could not write header (incorrect codec parameters ?): \
+            Read-only file system\n\
+            [vost#0:0/libx264 @ 0x3] [error] Error submitting a packet to the muxer: \
+            Input/output error\n\
+            [out#0/tee @ 0x4] [error] Nothing was written into output file, because at least \
+            one of its streams received no packets.\n";
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&early[..], shared.clone(), alone());
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("the recording could not be written: the disk is read-only")
+        );
+
+        // Until ffmpeg names a reason, the newest error line is the error.
+        let shared = Arc::new(Shared::default());
+        stderr_reader(
+            &b"[libx264 @ 0x1] [error] an older error\n[tee @ 0x2] [error] All tee outputs failed.\n"[..],
+            shared.clone(),
+            alone(),
+        );
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("tee: All tee outputs failed.")
+        );
+
+        // With a stream the muxer's refusal is not known to be the
+        // recording's: the lines stay what they are.
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&late[..], shared.clone(), Watch::default());
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("out#0/tee: Terminating thread with return code -28 (No space left on device)")
+        );
     }
 }

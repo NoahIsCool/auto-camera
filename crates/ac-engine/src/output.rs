@@ -439,7 +439,8 @@ impl OutputController {
     /// Notices that the running encoder's ffmpeg has exited by itself:
     /// the session failed, and its encoder is finished (reaped) in the
     /// background. It is acted on one poll after it is first seen, so the
-    /// reason is ffmpeg's last error line whenever it wrote one.
+    /// reason is the encoder's last error whenever ffmpeg wrote one: its
+    /// last error line, or why its only recording could not be written.
     fn watch_encoder(&mut self) {
         if self.state != OutputState::Running {
             return;

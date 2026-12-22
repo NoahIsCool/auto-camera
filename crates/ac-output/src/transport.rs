@@ -17,7 +17,11 @@
 //! an older error of something else shows again. Why the tee gave the
 //! recording up, if it did while the stream goes on, is kept apart from
 //! both ([`Shared::recording_failure`]): it is final for the encode, and no
-//! later error or reconnection may hide it.
+//! later error or reconnection may hide it. One error is not a line of
+//! ffmpeg's: when a recording that is the only destination cannot be
+//! written, the stderr reader records why in the operator's words, and
+//! again for every error line after it, so that it is the error ffmpeg's
+//! exit is reported with.
 //!
 //! # Drops keep the clock
 //!

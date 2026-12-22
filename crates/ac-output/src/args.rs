@@ -74,7 +74,8 @@
 //! tee applies its documented default, `abort`, only when `onfail` is
 //! given), but an encode that must survive a full disk does not rest on
 //! that. With the recording as the only destination nothing is left to go
-//! on with: the tee fails and ffmpeg exits, which ends the session.
+//! on with: the tee fails and ffmpeg exits, which ends the session (the
+//! recording module reads the reason for that from the log as well).
 //!
 //! Tee slave strings are escaped for ffmpeg's two parsing levels: each slave
 //! is wrapped in single quotes for the `|`-separated list, and the `:` inside

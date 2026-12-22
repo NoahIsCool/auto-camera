@@ -11,7 +11,8 @@
 //! step that can fail before ffmpeg, so an earlier failure leaves no file
 //! behind), spawns ffmpeg and starts four threads (video writer, audio
 //! writer, progress reader, stderr reader, which owns the stream monitor
-//! and watches for the recording being given up). The handle is assembled
+//! and watches for the recording being given up, or failing as the only
+//! destination). The handle is assembled
 //! before the threads start, so a failure at any later step drops it and
 //! kills ffmpeg. [`ProgramEncoder::config`] names the recording really
 //! used.
@@ -118,7 +119,10 @@ pub struct EncoderStats {
     /// Newest error line from ffmpeg or a pipe, stream key redacted, as
     /// `context: message`. When the stream reconnects, an error of the
     /// stream is cleared (an older error of anything else shows again);
-    /// other errors stay, so read them together with the counters.
+    /// other errors stay, so read them together with the counters. When a
+    /// recording that is the only destination cannot be written, this is
+    /// the reason in the operator's words instead of the lines ffmpeg
+    /// ends on ([`crate::recording::fatal`]).
     pub last_error: Option<String>,
     /// Newest `-progress` report: encoded frames, fps, bitrate, speed.
     pub progress: Progress,
@@ -328,6 +332,7 @@ impl ProgramEncoder {
             rtmp_url: enc.config.rtmp_url.clone(),
             monitor,
             recording_slave: isolated_recording_slave(&enc.config),
+            recording_alone: enc.config.record_path.is_some() && !streaming,
         };
         let s = enc.shared.clone();
         enc.threads.push(spawn("ac-output-stderr", move || {

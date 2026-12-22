@@ -14,7 +14,9 @@
 //!
 //! Beside a stream the recording must be given up, loudly, while the
 //! stream goes on to a loopback receiver (the shared helpers' `Receiver`);
-//! alone, its failure must still end the encode. Unix only, because the
+//! alone, its failure must still end the encode, with the reason in the
+//! operator's words as the error, whether the failure comes late or (with
+//! a limit of nothing) at the file's header. Unix only, because the
 //! wrapper is a `/bin/sh` script; every test returns early (passing) with
 //! a note when ffmpeg is missing, unless `AC_REQUIRE_FFMPEG` is set.
 
@@ -41,20 +43,21 @@ const LIMIT_BLOCKS: u64 = 1000;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// Writes a wrapper around the ffmpeg on the `PATH` whose files cannot
-/// grow past [`LIMIT_BLOCKS`], and returns its path.
-fn limited_ffmpeg(dir: &Path) -> PathBuf {
+/// grow past `blocks` blocks of 512 bytes, and returns its path.
+fn limited_ffmpeg(dir: &Path, blocks: u64) -> PathBuf {
     let script = dir.join("ffmpeg");
-    let body = format!("#!/bin/sh\ntrap '' XFSZ\nulimit -f {LIMIT_BLOCKS}\nexec ffmpeg \"$@\"\n");
+    let body = format!("#!/bin/sh\ntrap '' XFSZ\nulimit -f {blocks}\nexec ffmpeg \"$@\"\n");
     std::fs::write(&script, body).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     script
 }
 
-/// A 30 fps program at a bitrate that reaches the limit in about a second,
-/// encoded by the wrapped ffmpeg and recorded to `path`.
-fn config(dir: &Path, path: PathBuf) -> OutputConfig {
+/// A 30 fps program at a bitrate that reaches [`LIMIT_BLOCKS`] in about a
+/// second, recorded to `path` by an ffmpeg whose files cannot grow past
+/// `blocks` blocks.
+fn config(dir: &Path, path: PathBuf, blocks: u64) -> OutputConfig {
     OutputConfig {
-        ffmpeg: limited_ffmpeg(dir),
+        ffmpeg: limited_ffmpeg(dir, blocks),
         width: 320,
         height: 180,
         fps: 30,
@@ -80,7 +83,7 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     thread::sleep(Duration::from_millis(500));
     let enc = common::start(&OutputConfig {
         rtmp_url: Some(url),
-        ..config(&dir, path.clone())
+        ..config(&dir, path.clone(), LIMIT_BLOCKS)
     })
     .unwrap();
     assert_eq!(enc.recording_failure(), None);
@@ -141,6 +144,37 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The reason ffmpeg's `File too large` is given to the operator as.
+const TOO_LARGE: &str =
+    "the recording could not be written: the file reached the largest size this disk allows";
+
+/// Feeds `enc`, whose only destination is a recording that cannot be
+/// written, until its ffmpeg has exited by itself, and returns the error
+/// its finish reports. Panics if ffmpeg goes on.
+fn fail_alone(enc: ac_output::ProgramEncoder) -> OutputError {
+    let deadline = Instant::now() + LIMIT;
+    {
+        let mut feed = Feed::of(&enc, common::noise);
+        // ffmpeg exits by itself; a frame it no longer takes says so too.
+        while enc.stats().ffmpeg_alive && feed.push().is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "ffmpeg went on without its only destination: {:?}",
+                enc.stats()
+            );
+        }
+    }
+    while enc.stats().ffmpeg_alive {
+        assert!(Instant::now() < deadline, "ffmpeg never exited");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Nothing went on, so nothing was "given up": the encode failed, and
+    // the reason is its error rather than the line ffmpeg ended on.
+    assert_eq!(enc.recording_failure(), None);
+    assert_eq!(enc.stats().last_error.as_deref(), Some(TOO_LARGE));
+    enc.finish().unwrap_err()
+}
+
 #[test]
 fn a_recording_that_fails_alone_ends_the_encode() {
     if !common::have_ffmpeg() {
@@ -148,32 +182,10 @@ fn a_recording_that_fails_alone_ends_the_encode() {
     }
     let dir = common::scratch_dir("recording-fails-alone");
     let path = dir.join("program.mp4");
-    let enc = common::start(&config(&dir, path.clone())).unwrap();
-    let mut feed = Feed::of(&enc, common::noise);
-    let deadline = Instant::now() + LIMIT;
-    // ffmpeg exits by itself; a frame it no longer takes says so too.
-    while enc.stats().ffmpeg_alive && feed.push().is_ok() {
-        assert!(
-            Instant::now() < deadline,
-            "ffmpeg went on without its only destination: {:?}",
-            enc.stats()
-        );
-    }
-    while enc.stats().ffmpeg_alive {
-        assert!(Instant::now() < deadline, "ffmpeg never exited");
-        thread::sleep(Duration::from_millis(10));
-    }
-    // Nothing went on, so nothing was "given up": the encode failed.
-    assert_eq!(enc.recording_failure(), None);
-    let err = enc.finish().unwrap_err();
+    let enc = common::start(&config(&dir, path.clone(), LIMIT_BLOCKS)).unwrap();
+    let err = fail_alone(enc);
     assert!(
-        matches!(
-            &err,
-            OutputError::Failed {
-                last_error: Some(_),
-                ..
-            }
-        ),
+        matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
         "{err:?}"
     );
     let written = std::fs::metadata(&path).unwrap().len();
@@ -181,5 +193,25 @@ fn a_recording_that_fails_alone_ends_the_encode() {
         written > 0 && written <= LIMIT_BLOCKS * 512,
         "{written} bytes"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recording_alone_whose_header_cannot_be_written_ends_the_encode_and_leaves_no_file() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails-at-once");
+    let path = dir.join("program.mp4");
+    // Not a byte may be written: the header fails, as on a disk that is
+    // full when the show starts.
+    let enc = common::start(&config(&dir, path.clone(), 0)).unwrap();
+    let err = fail_alone(enc);
+    assert!(
+        matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
+        "{err:?}"
+    );
+    // The empty file that took the name is not left behind.
+    assert!(!path.exists(), "{:?}", std::fs::metadata(&path));
     std::fs::remove_dir_all(dir).unwrap();
 }
