@@ -5,9 +5,10 @@
 //! same events.
 //!
 //! `tests/properties.rs` checks the public invariants on generated input
-//! that shrinks. This module sees what that one cannot, the memory of
-//! bystanders, and runs the configurations the rules branch on: one slot
-//! to five, no re-identification, no score memory.
+//! that shrinks. This module sees what that one cannot, the memories of
+//! bystanders and of given-up places, and runs the configurations the
+//! rules branch on: one slot to five, no re-identification, no score
+//! memory.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use ac_core::{Extent, Point, Rect, SubjectId};
 
 use super::TRACKABLE;
 use crate::associate::bystanders::MAX_BYSTANDERS;
+use crate::associate::given_up::{GivenUp, MAX_GIVEN_UP, PROOF_LOOKS};
 use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 
@@ -118,6 +120,41 @@ fn check_batch(s: &SubjectStore, before: &SubjectStore, pts: Duration, ev: &[Sto
         assert!(
             b.seen + memory.max(once) >= pts,
             "unseen for too long: {b:?}"
+        );
+    }
+    // So is the memory of given-up places, which holds no place twice,
+    // gains one only when a lost subject is evicted, and has one owe
+    // only when a subject is given up where one was before.
+    assert!(s.given_up.len() <= MAX_GIVEN_UP);
+    let evicted = ev.iter().filter(|e| {
+        let reason = RetireReason::Evicted;
+        matches!(e, StoreEvent::Retired { reason: r, .. } if *r == reason)
+    });
+    let evicted = evicted.count();
+    for (n, g) in s.given_up.iter().enumerate() {
+        assert!(g.at + config.retire_after >= pts, "no news of {g:?}");
+        let same = |o: &GivenUp| o.holds(&g.query, &g.bbox, g.extent, config.match_iou);
+        assert!(!s.given_up[..n].iter().any(same), "twice: {g:?}");
+        let known = before
+            .given_up
+            .iter()
+            .any(|o| (&o.query, o.bbox) == (&g.query, g.bbox));
+        assert!(known || evicted > 0, "given up without an eviction: {g:?}");
+        let again = before.given_up.iter().any(same) || evicted > 1;
+        assert!(!g.owes || again, "owes at the first time: {g:?}");
+        // The looks it counts are looks the store has had.
+        assert!(g.look <= s.look, "{g:?}");
+        assert_eq!(g.look == 0, g.running == 0, "{g:?}");
+    }
+    // A subject that has stayed found keeps that, and no subject is
+    // given up twice over.
+    for r in s.records() {
+        assert!(r.found_look <= s.look && r.found_running <= PROOF_LOOKS);
+        let had = before.record(r.id()).is_some_and(|was| was.stayed_found());
+        assert!(
+            !had || r.stayed_found(),
+            "{:?} no longer stayed found",
+            r.id()
         );
     }
     let allowed = config.max_subjects.max(before.slots_used());

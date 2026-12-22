@@ -21,8 +21,10 @@
 //! * a subject that is there keeps its slot: a lost one for the few
 //!   seconds it is expected back, a tracking one against anything the
 //!   detector has found only once, against anything of another prompt
-//!   that most of its latest looks did not find, and against one poor
-//!   look of its own;
+//!   that most of its latest looks did not find, against one poor look
+//!   of its own, and against whatever turns up where the store has
+//!   twice given up a subject that the detector found only now and then,
+//!   until five looks running have found it;
 //! * operator intent wins: pinned and on-air (protected) subjects never
 //!   expire and are never evicted or displaced; a hidden subject is never
 //!   evicted or displaced either, and leaves only once it has stayed lost

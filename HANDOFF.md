@@ -80,9 +80,10 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, in four rounds, all in `ac-subjects` (the reasons are in the
+Changed since, in five rounds, all in `ac-subjects` (the reasons are in the
 module docs of `associate`, `associate/admit`, `associate/reidentify`,
-`associate/bystanders`, `associate/places` and `scores`).
+`associate/bystanders`, `associate/places`, `associate/given_up` and
+`scores`).
 
 The first round (`b5149b0`):
 
@@ -213,9 +214,11 @@ the fourth if one look in between missed them.
 
 A third independent review, of that round, found four more ways in which
 subjects are replaced on a stage where nothing moves. Each was reproduced
-before anything was changed; the fourth round fixes three of them.
+before anything was changed; the fourth round fixes three of them, and
+the fifth takes more than half of the last away once a show has run for
+some minutes.
 
-The fourth round (the head of the branch):
+The fourth round (`5f73b90`):
 
 - **The boxes of a look are matched to what the store knows in one step**
   (a new phase, `associate/places.rs`). A microphone is about ten pixels
@@ -249,25 +252,98 @@ Its walk-on measurements stand: among things of their own prompt the
 second look, among other prompts' the third, one look later after a
 look that missed them, 300 runs of 300 each.
 
-**Not fixed, the review's largest finding: a thing the detector finds
-only now and then still trades slots with steady ones.** Two looks make
-it known, and it then takes the slot of a subject of its prompt that it
-outscores; when the looks miss it for a few seconds its subject is lost,
-the slot goes to whatever was waiting, and it starts again. On the
-simulated stages that is 1.5 subjects retired a minute when a quarter of
-26 to 28 things are found by 20 to 60 % of looks, 3.7 when half are, and
-0.01 to 0.06 when all are found by nearly every look. Asking three
-looks of every newcomer takes only a sixth off. What does help in the
-simulation, and is the next thing to build: remember the place of a
-subject that was lost for want of being found and then gave up its slot,
-and let what is found there take somebody's slot again only once the
-looks have found it without a break for as long as it takes to lose a
-subject (`lost_after_untracked`). After the first few minutes of a show
-that left 0.2 to 0.3 a minute where there were 1.2 to 1.6.
+The fifth round (the head of the branch) is the review's largest finding:
+a thing the detector finds only now and then traded slots with steady
+ones. Two looks made it known, it took the slot of a subject of its
+prompt that it outscored, the looks missed it for a few seconds, its
+subject was lost, the slot went to whatever waited, and it started again.
+
+- **The store counts the looks running that find each subject.** After
+  five (`PROOF_LOOKS`) the subject has *stayed found*, and keeps that:
+  the detector does find its thing.
+- **A place where such a thing let two subjects down is remembered**
+  (`associate/given_up.rs`). A subject is *given up* when two looks had
+  found it, five running never had, it was then lost for as long as a
+  slot is kept, and its slot went to something that waited. The first
+  time the store only remembers the place. When the next subject there
+  is given up as well, the place owes: what its prompt finds standing
+  there takes nobody's slot until five looks running have found
+  something there, and is offered room or a free slot only after
+  everything else. The place is forgotten when a subject found there has
+  stayed found, or when nothing is found there for `retire_after_s`
+  (30 s).
+- **Someone who walks is not held to it**, and neither is a performer who
+  was hidden: a place owes only to what is found standing there, and a
+  subject that stayed found gives no place up.
+
+A first version held a place after one eviction, of any subject that two
+looks had found. Another independent review, of that version and before
+it was pushed, built what the 246 measured stages lack: performers who
+are hidden for six to nine seconds now and then. Whoever came back had
+been given up, and waited for five looks running: a slot after 2.5 looks
+on average where it had been 0.8, and after 4.7 instead of 1.2 when four
+looks in five found them, three such returns in ten taking more than
+five looks. That version was dropped. Five others were measured on the
+review's stages and on the 246. Two of them left returning performers
+where the fourth round had them, and the one above keeps more of the
+saving of those two:
+
+- Performers hidden for six to nine seconds have a slot again after 0.8,
+  0.9, 1.0 and 1.2 looks on average when 100, 95, 90 and 80 % of looks
+  find them, as in the fourth round (1.23 against 1.20 in the last case,
+  where four returns in a thousand take more than five looks instead of
+  two).
+- Every one of the review's walk-on rows, by the wings where others
+  left, is as in the fourth round.
+- Of the 246 measured stages none is worse than in the fourth round and
+  46 are better, and the walk-on measurements there are unchanged.
+
+What it costs: a real thing found standing at a place that owes has a
+slot with the fifth look running that finds it, instead of the second or
+third. That takes two subjects given up at one spot, the second while
+the first is still remembered, and neither of which five looks running
+had found: a performer hidden twice in their first seconds on stage, each
+time for longer than a slot is kept, or a guitar put down where a faint
+box came and went.
+With a detector that finds them on four looks in five, five running take
+ten looks on average. Only in a full store with no slot free.
+
+On the review's simulated stages where nothing moves (26 to 28 things
+for twelve slots), subjects retired a minute with the studio's settings:
+
+| Share of the things found by 20 to 60 % of looks | Fourth round | Fifth round |
+| --- | --- | --- |
+| A quarter, first minute | 1.5 to 1.6 | 1.5 |
+| A quarter, after five minutes | 1.2 to 1.6 | 0.55 to 0.6 |
+| Half, first minute | 3.6 to 3.9 | 3.6 to 3.8 |
+| Half, after five minutes | 3.2 | 1.5 to 1.6 |
+| None | 0.01 to 0.05 | the same |
+
+With the default settings (a subject without a tracker kept three seconds
+instead of six), after five minutes: 0.7 to 0.8 instead of 2.1 to 2.2,
+and 2.1 to 2.2 instead of 4.8 to 5.0. The first minute gains nothing
+because each such thing has two rounds before its place owes. The first
+version came to 0.35 to 0.4 and 1.1 after five minutes with the studio's
+settings, a quarter more saved, at the price told above.
 
 Known and left as they are, each written down under "Limits" in
 `associate/reidentify.rs`, `associate/bystanders.rs`,
-`associate/places.rs` or `associate/admit.rs`:
+`associate/places.rs`, `associate/given_up.rs` or `associate/admit.rs`:
+
+- A thing found now and then still has two rounds: twice it takes a
+  slot, and costs the subject it displaces its number, before its place
+  owes. One that half the looks find stays found for five looks about
+  once in thirty tries, clears its place, and starts again.
+- The memory is of a place. A thing found at a new place each time, a
+  microphone in a hand, is held to nothing, and a faint box that jumps
+  about within a walk of itself passes for someone walking.
+- Seen on the review's mixed stage and not looked into (twelve slots,
+  seventeen things, the performers hidden now and then): three more
+  things that 20 to 60 % of looks find, each outscoring every performer
+  of its prompt, make a performer's return take 2.9 looks on average
+  instead of 0.8, and one in ten more than five. The fourth round does
+  the same. A slot goes by score, and nothing weighs how often a thing
+  is found against it.
 
 - Two narrow things of one prompt closer than 13 px (of 1280) at one
   level are one place and get one subject: a pair of microphones side by
@@ -309,12 +385,16 @@ try: an untracked subject that the detector has not found since what may
 be its own thing turned up, steady, gives that thing its slot at once.
 
 Checked in the cloud: every rule switched off or bent in turn fails a
-test (199 single changes; one more, running the new phase after the
+test (291 single changes; one more, running the places phase after the
 shadow check instead of before it, changes nothing that can be seen),
 600 random sequences of looks keep the rules that must hold whatever the
 detector says (`associate/tests/random.rs`), the reviews' scenarios are
-tests (`associate/tests/flicker.rs` and `associate/tests/places.rs`), and
-the measured stage is rebuilt in `associate/tests/crowded.rs`. **The run on
+tests (`associate/tests/flicker.rs`, `associate/tests/places.rs` and
+`associate/tests/given_up.rs`), and the measured stage is rebuilt in
+`associate/tests/crowded.rs`. The reviews' simulated stages themselves
+are scratch harnesses and not in the repository. They are kept with
+their logs, and how to run them, in the project's files, which cloud
+threads see at `/mnt/project-files/research/subject-store-sims/`. **The run on
 the Mac with the head is the proof that counts.** On the Mac,
 `scratch/pr39-run/rerun.sh COMMIT LABEL` builds a commit and repeats all
 the runs above in about 13 minutes. Reasoned, not tuned on footage: the
@@ -430,7 +510,17 @@ cargo +1.92 check --locked --workspace --all-targets
 python3 -B scripts/module_size.py
 python3 -B scripts/licence_manifest.py
 python3 -B -m unittest discover -s scripts -p "test_*.py"
+cargo test --locked -p ac-vision --features onnx
 ```
+
+The last line links ONNX Runtime, which the build downloads. Where it
+cannot, point it at a library on the machine, such as the one in Python's
+`onnxruntime` package: `ORT_LIB_LOCATION=<folder with libonnxruntime.so>
+ORT_PREFER_DYNAMIC_LINK=1`, and the same folder in `LD_LIBRARY_PATH`. It
+was not among these gates until GitHub's onnx job failed on `5f73b90`: a
+test in `onnx_owl/tests/tiled.rs` compared two detector runs to the last
+bit, and they were one rounding step apart in one score. It compares up
+to rounding now.
 
 When sidecar files change, also run their unit tests and Ruff checks. Known
 load-sensitive tests include the restarted-receiver stream test, real-time

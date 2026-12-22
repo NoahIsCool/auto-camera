@@ -127,6 +127,8 @@ fn what_may_be_its_own_thing_has_the_slot_on_its_second_look() {
     assert_eq!(retired_for(&ev, RetireReason::Evicted), vec![SubjectId(3)]);
     assert_eq!(created(&ev), vec![SubjectId(4)]);
     assert_eq!(s.get(SubjectId(4)).unwrap().bbox, person(0.9, 0.8));
+    // Its thing has a subject there: no place was given up.
+    assert!(s.given_up.is_empty());
     // What is much narrower, much wider, much lower or much higher than
     // the guitar is not it, nor is a person where the guitar was an
     // object: each waits for the slot like anything else.

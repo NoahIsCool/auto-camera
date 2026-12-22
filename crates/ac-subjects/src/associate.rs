@@ -93,12 +93,17 @@
 //!    across queries; at capacity one takes the slot of a lost subject, or
 //!    of a tracking one that it is entitled to displace. What entitles it
 //!    depends on what earlier batches made of the same thing, so each
-//!    detection is first looked up in the memory of phase 10. The rules
-//!    and their reasons are in the `admit` submodule.
+//!    detection is first looked up in the memory of phase 10. One found
+//!    where the store has twice given up a subject that never stayed
+//!    found is held to more looks than any other, and comes last (the
+//!    `given_up` submodule). The rules and their reasons are in the
+//!    `admit` submodule.
 //! 10. **Bystanders.** What is still left has no subject, and is
 //!     remembered as standing where it is (the `bystanders` submodule), so
 //!     that a later pass does not take it for a subject that moved there,
-//!     and knows which of the latest looks found it.
+//!     and knows which of the latest looks found it. The memory of
+//!     given-up places is brought up to date with what the batch found
+//!     at them.
 //!
 //! Batches are also counted as *looks*. A batch about a frame newer than
 //! any before is a new look; a further result about that frame is part of
@@ -136,6 +141,7 @@ use crate::store::SubjectStore;
 
 pub mod admit;
 pub mod bystanders;
+pub mod given_up;
 mod places;
 mod reidentify;
 
@@ -271,8 +277,10 @@ impl SubjectStore {
         let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
         self.lose_unconfirmed(pts, &mut batch);
         batch.past = self.recall(pts, &clean, &fresh, &batch);
-        let left = self.admit(pts, &clean, fresh, &mut batch);
+        self.hold_to_proof(&clean, &fresh, &mut batch);
+        let left = self.admit(pts, &clean, fresh.clone(), &mut batch);
         self.remember(pts, &clean, &left, &batch);
+        self.settle_given_up(pts, &clean, &fresh, &batch);
         if let Some(look) = look {
             (self.newest_batch, self.look) = (Some(pts), look);
         }
@@ -371,6 +379,9 @@ impl SubjectStore {
         rec.confirmed |= pts > rec.created_at;
         rec.last_seen = rec.last_seen.max(pts);
         rec.last_detected = rec.last_detected.max(pts);
+        if let Some(look) = batch.look {
+            rec.found_by(look);
+        }
         rec.shadowed_since = None;
         let events = &mut batch.events;
         if !rec.is_tracking() {

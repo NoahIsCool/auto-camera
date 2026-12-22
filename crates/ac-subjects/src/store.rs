@@ -29,7 +29,12 @@
 //! with no fast tracker, it is lost by the first look that does not find
 //! it ([`crate::associate`], phase 8); lost, its slot is free at once, and
 //! it is retired after `reidentify_within` instead of `retire_after`
-//! ([`RetireReason::Unconfirmed`]).
+//! ([`RetireReason::Unconfirmed`]). When a free slot does go to something
+//! that waited, and the subject evicted for it had never stayed found
+//! for five looks running, its place is remembered as given up. Where
+//! that happens twice, what the prompt finds standing there takes
+//! nobody's slot until five looks running have found something there
+//! ([`crate::associate::given_up`]).
 //!
 //! Time is the source's media clock: every call takes the PTS of the frame
 //! its inputs were computed on, and [`SubjectStore::tick`] applies the
@@ -122,6 +127,7 @@ use std::time::Duration;
 use ac_core::{QueryId, Rect, SourceId, Subject, SubjectId, TrackState};
 
 use crate::associate::bystanders::Bystander;
+use crate::associate::given_up::GivenUp;
 use crate::config::StoreConfig;
 use crate::event::{RetireReason, StoreError, StoreEvent};
 use crate::observation::{TrackObservation, sanitize};
@@ -141,6 +147,9 @@ pub struct SubjectStore {
     /// What the detector keeps finding that has no subject
     /// ([`crate::associate::bystanders`]), in the order first left over.
     pub(crate) bystanders: Vec<Bystander>,
+    /// The places where a subject was given up
+    /// ([`crate::associate::given_up`]), in the order given up.
+    pub(crate) given_up: Vec<GivenUp>,
     /// PTS of the newest detection batch applied so far.
     pub(crate) newest_batch: Option<Duration>,
     /// How many looks the detector has taken: batches on a frame newer
@@ -158,6 +167,7 @@ impl SubjectStore {
             subjects: BTreeMap::new(),
             next_id: 1,
             bystanders: Vec::new(),
+            given_up: Vec::new(),
             newest_batch: None,
             look: 0,
         })
@@ -398,9 +408,11 @@ impl SubjectStore {
     /// promoted subject has no score of its new primary query until that
     /// query matches it ([`SubjectRecord::primary_score`]): the scores it
     /// held were the removed query's. What the query found without giving
-    /// it a subject is forgotten with it.
+    /// it a subject is forgotten with it, and so are the places where a
+    /// subject of it was given up.
     pub fn remove_query(&mut self, query: &QueryId) -> Vec<StoreEvent> {
         self.bystanders.retain(|b| b.query != *query);
+        self.given_up.retain(|g| g.query != *query);
         let mut events = Vec::new();
         let ids: Vec<SubjectId> = self.subjects.keys().copied().collect();
         for id in ids {

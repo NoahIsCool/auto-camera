@@ -6,14 +6,19 @@
 //! The detections left after re-identification are candidates. Each slot
 //! goes to the query with the fewest subjects in play so far (ties by
 //! query id), which takes its best-scoring candidate: round-robin across
-//! prompts in score order, so one prompt cannot take every slot.
+//! prompts in score order, so one prompt cannot take every slot. The
+//! candidates that owe looks, found where the store has given a subject
+//! up twice, have their round after all the others
+//! ([`super::given_up`]).
 //!
 //! At capacity a candidate needs somebody's slot:
 //!
 //! 1. **Eviction.** A lost subject that is not retained is retired for
 //!    it: one whose slot is free, the longest lost first, or else, for a
 //!    candidate that is known, one whose own thing it may be ("A lost
-//!    subject is expected back").
+//!    subject is expected back"). The place of a subject evicted from a
+//!    free slot is given up, if looks at two frames had found the subject
+//!    and five looks running never had ([`super::given_up`]).
 //! 2. **Displacement.** Without one, a candidate that is entitled to a
 //!    slot *displaces* a tracking subject that is not retained (nor
 //!    admitted in this batch). It is entitled when it is known and beats
@@ -30,7 +35,9 @@
 //!
 //! *Known* and *steady* are what earlier looks made of the same thing
 //! ([`super::bystanders`], "Steady"): known, when one had already left
-//! it over; steady, when three of the latest four found it.
+//! it over; steady, when three of the latest four found it. A candidate
+//! that owes looks is neither: one found, standing, where two subjects
+//! were given up, until five looks running have found something there.
 //!
 //! # One look takes nobody's slot
 //!
@@ -232,28 +239,31 @@
 //!
 //! # Limits
 //!
-//! **A thing the detector finds only now and then still trades slots
-//! with steady ones.** Two looks make a thing known and three of four
-//! make it steady, however rarely it is found afterwards. Known, it
-//! takes the slot of a subject of its prompt that it outscores; steady,
-//! a share. When the looks then miss it for `lost_after_untracked` its
-//! subject is lost, `reidentify_within` later the slot is free, and
-//! whatever was waiting takes it. Six slots, four guitars and two
-//! microphone stands that every look finds, and a third microphone, the
-//! best-scoring, found by two looks in every twelve: the third takes the
-//! weaker stand's slot, the stand takes the fourth guitar's by share a
-//! look later, and the guitar has the third microphone's slot back when
-//! that is free. Three subjects made and three retired every twelve
-//! seconds, on a stage where nothing moves.
+//! **A thing the detector finds only now and then trades slots with
+//! steady ones twice.** Two looks make it known and three of four make it
+//! steady, however rarely it is found afterwards. Known, it takes the
+//! slot of a subject of its prompt that it outscores; steady, a share.
+//! When the looks then miss it for `lost_after_untracked` its subject is
+//! lost, `reidentify_within` later the slot is free, and whatever was
+//! waiting takes it. The store cannot tell such a thing from a performer
+//! who has just walked on: both are two looks old and score well. (Three
+//! looks for every newcomer were measured: a sixth fewer trades, for a
+//! second of every walk-on's time.) It can tell once that has happened
+//! twice at one place: each eviction of a subject that five looks
+//! running never found gives its place up, and what turns up at a place
+//! given up twice is held to five looks running ([`super::given_up`]).
+//! Holding it from the first time was measured too, and cost every
+//! performer who had been hidden for some seconds their way back.
 //!
-//! On simulated stages of 26 to 28 things for twelve slots that is 1.5
-//! subjects retired a minute when a quarter of the things are found by
-//! 20 to 60 % of looks, and 3.7 when half of them are, against 0.01 to
-//! 0.06 when every thing is found by nearly every look. The store
-//! cannot tell such a thing from a performer who has just walked on:
-//! both are two looks old and score well. Asking three looks of every
-//! newcomer was measured, and takes a sixth off those numbers for a
-//! second of every walk-on's time.
+//! On simulated stages of 26 to 28 things for twelve slots, with a
+//! quarter of the things found by 20 to 60 % of looks, 1.5 subjects are
+//! retired in the first minute and 0.6 a minute after five minutes (1.5
+//! and 1.4 before places were given up); with half of them, 3.7 and 1.5
+//! (3.7 and 3.2); and 0.01 to 0.06 when every thing is found by nearly
+//! every look, as before. What is left is each such thing's first two
+//! rounds, the things that stay found for five looks now and then and
+//! start again, and the things that give their five looks at a place
+//! that owes and are lost again.
 //!
 //! # Invariants
 //!
@@ -267,8 +277,10 @@
 //!   candidate that beats it or, steady, has a fair share against it.
 //! * Whatever takes a slot that was somebody's (a tracking subject's, or
 //!   a confirmed one's lost for less than `reidentify_within`) had been
-//!   left over by an earlier look, and its subject is confirmed from the
-//!   start.
+//!   left over by an earlier look, owes no looks at a given-up place,
+//!   and its subject is confirmed from the start.
+//! * A candidate that owes looks is admitted only after every candidate
+//!   of the batch that owes none.
 //! * Deterministic: queries in sorted order, candidates best first with
 //!   ties in detector order, victims by the order above.
 
@@ -301,9 +313,27 @@ fn free(rec: &SubjectRecord, pts: Duration, grace: Duration) -> bool {
 }
 
 impl SubjectStore {
-    /// Phase 9: admits the `fresh` detections fairly across queries, and
-    /// returns those that got no subject. See the module docs.
+    /// Phase 9: admits the `fresh` detections, and returns those that got
+    /// no subject: first the ones that owe no looks, then the ones that
+    /// owe some at a given-up place ([`super::given_up`]). See the module
+    /// docs.
     pub(super) fn admit(
+        &mut self,
+        pts: Duration,
+        clean: &[Clean<'_>],
+        fresh: Vec<usize>,
+        batch: &mut Batch,
+    ) -> Vec<usize> {
+        let (owing, clear): (Vec<usize>, Vec<usize>) =
+            fresh.into_iter().partition(|&i| batch.past[i].owes);
+        let mut left = self.admit_fairly(pts, clean, clear, batch);
+        left.extend(self.admit_fairly(pts, clean, owing, batch));
+        left
+    }
+
+    /// Admits the detections `fresh` fairly across queries, and returns
+    /// those that got no subject. See the module docs.
+    fn admit_fairly(
         &mut self,
         pts: Duration,
         clean: &[Clean<'_>],
@@ -373,7 +403,7 @@ impl SubjectStore {
     /// is none. See the module docs, "A lost subject is expected back".
     fn evict(&mut self, clean: &[Clean<'_>], i: usize, pts: Duration, batch: &mut Batch) -> bool {
         let grace = self.config.reidentify_within;
-        let known = batch.past[i].known;
+        let known = batch.past[i].known();
         let victim = self
             .subjects
             .values()
@@ -387,9 +417,14 @@ impl SubjectStore {
                 (!kept || its_own()).then_some((kept, r.lost_since, r.id()))
             })
             .min()
-            .map(|(_, _, id)| id);
+            .map(|(kept, _, id)| (kept, id));
         match victim {
-            Some(id) => {
+            Some((kept, id)) => {
+                if !kept {
+                    // Nothing found it for as long as a slot is kept, and
+                    // something waited: the place is remembered.
+                    self.give_up(id, pts);
+                }
                 self.retire(id, RetireReason::Evicted, &mut batch.events);
                 true
             }
@@ -427,7 +462,7 @@ impl SubjectStore {
         // never against an alias's score.
         // One look takes nobody's slot, and another prompt's slot is
         // only for a thing that has been there.
-        let (known, steady) = (batch.past[i].known, batch.past[i].steady());
+        let (known, steady) = (batch.past[i].known(), batch.past[i].steady());
         let outscores = |r: &SubjectRecord| {
             let defended = r.scores.defended(pts, memory);
             known
@@ -496,7 +531,10 @@ impl SubjectStore {
             det.score,
             pts,
         );
-        rec.confirmed = batch.past[i].known;
+        rec.confirmed = batch.past[i].known();
+        if let Some(look) = batch.look {
+            rec.found_by(look);
+        }
         self.subjects.insert(id, rec);
         // It has a subject now, so it stands by no longer.
         batch.settled.push(i);

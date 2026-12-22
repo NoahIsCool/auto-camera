@@ -21,6 +21,7 @@ mod bystanders;
 mod crowded;
 mod extents;
 mod flicker;
+mod given_up;
 mod held;
 mod kept;
 mod own_score;

@@ -56,6 +56,27 @@
 //! seen before, and its subject is confirmed from the start
 //! ([`crate::associate::admit`], "One look takes nobody's slot").
 //!
+//! # Stayed found
+//!
+//! Confirmed says that a second look found the subject, which a box the
+//! detector makes now and then also manages. The record therefore counts
+//! the looks running that found the subject, up to
+//! [`PROOF_LOOKS`], and keeps the count once it is there: the subject has
+//! *stayed found*, and nothing takes that away again. A look is a batch
+//! about a frame newer than any before ([`crate::associate::bystanders`],
+//! "Steady"); one that does not find the subject starts the count again,
+//! whether or not a fast tracker still holds it, because the count is
+//! about the detector. It begins with the look that admitted the subject:
+//! what found its thing before that was the thing's, not the subject's.
+//!
+//! The memory of given-up places reads it, and nothing else
+//! ([`crate::associate::given_up`]). When a subject is evicted from a
+//! slot that was free, its place is remembered against what turns up
+//! there only if it never stayed found: a performer whom every look
+//! found, and who is then hidden for ten seconds, has shown that the
+//! detector finds them. And a subject that has stayed found clears a
+//! remembered place where it is found.
+//!
 //! # Motion model
 //!
 //! Detections arrive slowly (0.5–2 Hz) and late, so the store compares a new
@@ -82,6 +103,7 @@ use std::time::Duration;
 
 use ac_core::{Extent, Point, QueryId, Rect, SourceId, Subject, SubjectId, TrackState};
 
+use crate::associate::given_up::PROOF_LOOKS;
 use crate::scores::OwnScores;
 
 /// Time constant of the velocity filter, in seconds.
@@ -154,6 +176,14 @@ pub struct SubjectRecord {
     /// admitted it, or as a bystander before it was admitted; or the
     /// operator took it up (module docs, "Confirmed").
     pub confirmed: bool,
+    /// The number of the newest look that found the subject
+    /// ([`SubjectStore::look`](crate::SubjectStore)); zero while none
+    /// has (only a result about an older frame did).
+    pub(crate) found_look: u64,
+    /// Looks running, up to that one, that found the subject: counted up
+    /// to [`PROOF_LOOKS`] and kept once there (module docs, "Stayed
+    /// found").
+    pub(crate) found_running: u32,
     /// Motion model.
     pub(crate) motion: Motion,
     /// First detection batch at which the subject was unmatched while sitting
@@ -200,6 +230,8 @@ impl SubjectRecord {
             lost_since: None,
             scores: OwnScores::of(pts, f64::from(score)),
             confirmed: false,
+            found_look: 0,
+            found_running: 0,
             motion: Motion {
                 box_pts: pts,
                 anchor: bbox,
@@ -224,6 +256,26 @@ impl SubjectRecord {
     /// has scored it (module docs, "Two scores").
     pub fn primary_score(&self) -> Option<f64> {
         self.scores.newest()
+    }
+
+    /// Records that the look numbered `look` found the subject (module
+    /// docs, "Stayed found"). A further result of the same look changes
+    /// nothing.
+    pub(crate) fn found_by(&mut self, look: u64) {
+        if look == self.found_look {
+            return;
+        }
+        if !self.stayed_found() {
+            let next = look == self.found_look + 1;
+            self.found_running = if next { self.found_running + 1 } else { 1 };
+        }
+        self.found_look = look;
+    }
+
+    /// True when [`PROOF_LOOKS`] looks running have found the subject at
+    /// some time since it was admitted (module docs, "Stayed found").
+    pub fn stayed_found(&self) -> bool {
+        self.found_running >= PROOF_LOOKS
     }
 
     /// True when nothing but the detector observes the subject: it is
@@ -380,6 +432,32 @@ mod tests {
         // nothing to miss.
         r.subject.state = TrackState::Lost;
         assert!(!r.is_untracked() && !r.missed_at(at(9.0)));
+    }
+
+    #[test]
+    fn a_subject_has_stayed_found_after_the_proof_and_keeps_it() {
+        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
+        // No look has found it yet: a late result admitted it.
+        assert_eq!((r.found_look, r.found_running), (0, 0));
+        // Looks 7 to 10 find it, the first of them twice: four running.
+        for look in [7, 7, 8, 9, 10] {
+            r.found_by(look);
+        }
+        assert_eq!((r.found_look, r.found_running), (10, 4));
+        assert!(!r.stayed_found());
+        // Look 11 missed it: the count starts again with look 12.
+        r.found_by(12);
+        assert_eq!((r.found_look, r.found_running), (12, 1));
+        for look in 13..12 + u64::from(PROOF_LOOKS) {
+            assert!(!r.stayed_found(), "{look}");
+            r.found_by(look);
+        }
+        assert!(r.stayed_found());
+        // Once it has stayed found, a miss takes nothing away.
+        let found = r.found_look;
+        r.found_by(found + 3);
+        assert!(r.stayed_found());
+        assert_eq!((r.found_look, r.found_running), (found + 3, PROOF_LOOKS));
     }
 
     #[test]

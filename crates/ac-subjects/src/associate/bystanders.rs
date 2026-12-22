@@ -84,7 +84,9 @@
 //! [`crate::record`], "Confirmed"). It is *steady* when at least
 //! [`STEADY_LOOKS`] of the latest [`STEADY_WINDOW`] looks found it, this
 //! one included, and only a steady candidate takes the slot of another
-//! prompt's subject ([`super::admit`], "Fair share").
+//! prompt's subject ([`super::admit`], "Fair share"). A candidate found
+//! standing where the store gave two subjects up is neither until five
+//! looks running have found something there ([`super::given_up`]).
 //!
 //! Three of four and not three in a row, because a detector misses a
 //! real thing now and then. When one missed look started the count
@@ -281,7 +283,10 @@ pub(super) struct Past {
     found: u8,
     /// A look before this one, or a result about an earlier frame, had
     /// already left its thing over.
-    pub(super) known: bool,
+    known: bool,
+    /// It is found standing at a given-up place that owes, where five
+    /// looks running have not found something yet ([`super::given_up`]).
+    pub(super) owes: bool,
 }
 
 impl Past {
@@ -290,13 +295,27 @@ impl Past {
         here: None,
         found: 1,
         known: false,
+        owes: false,
     };
 
+    /// True when an earlier look had already left the thing over, and it
+    /// owes none: it may take a slot that is somebody's.
+    pub(super) fn known(&self) -> bool {
+        self.known && !self.owes
+    }
+
     /// True when at least [`STEADY_LOOKS`] of the latest
-    /// [`STEADY_WINDOW`] looks, this one included, found the thing.
+    /// [`STEADY_WINDOW`] looks, this one included, found the thing, and
+    /// it owes none.
     pub(super) fn steady(&self) -> bool {
         let window = (1 << STEADY_WINDOW) - 1;
-        (self.found & window).count_ones() >= STEADY_LOOKS
+        !self.owes && (self.found & window).count_ones() >= STEADY_LOOKS
+    }
+
+    /// True when the detection carries on the looks of something a walk
+    /// away, and continues nothing at its place.
+    pub(super) fn walked(&self) -> bool {
+        self.here.is_none() && self.known
     }
 }
 
@@ -365,6 +384,7 @@ impl SubjectStore {
                 // Left over before this frame: here or, when the entry
                 // was made on this very frame, on its way here.
                 known: b.since < pts || found > 1,
+                owes: false,
             };
         }
         let Some(look) = batch.look else {
@@ -394,6 +414,7 @@ impl SubjectStore {
                 here: None,
                 found: found_again(b.found, look.saturating_sub(b.look)),
                 known: true,
+                owes: false,
             };
         }
         past
