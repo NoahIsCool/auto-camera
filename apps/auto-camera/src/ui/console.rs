@@ -82,6 +82,11 @@
 //! `StopOutput`. A question whose output ends first goes away unanswered,
 //! and the window stays open. Termination signals reach the console as
 //! `quitting`, and with it every close goes through.
+//!
+//! A close request the guard lets through is not cancelled here, and the
+//! console says that it let one through ([`Console::take_closing`]): what
+//! closing then means for the engine is the app's and the shell's to
+//! arrange ([`super::shell`] shuts it down behind a notice first).
 
 use ac_core::ShotId;
 use ac_engine::{Alarms, EngineCommand, EngineSnapshot, PromptReader, StudioConfig};
@@ -159,6 +164,9 @@ pub struct Console {
     /// Another dialog is open over the console (the source picker or the
     /// Settings panel), so shortcuts are off.
     blocked: bool,
+    /// The guard let a close request through (taken by
+    /// [`Self::take_closing`]).
+    closing: bool,
 }
 
 /// What the operator has typed into the console's forms and no engine
@@ -201,6 +209,7 @@ impl Console {
             settings: false,
             locked: None,
             blocked: false,
+            closing: false,
         }
     }
 
@@ -212,6 +221,12 @@ impl Console {
     /// Whether the operator pressed Settings since the last call.
     pub fn take_settings(&mut self) -> bool {
         std::mem::take(&mut self.settings)
+    }
+
+    /// Whether the guard let a close request through since the last call:
+    /// the window is closing unless whoever asks cancels the request.
+    pub fn take_closing(&mut self) -> bool {
+        std::mem::take(&mut self.closing)
     }
 
     /// Turns Sources and Settings off for this studio, with `why` as their
@@ -319,10 +334,11 @@ impl Console {
         }
         let live = close_guard::output_live(snap);
         self.guard.observe(live, quitting);
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.guard.close_requested(live, quitting) == Verdict::KeepOpen
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            match self.guard.close_requested(live, quitting) {
+                Verdict::KeepOpen => ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose),
+                Verdict::Close => self.closing = true,
+            }
         }
         let paused =
             ctx.egui_wants_keyboard_input() || self.guard.question().is_some() || self.blocked;

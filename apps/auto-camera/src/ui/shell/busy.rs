@@ -10,6 +10,12 @@
 //! that freezes without a word looks broken, and an operator who thinks so
 //! clicks again, or force-quits it in the middle of a restart.
 //!
+//! Closing the window is the same wait without the start: the engine is
+//! shut down in order, which finishes the recording, and an engine of
+//! which a part hangs is waited for half a minute before it is left
+//! behind (`ac_engine::runtime::SHUTDOWN_TIMEOUT`). So closing is a job
+//! too ([`Job::Close`]), with a notice of its own ([`CLOSING`]).
+//!
 //! So the shell does not do such a job in the frame that asked for it. It
 //! keeps it ([`Pending`]), covers that frame with a notice of what is
 //! about to happen ([`veil`]) and asks for another frame. The job is done
@@ -43,7 +49,8 @@
 //!   everything else, fully drawn in that very pass.
 //! * A window that closes before that frame comes, or that a termination
 //!   signal is closing, does not do the job: nothing was written, and the
-//!   studio is as it was.
+//!   studio is as it was. Closing itself is the one job such a window
+//!   still does.
 
 use eframe::egui;
 
@@ -58,6 +65,15 @@ pub const STARTING: &str = "Starting the studio…";
 
 /// The notice's second line: what to expect meanwhile.
 pub const MOMENT: &str = "This can take a few seconds.";
+
+/// What the notice says while the engine is shut down before the window
+/// goes.
+pub const CLOSING: &str = "Closing Auto Camera…";
+
+/// The closing notice's second line: the longest the shutdown waits for an
+/// engine that does not stop (`ac_engine::runtime::SHUTDOWN_TIMEOUT`), so
+/// that a window that seems stuck is not taken for one that is.
+pub const CLOSING_MOMENT: &str = "This can take up to half a minute.";
 
 /// Size of the notice's card, in points: its two lines with [`MARGIN`]
 /// above and below them.
@@ -75,6 +91,8 @@ pub(super) enum Job {
     Apply(Change),
     /// Read what the launch asked for once more and start it.
     Retry,
+    /// Shut the engine down, after which the window closes.
+    Close,
 }
 
 /// The job the shell has been asked for and has not done yet, if any,
@@ -103,17 +121,37 @@ impl Pending {
     pub(super) fn waits(&self) -> bool {
         self.0.is_some()
     }
+
+    /// The job that waits for the next frame, if any.
+    pub(super) fn waiting(&self) -> Option<&Job> {
+        self.0.as_ref().map(|(job, _)| job)
+    }
+
+    /// Forgets the job that waits unless it is [`Job::Close`]: what a
+    /// window on its way out does with anything else asked of it.
+    pub(super) fn only_close(&mut self) {
+        if self.waiting().is_some_and(|job| *job != Job::Close) {
+            self.0 = None;
+        }
+    }
 }
 
-/// The notice for a job in a window whose studio is `running` or not.
-pub(super) fn notice(running: bool) -> &'static str {
-    if running { RESTARTING } else { STARTING }
+/// The notice's two lines for `job` in a window whose studio is `running`
+/// or not: what is about to happen, and what to expect meanwhile.
+pub(super) fn notice(job: &Job, running: bool) -> (&'static str, &'static str) {
+    match job {
+        Job::Close => (CLOSING, CLOSING_MOMENT),
+        _ if running => (RESTARTING, MOMENT),
+        _ => (STARTING, MOMENT),
+    }
 }
 
-/// Covers the frame being drawn with the notice `text`: a scrim over
-/// everything drawn so far, forms included, and a card in the middle of
-/// the window. All of it is painted in this frame (see the module docs).
-pub(super) fn veil(ctx: &egui::Context, text: &str) {
+/// Covers the frame being drawn with the notice `lines` (what is about to
+/// happen, and what to expect meanwhile): a scrim over everything drawn so
+/// far, forms included, and a card in the middle of the window. All of it
+/// is painted in this frame (see the module docs).
+pub(super) fn veil(ctx: &egui::Context, lines: (&str, &str)) {
+    let (text, moment) = lines;
     let id = egui::Id::new("shell-busy");
     let layer = egui::LayerId::new(egui::Order::Tooltip, id);
     let window = ctx.content_rect();
@@ -134,7 +172,7 @@ pub(super) fn veil(ctx: &egui::Context, text: &str) {
     ui.vertical_centered(|ui| {
         ui.label(theme::semibold(ui, text, theme::LARGE).color(theme::TEXT_STRONG));
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(MOMENT).color(theme::TEXT_WEAK));
+        ui.label(egui::RichText::new(moment).color(theme::TEXT_WEAK));
     });
 }
 
@@ -162,16 +200,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_notice_says_whether_a_studio_is_replaced_or_started() {
-        assert_eq!(notice(true), RESTARTING);
-        assert_eq!(notice(false), STARTING);
+    fn the_notice_says_whether_a_studio_is_replaced_started_or_closed() {
+        let change = Change::Sources(crate::setup::Choice::File("clip.mp4".into()));
+        for job in [Job::Apply(change), Job::Retry] {
+            assert_eq!(notice(&job, true), (RESTARTING, MOMENT));
+            assert_eq!(notice(&job, false), (STARTING, MOMENT));
+        }
+        for running in [true, false] {
+            assert_eq!(notice(&Job::Close, running), (CLOSING, CLOSING_MOMENT));
+        }
+    }
+
+    #[test]
+    fn the_closing_notice_names_the_longest_the_shutdown_waits() {
+        // Half a minute is the engine's own limit: when that changes, so
+        // must the words.
+        let limit = ac_engine::runtime::SHUTDOWN_TIMEOUT;
+        assert_eq!(limit, std::time::Duration::from_secs(30));
+        assert!(CLOSING_MOMENT.contains("half a minute"));
     }
 
     #[test]
     fn a_job_is_due_in_a_later_frame_than_the_one_that_asked_and_only_once() {
         let mut pending = Pending::default();
         assert!(!pending.waits() && pending.due(7).is_none());
+        assert_eq!(pending.waiting(), None);
         pending.ask(Job::Retry, 7);
+        assert_eq!(pending.waiting(), Some(&Job::Retry));
         // Any further pass of the frame that asked leaves it waiting.
         assert!(pending.due(7).is_none() && pending.due(7).is_none());
         assert!(pending.waits());
@@ -181,8 +236,17 @@ mod tests {
         pending.ask(Job::Retry, 9);
         let change = Change::Sources(crate::setup::Choice::File("clip.mp4".into()));
         pending.ask(Job::Apply(change.clone()), 9);
-        assert_eq!(pending.due(12), Some(Job::Apply(change)));
+        assert_eq!(pending.due(12), Some(Job::Apply(change.clone())));
         assert!(!pending.waits());
+        // A window on its way out forgets every job but its own.
+        pending.only_close();
+        assert!(!pending.waits());
+        pending.ask(Job::Close, 12);
+        pending.only_close();
+        assert_eq!(pending.waiting(), Some(&Job::Close));
+        pending.ask(Job::Apply(change), 12);
+        pending.only_close();
+        assert!(!pending.waits() && pending.due(13).is_none());
     }
 
     #[test]
@@ -194,7 +258,7 @@ mod tests {
             |ui, on: &mut bool| {
                 theme::ensure(ui.ctx());
                 if *on {
-                    veil(ui.ctx(), RESTARTING);
+                    veil(ui.ctx(), (RESTARTING, MOMENT));
                 }
             },
             false,

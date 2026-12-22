@@ -5,10 +5,12 @@
 //! the next launch in [`saved_show`], the notice a frame ahead of a
 //! restart in [`busy`], a change asked of an engine that does not answer
 //! in [`unanswered`], one asked while the output is live in [`live`], one
-//! that leaves no studio running in [`stopped`], and leaving a form that
-//! holds changes in [`unsaved`].
+//! that leaves no studio running in [`stopped`], leaving a form that
+//! holds changes in [`unsaved`], and the notice a frame ahead of the
+//! shutdown of a window that closes in [`closing`].
 
 mod busy;
+mod closing;
 mod live;
 mod saved_show;
 mod stopped;
@@ -298,6 +300,7 @@ fn the_quit_key_closes_a_window_without_a_studio_too() {
 
 #[test]
 fn the_quit_key_during_a_recording_is_asked_about_like_the_close_button() {
+    use super::busy::{CLOSING, painted};
     use crate::ui::close_guard::{KEEP_RUNNING, Question};
     if !(crate::testing::have("ffmpeg") && crate::testing::have("ffprobe")) {
         eprintln!("skipped: ffmpeg is not installed");
@@ -344,20 +347,33 @@ fn the_quit_key_during_a_recording_is_asked_about_like_the_close_button() {
         })
         .expect("the recording goes on");
     // Asked again and confirmed, the window closes itself, and its own
-    // request is let through.
+    // request is not asked about again. Nothing said that the window was
+    // closing while the question was open.
     press(&mut h, egui::Key::Q, CMD);
     request_close(&mut h);
     h.run_steps(3);
+    assert!(!painted(&h.output().shapes, CLOSING));
     h.get_by_label(Question::Close.confirm()).click();
     h.step();
     assert!(asked(&h).contains(&egui::ViewportCommand::Close));
     request_close(&mut h);
     h.step();
-    assert!(!asked(&h).contains(&egui::ViewportCommand::CancelClose));
-    // Closing shuts the engine down, which finishes the recording.
-    h.state_mut().shutdown();
+    assert!(h.query_by_label(Question::Close.title()).is_none());
+    // That request is held back for the one frame that says the window is
+    // closing, while the recording still runs.
+    assert!(asked(&h).contains(&egui::ViewportCommand::CancelClose));
+    assert!(painted(&h.output().shapes, CLOSING));
+    assert!(handle.snapshot().running);
+    // The next frame shuts the engine down, which finishes the recording,
+    // and asks the window to close; that request goes through.
+    h.step();
+    assert!(!handle.snapshot().running, "the engine was shut down");
+    assert!(asked(&h).contains(&egui::ViewportCommand::Close));
     let size = std::fs::metadata(&recording).map_or(0, |m| m.len());
     assert!(size > 0, "the recording was finished");
+    request_close(&mut h);
+    h.step();
+    assert!(!asked(&h).contains(&egui::ViewportCommand::CancelClose));
 }
 
 #[test]

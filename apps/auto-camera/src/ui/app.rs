@@ -45,7 +45,10 @@
 //! recording before the process exits; while the output is live the
 //! console asks first ([`super::close_guard`]). A termination signal
 //! (Ctrl-C in the terminal, `SIGTERM`, `SIGHUP`; [`crate::signals`]) closes
-//! the window the same way, without asking.
+//! the window the same way, without asking. Shutting down waits for the
+//! engine, for up to half a minute when a part of it hangs, so the shell
+//! does it behind a notice once the console has let a close request
+//! through ([`OperatorApp::take_closing`], [`super::shell`]).
 
 mod watchdog;
 
@@ -177,6 +180,12 @@ impl OperatorApp {
     /// Whether the operator pressed Settings since the last call.
     pub fn take_settings(&mut self) -> bool {
         self.console.take_settings()
+    }
+
+    /// Whether the console let a close request through since the last
+    /// call ([`Console::take_closing`]).
+    pub fn take_closing(&mut self) -> bool {
+        self.console.take_closing()
     }
 
     /// Turns Sources and Settings off with `why` as the reason (the

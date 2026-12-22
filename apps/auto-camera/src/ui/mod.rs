@@ -67,7 +67,9 @@
 //! sends `terminate:` for: Quit in the Dock's menu, logging out, shutting
 //! down. eframe then calls the app's `on_exit` on its way out, which shuts
 //! the engine down in order (the stream ended, the recording finished) and
-//! waits for a show being saved, but [`run`] does not return.
+//! waits for a show being saved, but [`run`] does not return. No frame is
+//! drawn on that way out, so the window cannot say that it is closing, as
+//! it does when it is closed itself ([`shell`]).
 
 mod alarms;
 mod app;

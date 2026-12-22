@@ -69,6 +69,25 @@
 //! while no studio runs and no form is open, and a form opened from it has
 //! a Cancel that leads back to it.
 //!
+//! # Closing
+//!
+//! Closing shuts the engine down in order, which ends the stream and
+//! finishes the recording, and which waits up to half a minute for an
+//! engine of which a part hangs. The window does not answer meanwhile, so
+//! it says so first, the way a restart does ([`busy`]): the frame in which
+//! the console lets a close request through (nothing live to ask about, or
+//! the close guard's question answered) holds that request back, covers
+//! itself with the closing notice and asks for another frame; that one
+//! shuts the engine down, lets the studio go and asks the window to close,
+//! which then goes through, since no console is left to ask about it.
+//! From the first of those frames on the window is leaving
+//! ([`Shell::closing`]): a close request that comes again is not held
+//! back again and starts no second shutdown, and no other job is begun.
+//!
+//! What the system ends without asking the window (the Dock's Quit on the
+//! Mac, logging out; see [`super`]) comes with no frame to say anything
+//! in: eframe calls `on_exit`, which shuts the engine down all the same.
+//!
 //! # Invariants
 //!
 //! * At most one engine runs, and the old one has stopped before the new
@@ -80,6 +99,8 @@
 //! * There is a trouble card only while no studio runs: whatever starts a
 //!   studio takes the card away.
 //! * The window always has a way on: the console, a form, or the card.
+//! * A close request is held back at most once, for the one frame that
+//!   paints the closing notice, and the engine is shut down once.
 
 mod busy;
 mod card;
@@ -190,6 +211,10 @@ pub struct Shell {
     /// What the next frame does before it draws, which the frame that
     /// asked for it says on its notice ([`busy`]).
     job: Pending,
+    /// A close request went through: the engine is shut down at the start
+    /// of the next frame, behind the closing notice, and the window closes
+    /// after it. Never unset.
+    leaving: bool,
     /// The studio file Sources and Settings write, or why the window
     /// cannot change it.
     file: Result<PathBuf, String>,
@@ -214,6 +239,7 @@ impl std::fmt::Debug for Shell {
             .field("trouble", &self.trouble)
             .field("fresh", &self.fresh)
             .field("job", &self.job)
+            .field("leaving", &self.leaving)
             .field("file", &self.file)
             .field("setup", &self.setup)
             .finish()
@@ -233,6 +259,7 @@ impl Shell {
             trouble: None,
             fresh: false,
             job: Pending::default(),
+            leaving: false,
             file: Ok(setup.launch.config.clone()),
             setup,
             quit,
@@ -337,6 +364,7 @@ impl Shell {
         let change = match job {
             Job::Apply(change) => change,
             Job::Retry => return recover::take(self, Way::Retry, ctx.input(|i| i.time)),
+            Job::Close => return self.stop(),
         };
         match self.open(&change, ctx) {
             Ok(()) => self.close_forms(),
@@ -363,21 +391,23 @@ impl Shell {
         // comes back with the next frame, where the console's close guard
         // decides on it.
         close_guard::install_shortcuts(&ctx);
-        // The frame before said so; a window that is closing lets it be.
+        // The frame before said so; a window that a signal is closing
+        // lets it be, unless closing is the job.
         let frame = ctx.cumulative_frame_nr();
         if let Some(job) = self.job.due(frame)
-            && !self.quit.requested()
+            && (job == Job::Close || !self.quit.requested())
         {
             self.work(job, &ctx);
         }
         let form = self.picker.is_some() || self.settings.is_some();
-        let (mut sources, mut settings) = (false, false);
+        let (mut sources, mut settings, mut passed) = (false, false, false);
         match &mut self.studio {
             Some(studio) => {
                 studio.app.block(form);
                 studio.app.frame(ui);
                 sources = studio.app.take_sources();
                 settings = studio.app.take_settings();
+                passed = studio.app.take_closing();
             }
             None if self.quit.requested() => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -413,15 +443,44 @@ impl Shell {
             Some(Answer::Apply(change)) => self.job.ask(Job::Apply(change), frame),
             None => {}
         }
-        if self.job.waits() {
+        // After the forms: a close asked for in this frame takes the place
+        // of a change asked for in it.
+        self.closing(passed, frame, &ctx);
+        match self.job.waiting() {
             // Said before the window stops answering: see `busy`.
-            busy::veil(&ctx, busy::notice(self.studio.is_some()));
-            ctx.request_repaint();
+            Some(job) => {
+                busy::veil(&ctx, busy::notice(job, self.studio.is_some()));
+                ctx.request_repaint();
+            }
+            // The engine is down, and the window is on its way out.
+            None if self.leaving => busy::veil(&ctx, busy::notice(&Job::Close, false)),
+            None => {}
         }
         let title = self.title();
         if title != self.titled {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.titled = title;
+        }
+    }
+
+    /// Arranges the way out once the console has let a close request
+    /// through in this frame (`passed`); see the module docs. The first
+    /// such request is held back for this one frame, which paints the
+    /// closing notice, and the shutdown is asked of the next. A window
+    /// that is leaving holds nothing back again and begins no other job:
+    /// once its engine is down it asks to be closed until it has gone.
+    fn closing(&mut self, passed: bool, frame: u64, ctx: &egui::Context) {
+        if self.leaving {
+            // Whatever else was asked of it in this frame is not begun.
+            self.job.only_close();
+            if !self.job.waits() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            }
+        } else if passed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leaving = true;
+            self.job.ask(Job::Close, frame);
         }
     }
 
@@ -442,6 +501,14 @@ impl Shell {
         if let Some(studio) = &mut self.studio {
             studio.app.shutdown();
         }
+    }
+
+    /// Stops the engine, if one runs, and lets the studio go, which waits
+    /// for a show still being saved: all that a window on its way out
+    /// waits for (idempotent).
+    fn stop(&mut self) {
+        self.shutdown();
+        self.studio = None;
     }
 }
 
@@ -473,8 +540,7 @@ impl eframe::App for Shell {
     /// the Mac) ends the process right after this call, without dropping
     /// the shell, so nothing may be left to its drop.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.shutdown();
-        self.studio = None;
+        self.stop();
         // Options no engine took still hold the trace's and the detection
         // log's channels open.
         self.setup.options = None;
