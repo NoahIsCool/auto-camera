@@ -30,14 +30,14 @@ fn run_late(rig: &mut Rig, ticks: usize, latency: usize) {
 #[test]
 fn stale_discovery_results_are_dropped() {
     let mut rig = Rig::new(config(1));
-    rig.run(90);
+    rig.run(120);
     rig.pending.clear();
     let applied = rig.snapshot().sources[0].discovery.applied;
     let queries = [PromptQuery::new("person", "person")];
     let old = rig.pattern.frame(&cam(), 0);
     let dets: Vec<Detection> = rig.detector.detect(&old, &queries).unwrap();
     // Frame 0 was applied long ago (superseded); a frame with a new sequence
-    // number but a PTS three seconds old is too old.
+    // number but a PTS four seconds old is too old.
     let mut late = old.clone();
     late.seq = 10_000;
     for frame in [old.clone(), late] {
@@ -247,7 +247,16 @@ fn subjects_the_detector_no_longer_sees_are_not_kept_alive_by_the_tracker() {
     let mut rig = Rig::new(c).with_detector(detector);
     rig.run_secs(2.0);
     assert_eq!(rig.core.store(0).unwrap().len(), 1);
+    // Two missed passes are forgiven and the third is believed: the passes
+    // on the frames at about three, four and five seconds miss it, so its
+    // tracker is no longer believed from the fifth second. It is lost one
+    // second later (seen here at six and a half) and retired one second
+    // after that.
     rig.run_secs(4.5);
+    let snap = rig.snapshot();
+    assert_eq!(snap.subjects.len(), 1, "{:?}", snap.subjects);
+    assert_eq!(snap.subjects[0].state, TrackState::Lost);
+    rig.run_secs(2.0);
     let snap = rig.snapshot();
     assert!(snap.subjects.is_empty(), "{:?}", snap.subjects);
     assert!(snap.sources[0].vision.unvouched_observations > 0);

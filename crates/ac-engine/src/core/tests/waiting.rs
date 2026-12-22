@@ -397,9 +397,9 @@ fn sources_taking_turns_on_a_detector_that_keeps_up_raise_nothing() {
     let (causes, stats) = shared_studio(Duration::from_millis(1050), 40.0);
     assert_eq!(causes, []);
     assert!(stats.iter().all(|d| d.applied >= 10 && d.stale == 0));
-    // At 1.9 s a pass, just inside the 2 s a result may be old, results
-    // are still applied (one every 5.7 s per source): only the warning.
-    let (causes, stats) = shared_studio(Duration::from_millis(1900), 40.0);
+    // At 2.8 s a pass, just inside the 3 s a result may be old, results
+    // are still applied (one every 8.4 s per source): only the warning.
+    let (causes, stats) = shared_studio(Duration::from_millis(2800), 60.0);
     assert!(stats.iter().all(|d| d.applied >= 5), "{stats:?}");
     assert_eq!(causes.len(), 3, "{causes:?}");
     assert!(
@@ -412,8 +412,8 @@ fn sources_taking_turns_on_a_detector_that_keeps_up_raise_nothing() {
 
 #[test]
 fn sources_taking_turns_on_a_detector_that_is_too_slow_all_raise() {
-    // 2.5 s a pass: every result is older than the 2 s limit.
-    let (causes, stats) = shared_studio(Duration::from_millis(2500), 20.0);
+    // 3.5 s a pass: every result is older than the 3 s limit.
+    let (causes, stats) = shared_studio(Duration::from_millis(3500), 40.0);
     assert!(stats.iter().all(|d| d.applied == 0 && d.stale >= 2));
     let dead: Vec<AlarmCause> = (0..3)
         .map(|i| AlarmCause::DetectorNotDelivering(SourceId(format!("cam-{i}"))))

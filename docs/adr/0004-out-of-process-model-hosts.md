@@ -69,7 +69,7 @@ knows where a model runs.
   has its own detector instance on its own discovery thread, but the model
   behind them runs once. A queue in front of that process would break the
   latest-frame rule (with N sources each frame would wait about N − 1
-  passes, and two sources at 1.05 s a pass already exceed the 2 s result
+  passes, and three sources at 1.05 s a pass already exceed the 3 s result
   age limit, so every answer would be thrown away), so the engine keeps
   **one request in flight for the whole studio** when its detector is
   shared, and gives the turn to the source that has waited longest, with

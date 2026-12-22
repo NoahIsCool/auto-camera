@@ -121,10 +121,17 @@ pub struct TrackObservation {
 /// confidence stream and calls [`Tracker::stop`].
 pub trait Tracker: Send {
     /// Starts (or restarts) tracking `id` at `bbox` on `frame`.
+    ///
+    /// `frame` is the frame `bbox` was observed on. It may be older than
+    /// the newest frame given to [`Tracker::update`], as a detector's
+    /// answer is; bringing the subject from there to the present is the
+    /// tracker's work on the next update.
     fn start(&mut self, frame: &VideoFrame, id: SubjectId, bbox: Rect) -> Result<(), VisionError>;
 
     /// Advances every tracked subject to `frame` and returns one observation
-    /// per subject, ordered by id.
+    /// per subject, ordered by id. Callers pass every frame of the source,
+    /// also while nothing is tracked, so a tracker that remembers recent
+    /// frames has them when the next subject is started on an old one.
     fn update(&mut self, frame: &VideoFrame) -> Vec<TrackObservation>;
 
     /// Stops tracking `id`. Unknown ids are ignored.

@@ -117,8 +117,8 @@ fn numbers_that_make_no_duration_give_no_gap() {
 fn the_window_is_the_largest_of_its_floors() {
     let base = secs(3);
     let d = DiscoverySettings::default();
-    // Defaults: undetected 3 s, gap 4 s.
-    assert_eq!(untracked_window(base, &d), secs(4));
+    // Defaults: undetected 3 s, gap 6 s.
+    assert_eq!(untracked_window(base, &d), secs(6));
     assert_eq!(
         untracked_window(secs(9), &d),
         secs(9),

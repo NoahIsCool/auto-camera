@@ -1013,10 +1013,11 @@ cargo run -p auto-camera -- --config config/sam3-sidecar.example.toml
   the sidecar exits by itself if the app dies: no process is left behind.
 - Sources take turns once the sidecar is ready: one frame is with it at a
   time, and the source that waited longest goes next with its newest frame. Answers are
-  then about one pass old whatever the number of sources, so the 2 s
+  then about one pass old whatever the number of sources, so the 3 s
   `max_result_age_s` default fits; each source gets a pass about every
-  N × the pass time, and `max_undetected_s` should cover about three of
-  those intervals.
+  N × the pass time, and a subject the model misses is kept until three
+  of those passes in a row have missed it (or `max_undetected_s`, if that
+  is longer).
 - Measured at 672 px: 0.48 s per pass for 1 prompt, 0.64 s for 3, 1.05 s
   for 9. "a person speaking" found the speaker in 10 of 20 labelled frames
   at a 0.5 threshold and 14 of 20 at 0.3. The subject store's floor follows

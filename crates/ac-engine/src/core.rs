@@ -306,7 +306,7 @@ impl EngineCore {
                 vision: SourceVision::new(
                     id.clone(),
                     store,
-                    config.tracker.clone(),
+                    config.tracker_config(),
                     config.discovery.max_undetected(),
                 )?,
                 id,

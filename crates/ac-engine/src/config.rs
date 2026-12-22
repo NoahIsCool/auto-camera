@@ -509,6 +509,18 @@ impl StudioConfig {
         Ok(c)
     }
 
+    /// The fast tracker's tuning, with its memory of recent frames long
+    /// enough for the oldest detector answer the engine applies
+    /// (`discovery.max_result_age_s`): a subject is started on the frame
+    /// its answer describes and walked to the present through the frames
+    /// remembered since ([`TemplateTrackerConfig::covering`]). A memory
+    /// switched off with `tracker.history_s = 0` stays off.
+    pub fn tracker_config(&self) -> TemplateTrackerConfig {
+        self.tracker
+            .clone()
+            .covering(self.discovery.max_result_age())
+    }
+
     /// The director parameters, validated.
     pub fn director_config(&self) -> Result<DirectorConfig, ConfigError> {
         let c = self.director.to_director_config()?;

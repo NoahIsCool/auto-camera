@@ -7,7 +7,7 @@ depend on a model runtime.
 |---|---|
 | `Detector` | Slow, open-vocabulary detection: `detect(&mut self, &VideoFrame, &[PromptQuery]) -> Result<Vec<Detection>, VisionError>` |
 | `Tracker` | Fast per-frame tracking of known subjects: `start`, `update`, `stop`, `tracked` |
-| `TemplateTracker` | Pure-Rust NCC template tracker (grayscale pyramid, constant-velocity prediction, local search, 0.95/1.0/1.05 scale search, ambiguity check) |
+| `TemplateTracker` | Pure-Rust NCC template tracker (grayscale pyramid, constant-velocity prediction, local search, 0.95/1.0/1.05 scale search, ambiguity check, catch-up through remembered frames for subjects started on an old frame) |
 | `ScriptedDetector` | Detections from a closure or keyframe table, for tests and demos |
 | `OnnxOwlDetector` | OWLv2 / OWL-ViT on ONNX Runtime, feature `onnx` (off by default) |
 | `owl::*` | Pure OWL pre/post-processing: letterbox, CLIP normalization, sigmoid, box decoding, token packing |
@@ -28,9 +28,20 @@ size around the constant-velocity prediction. It moves only on a strong,
 unambiguous peak; otherwise it coasts and reports low confidence. The
 detector re-anchors subjects; the tracker never retires one by itself.
 
+A detector's answer describes a frame that is a quarter of a second to a few
+seconds old. The tracker remembers the last 2.5 s of frames at its working
+resolution (`history_s`, 6 MB per source; the engine keeps it half a second
+longer than the oldest answer it applies), starts the subject on the frame
+the answer describes and walks it to the present through at most 12 of the
+frames in between (`catch_up_steps`), so someone who kept walking while the
+detector worked is followed instead of lost where they were. `history_s = 0`
+switches the memory off.
+
 Measured with `cargo run --release -p ac-vision --example track_bench` on a
-4-core 2.1 GHz Xeon VM: 16 subjects on 1080p in 7.4 ms per frame (most of it
-the RGBA-to-luma downscale, which is shared by all subjects).
+4-core 2.1 GHz Xeon VM: 16 subjects on 1080p in about 8.5 ms per frame, 2.1 ms
+with nothing tracked (the RGBA-to-luma downscale, shared by all subjects,
+which the memory needs on every frame), and about 13 ms for the one frame on
+which eight subjects started a second late catch up.
 
 ## OWLv2 through ONNX Runtime (`--features onnx`)
 

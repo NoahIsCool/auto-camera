@@ -44,6 +44,31 @@ fn minimal_config_fills_every_default() {
 }
 
 #[test]
+fn the_tracker_remembers_as_far_back_as_the_oldest_answer_applied() {
+    // By default answers up to 3 s old are applied, so 3.5 s are kept.
+    let c = minimal();
+    assert_eq!(c.tracker.history_s, 2.5, "the tracker's own default");
+    assert_eq!(c.tracker_config().history_s, 3.5);
+    let quick = format!("{MINIMAL}\n[discovery]\nmax_result_age_s = 1.0\n");
+    let c = StudioConfig::parse(&quick, false).unwrap();
+    assert_eq!(c.tracker_config(), TemplateTrackerConfig::default());
+    // A slow detector whose answers are applied up to 5 s late.
+    let slow = format!("{MINIMAL}\n[discovery]\nmax_result_age_s = 5.0\n");
+    let c = StudioConfig::parse(&slow, false).unwrap();
+    assert_eq!(c.tracker.history_s, 2.5, "the file's value is kept as set");
+    assert_eq!(c.tracker_config().history_s, 5.5);
+    // Switched off stays off, and the keys are ordinary tracker keys.
+    let off = format!("{slow}\n[tracker]\nhistory_s = 0\ncatch_up_steps = 6\n");
+    let c = StudioConfig::parse(&off, false).unwrap();
+    c.validate().unwrap();
+    assert_eq!(c.tracker_config().history_s, 0.0);
+    assert_eq!(c.tracker_config().catch_up_steps, 6);
+    let bad = format!("{MINIMAL}\n[tracker]\nhistory_s = 11\n");
+    let problems = StudioConfig::parse(&bad, false).unwrap().validate();
+    assert!(problems.unwrap_err().to_string().contains("history_s"));
+}
+
+#[test]
 fn full_config_parses_every_section() {
     let text = r#"
 [[sources]]
@@ -175,16 +200,16 @@ fn the_store_floor_admits_person_scored_detections() {
 #[test]
 fn a_subject_without_a_tracker_outlasts_the_detectors_cadence() {
     let window = |c: &StudioConfig| c.store_config().unwrap().lost_after_untracked;
-    // Asked every second, results up to two seconds old: the gap between
-    // two results can reach four seconds, above the three of both the
+    // Asked every second, results up to three seconds old: the gap between
+    // two results can reach six seconds, above the three of both the
     // store's default and `max_undetected_s`.
     let store_default = ac_subjects::StoreConfig::default().lost_after_untracked;
     assert_eq!(minimal().discovery.max_undetected(), store_default);
-    assert_eq!(window(&minimal()), Duration::from_secs(4));
+    assert_eq!(window(&minimal()), Duration::from_secs(6));
     // A slower or later detector widens it.
     let mut c = minimal();
     c.discovery.rate_hz = 0.25;
-    assert_eq!(window(&c), Duration::from_secs(6));
+    assert_eq!(window(&c), Duration::from_secs(7));
     c.discovery.max_result_age_s = 5.0;
     assert_eq!(window(&c), Duration::from_secs(10));
     // So does the operator's own measure of "undetected", which is what

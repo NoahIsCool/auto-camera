@@ -27,6 +27,8 @@
 //! peak) measures ambiguity: two similar peaks mean the match cannot be
 //! trusted.
 
+use std::sync::OnceLock;
+
 use rayon::prelude::*;
 
 use crate::image::{GrayImage, dot};
@@ -76,28 +78,48 @@ impl Integral {
 }
 
 /// One pyramid level with its integral images.
+///
+/// The integral images are built the first time a template is scored on
+/// the level, not with it: a frame's subjects use one or two of its levels,
+/// and the tables of the others (level 0 above all, which holds three
+/// quarters of the pyramid's samples) would be built for nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct Level {
     /// Pixels.
     pub img: GrayImage,
-    /// Integral of the pixels.
-    sum: Integral,
-    /// Integral of the squared pixels.
-    sq: Integral,
+    /// Integrals of the pixels and of the squared pixels, once needed.
+    integrals: OnceLock<(Integral, Integral)>,
 }
 
 impl Level {
-    /// Wraps `img` and computes its integral images.
+    /// Wraps `img`.
     pub fn new(img: GrayImage) -> Self {
-        let (sum, sq) = Integral::pair(img.width, img.height, &img.data);
-        Self { img, sum, sq }
+        Self {
+            img,
+            integrals: OnceLock::new(),
+        }
+    }
+
+    /// Builds the integral images now, on this thread, when they are not
+    /// built yet: for a caller that knows the level will be matched on and
+    /// has threads to spare before the matching starts.
+    pub fn prepare(&self) {
+        self.integrals();
+    }
+
+    /// Integrals of the pixels and of the squared pixels, built on first
+    /// use (callers on other threads wait for the one that builds them).
+    fn integrals(&self) -> &(Integral, Integral) {
+        self.integrals
+            .get_or_init(|| Integral::pair(self.img.width, self.img.height, &self.img.data))
     }
 }
 
 /// A mean pyramid built by repeated 2x2 averaging.
 ///
 /// Level `k` has about `1 / 2^k` of the base resolution. Construction costs
-/// about `4/3` of the base pixel count, plus the integral images.
+/// about `4/3` of the base pixel count; the integral images of a level are
+/// added when it is first matched on.
 #[derive(Debug, Clone)]
 pub(crate) struct Pyramid {
     /// Levels from finest (`0`) to coarsest.
@@ -118,7 +140,7 @@ impl Pyramid {
             images.push(next);
         }
         Self {
-            levels: images.into_par_iter().map(Level::new).collect(),
+            levels: images.into_iter().map(Level::new).collect(),
         }
     }
 }
@@ -198,8 +220,9 @@ impl Template {
             )
         };
         let (ix1, iy1) = (ix0 + cols, iy0 + (ty1 - ty0));
-        let si = level.sum.sum(ix0, iy0, ix1, iy1);
-        let si2 = level.sq.sum(ix0, iy0, ix1, iy1);
+        let (sum, sq) = level.integrals();
+        let si = sum.sum(ix0, iy0, ix1, iy1);
+        let si2 = sq.sum(ix0, iy0, ix1, iy1);
         let nf = n as f64;
         let var_t = st2 - st * st / nf;
         let var_i = si2 - si * si / nf;

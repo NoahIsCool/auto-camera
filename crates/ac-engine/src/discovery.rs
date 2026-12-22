@@ -102,7 +102,7 @@ const WORKER_POLL: Duration = Duration::from_millis(200);
 
 /// How long [`DiscoveryWorker::stop`] waits for a pass in progress before
 /// it leaves the thread behind. Several times what a pass should take (the
-/// engine drops a result older than `discovery.max_result_age_s`, two
+/// engine drops a result older than `discovery.max_result_age_s`, three
 /// seconds by default, as stale anyway), and short enough that a studio of
 /// hung detectors, stopped one after the other, still quits promptly.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);

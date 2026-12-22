@@ -107,18 +107,20 @@ rate_hz = 1.0
 # A result is applied only if its frame is at most this much older than the
 # source's newest frame. Because sources take turns, an answer is about one
 # pass old however many sources there are: 0.5 to 1.1 s here, plus the pipe
-# transfer. The 2 s default fits; 3 s leaves room for slower passes (many
-# prompts, a GPU shared with OBS). A frame that waited longer than this for
-# the sidecar (behind a restart) is skipped without a pass.
+# transfer. The default of 3 s leaves room for slower passes (many prompts,
+# a GPU shared with OBS); the tracker brings a subject from the answer's
+# frame to the present. A frame that waited longer than this for the
+# sidecar (behind a restart) is skipped without a pass.
 max_result_age_s = 3.0
 # The engine gives up on a request after this long, counted from when the
 # source's worker got it; it must exceed request_timeout_s (checked).
 timeout_s = 10.0
 # Track observations keep a subject alive only while SAM saw it within this
-# long, counted between the source's own passes: three passes at 1 Hz. With
-# N sources taking turns, keep it at about three of their intervals (about
-# 3 x N x the pass time), or one missed pass loses the subject. Raise it if
-# a speaker SAM misses now and then keeps going lost.
+# long, counted between the source's own passes: three passes at 1 Hz. When
+# passes are further apart than that (N sources taking turns get one about
+# every N x the pass time each), a subject is kept until three passes in a
+# row have missed it, so this needs no tuning for the number of sources.
+# Raise it if a speaker SAM misses now and then keeps going lost.
 max_undetected_s = 3.0
 
 [director]

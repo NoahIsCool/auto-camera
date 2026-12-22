@@ -19,8 +19,7 @@
 //! * to `lost_after_s`, which it may never undercut;
 //! * to `discovery.max_undetected_s`, the operator's own measure of how
 //!   long the detector may miss a subject before it counts as gone (three
-//!   passes by default, and tuned to three of a source's turns when
-//!   several sources share one detector);
+//!   passes by default);
 //! * to the [`detection_gap`], the longest such a subject waits for its
 //!   next result when the detector finds it on every pass. Without it a
 //!   slow detector (a low `discovery.rate_hz`, or a large
@@ -29,7 +28,9 @@
 //!
 //! The gap is a bound for one source asking at its own rate. Sources that
 //! take turns on one slow detector wait longer; `max_undetected_s` is the
-//! key that covers them.
+//! key that covers them. (A subject *with* a tracker needs no such tuning:
+//! the engine also counts the passes that missed it, see
+//! [`crate::vision`].)
 
 use std::time::Duration;
 

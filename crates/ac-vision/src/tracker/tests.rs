@@ -7,7 +7,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ac_core::Point;
+
 use super::*;
+
+mod catch_up;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -402,20 +406,20 @@ fn one_pyramid_serves_every_start_and_update_on_a_frame() {
             .start(&frame, SubjectId(9), Rect::new(0.5, 0.5, 0.004, 0.004))
             .is_err()
     );
-    assert_eq!(tracker.pyramids_built(), 1);
+    assert_eq!(tracker.frames_converted(), 1);
     // The next frame is converted once for the update and a late start.
     let next = render(1, Background::Noise, &squares);
     assert_eq!(tracker.update(&next).len(), 3);
     tracker
         .start(&next, SubjectId(4), squares[0].rect())
         .unwrap();
-    assert_eq!(tracker.pyramids_built(), 2);
+    assert_eq!(tracker.frames_converted(), 2);
     // A frame with the same number from another source is not confused
     // with it.
     let other = render_from(SourceId("other".into()), 1, Background::Noise, &squares);
     let _ = tracker.start(&other, SubjectId(5), squares[0].rect());
     assert_eq!(
-        tracker.pyramids_built(),
+        tracker.frames_converted(),
         2,
         "a foreign source is refused first"
     );
@@ -425,7 +429,7 @@ fn one_pyramid_serves_every_start_and_update_on_a_frame() {
     tracker
         .start(&other, SubjectId(5), squares[0].rect())
         .unwrap();
-    assert_eq!(tracker.pyramids_built(), 3);
+    assert_eq!(tracker.frames_converted(), 3);
 }
 
 #[test]
