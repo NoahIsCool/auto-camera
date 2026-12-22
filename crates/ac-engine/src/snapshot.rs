@@ -414,9 +414,9 @@ pub struct OutputView {
     /// [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER)
     /// (`Running`). `None` otherwise: also for a start that fails at once,
     /// which is not retried, after the operator's Stop, which cancels a
-    /// restart that waits, and in the last snapshot of an engine whose
-    /// thread died ([`EngineSnapshot::fatal`]), where nobody is left to
-    /// restart it.
+    /// restart that waits or is being started, and in the last snapshot
+    /// of an engine whose thread died ([`EngineSnapshot::fatal`]), where
+    /// nobody is left to restart it.
     pub restart: Option<OutputRestart>,
     /// Encoder statistics (final once finished).
     pub stats: Option<EncoderStats>,

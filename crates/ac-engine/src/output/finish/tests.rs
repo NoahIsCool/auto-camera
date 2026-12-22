@@ -1,6 +1,7 @@
 //! Unit tests for the shutdown: an encoder that runs or is just starting
-//! is finished and its helpers are joined, and a helper that is stuck is
-//! left behind at the limit instead of holding the shutdown.
+//! is finished and its helpers are joined, a start that fails under the
+//! shutdown is reported, and a helper that is stuck is left behind at the
+//! limit instead of holding the shutdown.
 //!
 //! The encoder is the stand-in ffmpeg of the controller's tests
 //! ([`FakeFfmpeg`]), whose probe can be held back to make a start hang, so
@@ -116,6 +117,28 @@ mod process {
         assert!(!fake.is_running());
         let recorded = std::fs::read_to_string(fake.path("show.mp4")).unwrap();
         assert_eq!(recorded, "run 1\n");
+    }
+
+    #[test]
+    fn a_start_that_fails_under_the_shutdown_is_reported_unless_the_operator_stopped_it() {
+        let fake = FakeFfmpeg::new("shutdown-start-fails");
+        fake.set_gone(true);
+        let mut c = OutputController::new(fake.settings());
+        c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+        assert_eq!(c.state(), &OutputState::Starting);
+        assert_eq!(c.shutdown(), 1, "the start's helper");
+        let OutputState::Failed(why) = c.state().clone() else {
+            panic!("{:?}", c.state());
+        };
+        assert!(why.starts_with("ffmpeg not found at "), "{why}");
+        // The operator's Stop, given before the shutdown, still stands.
+        let mut c = OutputController::new(fake.settings());
+        c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+        c.stop().unwrap();
+        assert_eq!(c.state(), &OutputState::Stopping);
+        assert_eq!(c.shutdown(), 1, "the start's helper");
+        assert_eq!(c.state(), &OutputState::Finished);
+        assert_eq!(fake.runs(), 0, "no encoder ever ran");
     }
 
     #[test]

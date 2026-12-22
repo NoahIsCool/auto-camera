@@ -11,11 +11,18 @@
 //! ```text
 //! Idle/Finished/Failed --start--> Starting --ok--> Running --stop--> Stopping --> Finished
 //!                                    |  \--error--> Failed     \--ffmpeg died--> Failed
-//!                                    \--stop--> (stops as soon as it has started)
+//!                                    \--stop--> Stopping --> Finished (once the start reports)
 //!
 //! Failed, after running a while or in a recovery --wait--> Starting (a restart; see `restart`)
 //!                                                 \--stop--> Finished
 //! ```
+//!
+//! The operator's Stop wins over whatever is under way. A session they
+//! stop while it starts, by their own Start or by a restart, is `Stopping`
+//! until its start reports and `Finished` then, whatever the start came
+//! to: an encoder that is up is finished at once, and a start that failed
+//! has failed nobody, since they had ended the session already. It is not
+//! `Failed`, raises no alarm and is never started again.
 //!
 //! An encoder that stops by itself in the middle of a show is started
 //! again, with a backoff, for as long as the operator wants the output
@@ -155,6 +162,10 @@ pub struct OutputController {
     last_stats: Option<EncoderStats>,
     /// Stop as soon as the starting encoder is up.
     stop_after_start: bool,
+    /// The operator's Stop came while the session was starting. They
+    /// ended it, so a start that then fails is not the session's failure:
+    /// the session is `Finished` (see [`OutputController::stop`]).
+    start_cancelled: bool,
     /// Engine ticks so far: one per poll, plus those the engine skipped.
     /// The clock of the restart waits (see `restart`).
     ticks: u64,
@@ -208,6 +219,7 @@ impl OutputController {
             recording_failed: None,
             last_stats: None,
             stop_after_start: false,
+            start_cancelled: false,
             ticks: 0,
             running_since: 0,
             seen_dead: false,
@@ -336,12 +348,18 @@ impl OutputController {
         self.recording_failed = None;
         self.frames_pushed = 0;
         self.stop_after_start = false;
+        self.start_cancelled = false;
         self.seen_dead = false;
         Ok(())
     }
 
-    /// Finishes the session, and cancels a restart that waits (the output
-    /// is then `Finished`: the operator ended it).
+    /// The operator's Stop: ends the session, whatever is under way, and
+    /// nothing is started again after it. A running encoder is finished.
+    /// A session that is still starting (their own start or a restart)
+    /// ends when its start reports: an encoder that came up is finished
+    /// at once, and a start that failed is not a failure any more, so
+    /// the session is `Finished` either way. A restart that waits is
+    /// cancelled, and the output is `Finished` at once.
     pub fn stop(&mut self) -> Result<CommandReply, CommandError> {
         match self.state {
             OutputState::Running => {
@@ -350,6 +368,7 @@ impl OutputController {
             }
             OutputState::Starting => {
                 self.stop_after_start = true;
+                self.start_cancelled = true;
                 self.state = OutputState::Stopping;
             }
             OutputState::Stopping => return Err(CommandError::OutputBusy("stopping")),
@@ -409,6 +428,12 @@ impl OutputController {
                     } else {
                         self.state = OutputState::Running;
                     }
+                }
+                // The operator stopped the session while it was starting:
+                // there is no encoder to finish, and a start nobody wants
+                // any more has failed nobody. Their Stop stands.
+                Event::Started { result: Err(_), .. } if self.start_cancelled => {
+                    self.state = OutputState::Finished;
                 }
                 Event::Started { result: Err(e), .. } => self.session_failed(&e.to_string()),
                 Event::Finished {
