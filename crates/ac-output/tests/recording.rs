@@ -12,6 +12,11 @@
 //! second; the first quarter megabyte is written before that, as in a real
 //! recording that fails late.
 //!
+//! The limit is given in bytes and turned into the shell's own blocks,
+//! whose size is measured ([`ulimit_block`]): shells do not agree on it,
+//! and a test that took one shell's block for granted allowed a file
+//! twice the size on the other.
+//!
 //! Beside a stream the recording must be given up, loudly, while the
 //! stream goes on to a loopback receiver (the shared helpers' `Receiver`);
 //! alone, its failure must still end the encode, with the reason in the
@@ -36,6 +41,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -47,16 +53,51 @@ use common::{Feed, Receiver, free_port};
 /// Stream key in the URLs; it must never show in an error.
 const KEY: &str = "test-stream-key";
 
-/// Largest file the wrapped ffmpeg may write, in the 512-byte blocks of
-/// `ulimit -f`: half a megabyte.
-const LIMIT_BLOCKS: u64 = 1000;
+/// Largest file the wrapped ffmpeg may write, in bytes: half a megabyte,
+/// and a whole number of blocks at either block size ([`ulimit_block`]).
+const LIMIT_BYTES: u64 = 512_000;
 
 /// Longest wait for something ffmpeg does by itself.
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// The size in bytes of one block of `ulimit -f` in this machine's
+/// `/bin/sh`, measured in `dir`.
+///
+/// POSIX counts the limit in 512-byte blocks, and so does dash, the `sh`
+/// of Debian and Ubuntu. bash counts 1024-byte blocks unless it is a
+/// recent one in POSIX mode, and the `sh` of macOS is an old bash: there
+/// the same number allows a file twice the size. So the block is measured
+/// instead of assumed. A shell limited to one block writes more than any
+/// shell's block holds, a byte at a time, so that the file ends at the
+/// limit whether the system cuts the write that crosses it short or
+/// refuses it whole; what reached the file is one block.
+fn ulimit_block(dir: &Path) -> u64 {
+    let probe = dir.join("ulimit-block");
+    let script = "trap '' XFSZ\nulimit -f 1\ndd if=/dev/zero of=\"$0\" bs=1 count=4096";
+    let status = Command::new("/bin/sh")
+        .args(["-c", script])
+        .arg(&probe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    let block = std::fs::metadata(&probe).unwrap().len();
+    std::fs::remove_file(&probe).unwrap();
+    assert!(
+        matches!(block, 512 | 1024),
+        "`ulimit -f 1` let a file grow to {block} bytes ({status})"
+    );
+    block
+}
+
 /// Writes a wrapper around the ffmpeg on the `PATH` whose files cannot
-/// grow past `blocks` blocks of 512 bytes, and returns its path.
-fn limited_ffmpeg(dir: &Path, blocks: u64) -> PathBuf {
+/// grow past `bytes` bytes (a whole number of blocks at either block
+/// size, see [`ulimit_block`]), and returns its path.
+fn limited_ffmpeg(dir: &Path, bytes: u64) -> PathBuf {
+    let block = ulimit_block(dir);
+    assert_eq!(bytes % block, 0, "{bytes} bytes in blocks of {block}");
+    let blocks = bytes / block;
     let script = dir.join("ffmpeg");
     let body = format!("#!/bin/sh\ntrap '' XFSZ\nulimit -f {blocks}\nexec ffmpeg \"$@\"\n");
     std::fs::write(&script, body).unwrap();
@@ -64,12 +105,12 @@ fn limited_ffmpeg(dir: &Path, blocks: u64) -> PathBuf {
     script
 }
 
-/// A 30 fps program at a bitrate that reaches [`LIMIT_BLOCKS`] in about a
+/// A 30 fps program at a bitrate that reaches [`LIMIT_BYTES`] in about a
 /// second, recorded to `path` by an ffmpeg whose files cannot grow past
-/// `blocks` blocks.
-fn config(dir: &Path, path: PathBuf, blocks: u64) -> OutputConfig {
+/// `bytes` bytes.
+fn config(dir: &Path, path: PathBuf, bytes: u64) -> OutputConfig {
     OutputConfig {
-        ffmpeg: limited_ffmpeg(dir, blocks),
+        ffmpeg: limited_ffmpeg(dir, bytes),
         width: 320,
         height: 180,
         fps: 30,
@@ -95,7 +136,7 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     thread::sleep(Duration::from_millis(500));
     let enc = common::start(&OutputConfig {
         rtmp_url: Some(url),
-        ..config(&dir, path.clone(), LIMIT_BLOCKS)
+        ..config(&dir, path.clone(), LIMIT_BYTES)
     })
     .unwrap();
     assert_eq!(enc.recording_failure(), None);
@@ -148,10 +189,7 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     assert_eq!(done.frames_dropped, 0, "{done:?}");
     // What was written before the failure is still there.
     let written = std::fs::metadata(&path).unwrap().len();
-    assert!(
-        written > 0 && written <= LIMIT_BLOCKS * 512,
-        "{written} bytes"
-    );
+    assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
     drop(receiver);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -245,17 +283,14 @@ fn a_recording_that_fails_alone_ends_the_encode() {
     }
     let dir = common::scratch_dir("recording-fails-alone");
     let path = dir.join("program.mp4");
-    let enc = common::start(&config(&dir, path.clone(), LIMIT_BLOCKS)).unwrap();
+    let enc = common::start(&config(&dir, path.clone(), LIMIT_BYTES)).unwrap();
     let err = fail_alone(enc);
     assert!(
         matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
         "{err:?}"
     );
     let written = std::fs::metadata(&path).unwrap().len();
-    assert!(
-        written > 0 && written <= LIMIT_BLOCKS * 512,
-        "{written} bytes"
-    );
+    assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -355,7 +390,7 @@ fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
         ffmpeg: piped_ffmpeg(&dir, &path),
         video_bitrate_kbps: 1500,
         rtmp_url: Some(url),
-        ..config(&dir, path.clone(), LIMIT_BLOCKS)
+        ..config(&dir, path.clone(), LIMIT_BYTES)
     })
     .unwrap();
     assert_eq!(enc.config().record_path.as_deref(), Some(path.as_path()));
