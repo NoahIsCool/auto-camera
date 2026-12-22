@@ -1,4 +1,9 @@
-//! Tests of the source picker's studio file edits.
+//! Tests of the window's studio file edits: the source picker's choice
+//! written and saved, a change saved and put back, and what the operator
+//! built in the window laid over the file as it restarts. The Settings
+//! panel's sections are tested beside their code (`edit/tests.rs`).
+
+use ac_engine::DetectorSettings;
 
 use super::*;
 use crate::testing::temp_path;
@@ -54,7 +59,7 @@ fn camera(name: &str, id: &str) -> Camera {
 
 /// [`studio_text`] parsed as the engine would (paths resolved in /tmp).
 fn config_of(text: &str) -> StudioConfig {
-    check(text, Path::new("/tmp")).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    check(text, Path::new("/tmp/studio.toml"), None).unwrap_or_else(|e| panic!("{e}\n{text}"))
 }
 
 #[test]
@@ -161,9 +166,14 @@ fn the_template_becomes_a_studio_file_with_its_own_header() {
     // The example's queries come along.
     assert_eq!(config.queries.len(), 3);
     // Without the detector the file still loads, saying why it is off.
-    let off = edit::without_detector(&text).unwrap();
+    let off = edit::without_detector(&text, "The model files are not installed.").unwrap();
     assert!(off.contains("[detector]\nkind = \"none\""), "{off}");
     assert!(off.contains("turned off when this file was made"));
+    assert!(
+        off.contains("# The model files are not installed.\n"),
+        "{off}"
+    );
+    assert!(off.contains("Settings…"), "{off}");
     assert!(matches!(config_of(&off).detector, DetectorSettings::None));
     assert!(!off.contains("owlv2-split-onnx/detector.onnx\""));
 }
@@ -209,26 +219,84 @@ fn invalid_input_is_refused_and_says_why() {
 }
 
 #[test]
+fn a_broken_stream_address_line_is_reported_without_its_key() {
+    // The closing quote is missing; a parser's own message would quote the
+    // whole line, stream key included.
+    let studio =
+        format!("{TWO_CAMERAS}rtmp_url = \"rtmp://live.example.com/app/sk-4242\nwidth = 1280\n");
+    let choice = Choice::File("/a.mp4".into());
+    let err = studio_text(&studio, &choice, false, Path::new("/s")).unwrap_err();
+    assert!(err.contains("not valid TOML (line 39: "), "{err}");
+    assert!(
+        !err.contains("sk-4242") && !err.contains("live.example"),
+        "{err}"
+    );
+    // The engine's loader, which checks a file before it is written and
+    // loads it afterwards, does not quote it either.
+    let studio = format!(
+        "{TWO_CAMERAS}rtmp_url = \"rtmp://live.example.com/app/sk-4242\"\n\
+         width = \"rtmp://live.example.com/app/sk-4242\"\n"
+    );
+    let err = check(&studio, Path::new("/s/studio.toml"), None).unwrap_err();
+    assert!(err.contains("line 40"), "{err}");
+    assert!(
+        !err.contains("sk-4242") && !err.contains("live.example"),
+        "{err}"
+    );
+}
+
+#[test]
 fn save_writes_a_new_studio_and_then_edits_it_in_place() {
     let dir = temp_path("picker-save");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("show.toml");
     let video = dir.join("clip.mp4");
-    save(&path, &Choice::File(video.clone())).unwrap();
+    let saved = save(&path, &Change::Sources(Choice::File(video.clone())), None).unwrap();
     let made = std::fs::read_to_string(&path).unwrap();
     assert!(made.starts_with(edit_header()));
+    let header: Vec<&str> = made.lines().take_while(|l| l.starts_with('#')).collect();
+    let header = header.join(" ");
+    assert!(
+        header.contains("You never need to edit this file"),
+        "{header}"
+    );
+    assert!(
+        header.contains("Sources…") && header.contains("Settings…"),
+        "{header}"
+    );
+    assert!(
+        !header.contains("by hand"),
+        "nobody is told to edit it: {header}"
+    );
     let loaded = StudioConfig::load_with_warnings(&path).unwrap();
     assert_eq!(loaded.config.sources.len(), 1);
     // The example's model files are not beside this temp folder, so the
-    // detector was turned off (and with no `onnx` it would be anyway).
+    // detector was turned off (and with no `onnx` it would be anyway); the
+    // operator is told once, in plain words, and the file says it too.
     assert!(matches!(loaded.config.detector, DetectorSettings::None));
+    assert_eq!(saved.before, None);
+    let note = saved.note.expect("a note about the detector");
+    assert!(note.starts_with("The detector is off, so prompts will not find anyone yet."));
+    assert!(
+        note.contains("installer") && note.ends_with("open Settings… and turn it on."),
+        "{note}"
+    );
+    assert!(made.contains("# The detector was turned off when this file was made:\n"));
     // An edit keeps what the operator wrote.
     std::fs::write(&path, format!("# mine\n{made}")).unwrap();
     let cameras = Choice::Cameras {
         cameras: vec![camera("Cam", "0x1")],
         mode: MODES[0],
     };
-    save(&path, &cameras).unwrap();
+    let saved = save(&path, &Change::Sources(cameras), None).unwrap();
+    assert_eq!(
+        saved.note, None,
+        "an edit of an existing studio has nothing to add"
+    );
+    assert_eq!(
+        saved.before.as_deref(),
+        Some(format!("# mine\n{made}").as_str())
+    );
     let edited = std::fs::read_to_string(&path).unwrap();
     assert!(edited.starts_with("# mine\n"));
     assert!(edited.contains("unique_id = \"0x1\""));
@@ -237,7 +305,7 @@ fn save_writes_a_new_studio_and_then_edits_it_in_place() {
         cameras: vec![camera("Cam", "0x1\u{7}")],
         mode: MODES[0],
     };
-    let err = save(&path, &bad).unwrap_err();
+    let err = save(&path, &Change::Sources(bad), None).unwrap_err();
     assert!(err.contains("was not changed"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -256,4 +324,177 @@ fn listing_cameras_off_macos_says_why() {
     }
     let err = list_cameras().unwrap_err();
     assert!(err.contains("capture sources need macOS"), "{err}");
+}
+
+/// A show as a running engine exports it from `base`: one more query, the
+/// director on auto, a mix, and the sources and recording file `base` has.
+fn exported(base: &StudioConfig) -> Show {
+    let text = "show = 1\n\n[[queries]]\nname = \"Speaker\"\nprompt = \"a person\"\n\n\
+                [[queries]]\nname = \"Choir\"\nprompt = \"choir wide\"\n\n[director]\n\
+                mode = \"auto\"\nprofile = \"music\"\n\n[switcher]\ntransition = \"mix\"\n\
+                duration = 0.8\n";
+    let (mut show, _) = Show::parse_with_warnings(text, false).unwrap();
+    show.sources = Some(base.sources.clone());
+    show.output.record_path.clone_from(&base.output.record_path);
+    show
+}
+
+#[test]
+fn settings_are_saved_into_the_studio_file_and_put_back() {
+    let dir = temp_path("settings-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("studio.toml");
+    std::fs::write(&path, TWO_CAMERAS).unwrap();
+    let mut settings = current_settings(TWO_CAMERAS, &dir);
+    assert_eq!(settings.sound, Sound::File(dir.join("board.wav")));
+    settings.output.fps = 25;
+    settings.output.stream = "rtmp://live.example.com/app/sk-4242".into();
+    settings.sound = Sound::Silent;
+    let saved = save(&path, &Change::Settings(settings.clone()), None).unwrap();
+    assert_eq!(
+        (saved.before.as_deref(), saved.note),
+        (Some(TWO_CAMERAS), None)
+    );
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("# My church.\nschema = 1\n"),
+        "{written}"
+    );
+    assert!(
+        written.contains("# Keep this query.\n[[queries]]"),
+        "{written}"
+    );
+    assert_eq!(current_settings(&written, &dir), settings);
+    // The stream key is in there now: the file is its owner's alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // It loads through the engine's own loader, as a launch reads it.
+    let loaded = StudioConfig::load_with_warnings(&path).unwrap();
+    assert_eq!(loaded.config.output.fps, 25);
+    assert!(loaded.config.audio_inputs.is_empty());
+    assert_eq!(loaded.config.sources.len(), 2);
+
+    // Settings that would not load leave the file byte for byte, and the
+    // reason never shows the stream key.
+    let mut odd = settings.clone();
+    odd.output.width = 1281;
+    let err = save(&path, &Change::Settings(odd), None).unwrap_err();
+    assert!(
+        err.contains("was not changed") && err.contains("1281"),
+        "{err}"
+    );
+    let mut bad = settings.clone();
+    bad.output.stream = "http://live.example.com/app/sk-9999".into();
+    let err = save(&path, &Change::Settings(bad), None).unwrap_err();
+    assert!(
+        err.contains("was not changed") && err.contains("rtmp://"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("sk-9999") && !err.contains("live.example"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+    // What the operator built in the window must load over it too.
+    let base = loaded.base;
+    let mut show = exported(&base);
+    show.switcher.duration = Some(99.0);
+    let carry = Carry {
+        show: &show,
+        base: &base,
+    };
+    settings.output.fps = 50;
+    let err = save(&path, &Change::Settings(settings.clone()), Some(carry)).unwrap_err();
+    assert!(
+        err.contains("was not changed") && err.contains("switcher.duration"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+    // A later change remembers the text with the stream key in it, to put
+    // back, and does not print it.
+    settings.output.fps = 30;
+    let later = save(&path, &Change::Settings(settings.clone()), None).unwrap();
+    assert_eq!(later.before.as_deref(), Some(written.as_str()));
+    let printed = format!("{later:?}");
+    assert!(
+        !printed.contains("sk-4242") && !printed.contains("rtmp"),
+        "{printed}"
+    );
+
+    // Putting back gives the first text again, and a file that was made
+    // by the change goes.
+    restore(&path, saved.before.as_deref()).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), TWO_CAMERAS);
+    restore(&path, None).unwrap();
+    assert!(!path.exists());
+    restore(&path, None).unwrap();
+
+    // Settings need a studio to change: none is made from them.
+    let err = save(&path, &Change::Settings(settings), None).unwrap_err();
+    assert!(err.contains("choose the sources first"), "{err}");
+    assert!(!path.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_the_operator_built_is_laid_over_the_file_as_it_restarts() {
+    let base = config_of(TWO_CAMERAS);
+    let mut show = exported(&base);
+    let names = |config: &StudioConfig| -> Vec<String> {
+        config.queries.iter().map(|q| q.name.clone()).collect()
+    };
+    // No studio ran: the file as it is.
+    assert_eq!(lay_over(&base, None), base);
+
+    // Settings changed something else: the queries, the director and the
+    // transition come back, on the file's own sources.
+    let mut file = base.clone();
+    file.output.fps = 25;
+    let carry = Carry {
+        show: &show,
+        base: &base,
+    };
+    let next = lay_over(&file, Some(carry));
+    assert_eq!(names(&next), ["Speaker", "Choir"]);
+    assert_eq!(next.director.mode, ac_director::DirectorMode::Auto);
+    assert_eq!(next.director.profile, ac_director::ContentProfile::Music);
+    assert_eq!(next.switcher.duration, 0.8);
+    assert_eq!((next.output.fps, &next.sources), (25, &base.sources));
+    next.validate().unwrap();
+
+    // The picker changed the sources: the new ones, not the carried.
+    let picked = Choice::File("/m/b.mp4".into());
+    let text = studio_text(TWO_CAMERAS, &picked, false, Path::new("/tmp")).unwrap();
+    let file = config_of(&text);
+    let next = lay_over(&file, Some(carry));
+    assert_eq!(next.sources, file.sources);
+    assert_eq!(names(&next), ["Speaker", "Choir"]);
+    next.validate().unwrap();
+
+    // A show opened with a recording file and sources of its own keeps
+    // them over a file that did not change them...
+    show.output.record_path = Some("/shows/sunday.mp4".into());
+    let mut own = base.sources.clone();
+    own.truncate(1);
+    show.sources = Some(own.clone());
+    let carry = Carry {
+        show: &show,
+        base: &base,
+    };
+    let next = lay_over(&base, Some(carry));
+    assert_eq!(next.output.record_path, Some("/shows/sunday.mp4".into()));
+    assert_eq!(next.sources, own);
+    // ...and gives way to what Settings or the picker just wrote.
+    let mut file = base.clone();
+    file.output.record_path = Some("/new/place.mp4".into());
+    file.sources.reverse();
+    let next = lay_over(&file, Some(carry));
+    assert_eq!(next.output.record_path, Some("/new/place.mp4".into()));
+    assert_eq!(next.sources, file.sources);
 }

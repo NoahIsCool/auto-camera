@@ -185,11 +185,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         let passes = cli.record_detections.as_deref();
-        let start = ui::Start::Studio(Box::new(ui::Opened {
-            config: loaded.config,
-            warnings: loaded.warnings,
-            show: target,
-        }));
+        let start = ui::Start::Studio(Box::new(ui::Opened::new(loaded, target, cli.demo)));
         run_window(
             start,
             cli.save_show.clone(),
@@ -235,6 +231,7 @@ fn run_window(
         save_show,
         options: Some(options),
         lister: ui::LIST_CAMERAS,
+        audio: ui::LIST_AUDIO,
     };
     let result = ui::run(start, setup, quit.clone());
     // The window's engine has stopped, and its senders with it. A window

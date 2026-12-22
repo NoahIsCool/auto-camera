@@ -14,8 +14,9 @@
 //! [`close_guard`] (asking before a live output is closed or stopped),
 //! [`notices`] (what the status bar's notice says, and for how long),
 //! [`alarms`] (its persistent list of what is wrong on air), the forms
-//! ([`query_form`], which reads prompts the way the engine will, and the
-//! output form in [`panels`]) and Save show's saver ([`save`], which
+//! ([`query_form`], which reads prompts the way the engine will, and
+//! [`output_form`], which starts exactly what it shows) and Save show's
+//! saver ([`save`], which
 //! writes off the window's thread). [`console`] draws a whole frame from
 //! a snapshot and returns commands, apart from the engine that
 //! [`app`] owns, so the window itself is tested headless: egui's test
@@ -29,8 +30,11 @@
 //!
 //! The window opens on [`shell`], which shows the source picker
 //! ([`picker`]) when there is no studio file yet and over a running studio
-//! when the operator presses Sources, and restarts the engine on the new
-//! sources.
+//! when the operator presses Sources, shows the Settings panel
+//! ([`settings`]: sound, detector, output) when they press Settings, and
+//! restarts the engine on what either changed, with what the operator had
+//! built in the window carried over. So nothing an operator has to choose
+//! needs the studio file opened in an editor.
 //!
 //! eframe runs with the OpenGL (glow) renderer and, on Linux, X11 (Wayland
 //! sessions use XWayland); both load their system libraries at run time.
@@ -49,10 +53,12 @@ mod layout;
 mod meter;
 mod multiview;
 mod notices;
+mod output_form;
 mod panels;
 mod picker;
 mod query_form;
 mod save;
+mod settings;
 mod shell;
 mod switching;
 mod text;
@@ -66,6 +72,9 @@ pub use shell::{Opened, Setup, Start};
 
 /// The camera lister the window's source picker uses.
 pub const LIST_CAMERAS: picker::Lister = crate::setup::list_cameras;
+
+/// The audio input lister the window's Settings panel uses.
+pub const LIST_AUDIO: settings::Lister = crate::setup::list_audio_devices;
 
 /// Runs the window on `start` until it is closed, or until `quit` is
 /// requested (a termination signal), which closes it: a studio (its

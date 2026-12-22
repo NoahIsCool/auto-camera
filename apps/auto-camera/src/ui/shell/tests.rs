@@ -1,17 +1,30 @@
 //! Tests of the window's shell: the picker before a studio, and a change
-//! of sources while one runs.
+//! of sources or settings while one runs, with what the operator did in
+//! the window carried across the restart.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use super::*;
-use crate::setup::Camera;
+use crate::setup::{AudioDevices, Camera, Detector, Sound};
 use crate::testing::temp_path;
+use crate::ui::panels;
 use crate::ui::picker::{CANCEL, OPEN};
-use ac_engine::MonitorSettings;
+use ac_director::DirectorMode;
+use ac_engine::{EngineCommand, EngineSnapshot, MonitorSettings, QuerySettings};
 use ac_sources::SourceConfig;
+use ac_switcher::{Transition, TransitionKind};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// No cameras.
 fn none() -> Result<Vec<Camera>, String> {
+    Ok(Vec::new())
+}
+
+/// No audio inputs.
+fn no_audio() -> AudioDevices {
     Ok(Vec::new())
 }
 
@@ -25,24 +38,135 @@ fn harness(shell: Shell) -> Harness<'static, Shell> {
 /// A folder of its own for one test's studio file, removed when dropped.
 struct Folder(PathBuf);
 
+impl Folder {
+    /// A new folder named after `name`.
+    fn new(name: &str) -> Self {
+        let dir = temp_path(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-#[test]
-fn without_a_studio_the_picker_writes_one_and_opens_it() {
-    let dir = Folder(temp_path("shell-first-run"));
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let studio = dir.0.join("show.toml");
-    let setup = Setup {
-        studio: studio.clone(),
+/// How the shell opens studios in these tests: the window's own studio
+/// file would be `default.toml` in `dir`, which no test that opens another
+/// studio may write.
+fn setup(dir: &Path) -> Setup {
+    Setup {
+        studio: dir.join("default.toml"),
         save_show: None,
         options: None,
         lister: none,
-    };
-    let shell = Shell::new(Start::Picker, setup, QuitSignal::new()).unwrap();
+        audio: no_audio,
+    }
+}
+
+/// The comment the hall's studio file opens with, which the window keeps.
+const COMMENT: &str = "# The hall's studio.\n";
+
+/// Writes a small studio file, `hall.toml`, into `dir`: one test pattern,
+/// one prompt, no detector, opening with [`COMMENT`]. Returns its path.
+fn studio_file(dir: &Path) -> PathBuf {
+    let mut config = StudioConfig::with_source(
+        "stage",
+        SourceConfig::Synthetic {
+            width: 160,
+            height: 90,
+            fps: 30.0,
+            subjects: 0,
+        },
+    );
+    config.output.width = 160;
+    config.output.height = 90;
+    config.monitors = MonitorSettings::disabled();
+    config
+        .queries
+        .push(QuerySettings::new("Speaker", "a person"));
+    let path = dir.join("hall.toml");
+    let text = format!("{COMMENT}{}", toml::to_string(&config).unwrap());
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// The studio file at `path` as a launch opens it, with no show target;
+/// the demo when `demo`.
+fn opened(path: &Path, demo: bool) -> Start {
+    let loaded = StudioConfig::load_with_warnings(path).unwrap();
+    Start::Studio(Box::new(Opened::new(loaded, Err("no target".into()), demo)))
+}
+
+/// A window on the studio file `hall.toml` written into `dir`, with its
+/// path.
+fn hall(dir: &Path) -> (Harness<'static, Shell>, PathBuf) {
+    let path = studio_file(dir);
+    let shell = Shell::new(opened(&path, false), setup(dir), QuitSignal::new()).unwrap();
+    let mut h = harness(shell);
+    h.run_steps(2);
+    (h, path)
+}
+
+/// The running studio's app.
+fn app<'a>(h: &'a mut Harness<'_, Shell>) -> &'a mut OperatorApp {
+    &mut h.state_mut().studio.as_mut().expect("a studio runs").app
+}
+
+/// Does in the window what no studio file holds: a second prompt, the
+/// director on Auto, a dip of a second and a half, and a stream address
+/// typed into the Output panel.
+fn operate(h: &mut Harness<'_, Shell>) {
+    let handle = app(h).handle();
+    for command in [
+        EngineCommand::AddQuery {
+            name: "Drummer".into(),
+            prompt: "a drummer".into(),
+            presets: None,
+            literal: false,
+        },
+        EngineCommand::SetDirectorMode {
+            mode: DirectorMode::Auto,
+        },
+        EngineCommand::SetTransition {
+            transition: Transition {
+                kind: TransitionKind::Dip,
+                duration: 1.5,
+            },
+        },
+    ] {
+        handle.send(command).unwrap();
+    }
+    app(h).console_mut().output_form().rtmp_url = TYPED.into();
+    app(h).console_mut().query_form().prompt = "half a prom".into();
+    h.run_steps(2);
+}
+
+/// The stream address [`operate`] types into the Output panel.
+const TYPED: &str = "rtmp://typed.example/app/typed-key";
+
+/// The running studio's snapshot once it shows what [`operate`] did;
+/// panics when it never does.
+fn operated(h: &mut Harness<'_, Shell>) -> Arc<EngineSnapshot> {
+    let handle = app(h).handle();
+    let snap = handle.wait_until(Duration::from_secs(10), |s| s.queries.len() == 2);
+    let snap = snap.unwrap_or_else(|| panic!("{:?}", handle.snapshot().queries));
+    let names: Vec<&str> = snap.queries.iter().map(|q| q.name.as_str()).collect();
+    assert_eq!(names, ["Speaker", "Drummer"]);
+    assert_eq!(snap.director.mode, DirectorMode::Auto);
+    assert_eq!(snap.switcher.transition.kind, TransitionKind::Dip);
+    assert_eq!(snap.switcher.transition.duration, 1.5);
+    assert_eq!(app(h).console_mut().query_form().prompt, "half a prom");
+    snap
+}
+
+#[test]
+fn without_a_studio_the_picker_writes_one_and_opens_it() {
+    let dir = Folder::new("shell-first-run");
+    let studio = dir.0.join("default.toml");
+    let shell = Shell::new(Start::Picker, setup(&dir.0), QuitSignal::new()).unwrap();
     assert!(shell.picking() && !shell.running());
     assert_eq!(shell.title(), "Auto Camera · Sources");
     let mut h = harness(shell);
@@ -64,40 +188,25 @@ fn without_a_studio_the_picker_writes_one_and_opens_it() {
             .unwrap()
             .contains("clip.mp4")
     );
+    // No model is installed beside this studio, so its detector was left
+    // off: the window says so once, and the Prompts panel for as long as
+    // none runs.
+    let once = "The detector is off, so prompts will not find anyone yet.";
+    h.get_by_label_contains(once);
+    h.get_by_label(panels::NO_DETECTOR);
+    let steps = (crate::ui::notices::NOTICE_FOR.as_secs_f64() / 0.25) as usize;
+    h.run_steps(steps + 2);
+    assert!(h.query_by_label_contains(once).is_none());
+    h.get_by_label(panels::NO_DETECTOR);
     h.state_mut().shutdown();
 }
 
 #[test]
 fn sources_opens_the_picker_over_a_running_studio_and_cancel_keeps_it() {
-    let dir = Folder(temp_path("shell-sources"));
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let mut config = StudioConfig::with_source(
-        "stage",
-        SourceConfig::Synthetic {
-            width: 160,
-            height: 90,
-            fps: 30.0,
-            subjects: 0,
-        },
-    );
-    config.output.width = 160;
-    config.output.height = 90;
-    config.monitors = MonitorSettings::disabled();
-    let setup = Setup {
-        studio: dir.0.join("show.toml"),
-        save_show: None,
-        options: None,
-        lister: none,
-    };
-    let start = Start::Studio(Box::new(Opened {
-        config,
-        warnings: Vec::new(),
-        show: Err("no target".into()),
-    }));
-    let shell = Shell::new(start, setup, QuitSignal::new()).unwrap();
-    assert!(shell.running() && !shell.picking());
-    let mut h = harness(shell);
-    h.run_steps(2);
+    let dir = Folder::new("shell-sources");
+    let (mut h, path) = hall(&dir.0);
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(h.state().running() && !h.state().picking());
     h.get_by_label(header::SOURCES).click();
     h.run_steps(2);
     assert!(h.state().picking());
@@ -106,6 +215,208 @@ fn sources_opens_the_picker_over_a_running_studio_and_cancel_keeps_it() {
     assert!(!h.state().picking());
     assert!(h.state().running());
     // Nothing was written.
-    assert!(!dir.0.join("show.toml").exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(!dir.0.join("default.toml").exists());
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn settings_change_the_open_studio_and_keep_what_the_operator_did() {
+    let dir = Folder::new("shell-settings");
+    let (mut h, path) = hall(&dir.0);
+    operate(&mut h);
+    h.get_by_label(header::SETTINGS).click();
+    h.run_steps(2);
+    assert!(h.state().settings.is_some());
+    h.get_by_label(settings::UNCHANGED);
+    h.state_mut().settings.as_mut().unwrap().output.fps = 25;
+    h.run_steps(2);
+    h.get_by_label(settings::APPLY).click();
+    h.run_steps(2);
+    assert!(h.state().settings.is_none(), "{:?}", h.state());
+    assert!(h.state().running());
+    // The open studio's file was written, not the window's default one, and
+    // only where it changed.
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(COMMENT), "{text}");
+    assert!(text.contains("fps = 25"), "{text}");
+    assert!(
+        !text.contains("Drummer"),
+        "the window's prompts stay its own"
+    );
+    assert!(!dir.0.join("default.toml").exists());
+    // The restarted studio has what the operator did, and what they typed.
+    operated(&mut h);
+    assert_eq!(app(&mut h).console_mut().output_form().rtmp_url, TYPED);
+
+    // A stream address stored in Settings is the one the Output panel shows
+    // from then on.
+    h.get_by_label(header::SETTINGS).click();
+    h.run_steps(2);
+    let stored = "rtmp://stored.example/app/stored-key";
+    h.state_mut().settings.as_mut().unwrap().output.stream = stored.into();
+    h.run_steps(2);
+    h.get_by_label(settings::APPLY).click();
+    h.run_steps(2);
+    assert!(h.state().settings.is_none(), "{:?}", h.state());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&format!("rtmp_url = \"{stored}\"")), "{text}");
+    operated(&mut h);
+    assert_eq!(app(&mut h).console_mut().output_form().rtmp_url, stored);
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn sources_write_the_open_studio_and_keep_what_the_operator_did() {
+    let dir = Folder::new("shell-named-sources");
+    let (mut h, path) = hall(&dir.0);
+    operate(&mut h);
+    h.get_by_label(header::SOURCES).click();
+    h.run_steps(2);
+    let video = dir.0.join("clip.mp4");
+    std::fs::write(&video, b"x").unwrap();
+    h.state_mut().picker.as_mut().unwrap().path = video.display().to_string();
+    h.run_steps(2);
+    h.get_by_label(OPEN).click();
+    h.run_steps(2);
+    assert!(!h.state().picking(), "{:?}", h.state());
+    // The new source runs, in the studio file that was open.
+    assert_eq!(h.state().title(), "Auto Camera · clip");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(COMMENT), "{text}");
+    assert!(text.contains("clip.mp4"), "{text}");
+    assert!(!dir.0.join("default.toml").exists());
+    let snap = operated(&mut h);
+    assert_eq!(snap.sources.len(), 1);
+    assert_eq!(app(&mut h).console_mut().output_form().rtmp_url, TYPED);
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn a_change_that_does_not_load_or_start_leaves_everything_as_it_was() {
+    let dir = Folder::new("shell-failed-apply");
+    let (mut h, path) = hall(&dir.0);
+    operate(&mut h);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let ctx = h.ctx.clone();
+    let now = setup::current_settings(&before, &dir.0);
+
+    // Settings that do not fit the studio are refused before anything
+    // stops: a test pattern has no video sound.
+    let wanted = setup::Settings {
+        sound: Sound::Video,
+        ..now.clone()
+    };
+    let why = h
+        .state_mut()
+        .open(&Change::Settings(wanted), &ctx)
+        .unwrap_err();
+    assert!(why.contains("no video file"), "{why}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    operated(&mut h);
+
+    // A detector whose program is not installed loads as a config but does
+    // not start: the file is put back and the studio runs again as it was.
+    let wanted = setup::Settings {
+        detector: Detector::Sam,
+        ..now
+    };
+    let why = h
+        .state_mut()
+        .open(&Change::Settings(wanted), &ctx)
+        .unwrap_err();
+    assert!(why.starts_with("the studio did not start"), "{why}");
+    assert!(why.ends_with("the studio runs as it was."), "{why}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(h.state().running());
+    h.run_steps(2);
+    operated(&mut h);
+    assert_eq!(app(&mut h).console_mut().output_form().rtmp_url, TYPED);
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn a_studio_that_stopped_restarts_on_a_change_and_says_what_it_lost() {
+    let dir = Folder::new("shell-stopped");
+    let (mut h, path) = hall(&dir.0);
+    operate(&mut h);
+    operated(&mut h);
+    // The engine stops behind the window, as after a failure it cannot
+    // recover from: it no longer answers, so its show cannot be asked for.
+    h.state_mut().shutdown();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mut wanted = setup::current_settings(&before, &dir.0);
+    wanted.output.fps = 25;
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&Change::Settings(wanted), &ctx).unwrap();
+    h.run_steps(2);
+    // The change is applied and a new engine runs, on the file's own
+    // prompts; the window says what was not kept, and still has what was
+    // typed, which no engine held.
+    let handle = app(&mut h).handle();
+    let snap = handle
+        .wait_until(Duration::from_secs(10), |s| s.running)
+        .expect("the new engine runs");
+    let names: Vec<&str> = snap.queries.iter().map(|q| q.name.as_str()).collect();
+    assert_eq!(names, ["Speaker"]);
+    assert_eq!(snap.director.mode, DirectorMode::Suggest);
+    h.get_by_label_contains(restart::NOT_CARRIED);
+    assert_eq!(app(&mut h).console_mut().output_form().rtmp_url, TYPED);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("fps = 25"));
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn a_failed_apply_stays_in_the_form_with_the_reason() {
+    let dir = Folder::new("shell-form-error");
+    let (mut h, path) = hall(&dir.0);
+    h.get_by_label(header::SETTINGS).click();
+    h.run_steps(2);
+    h.state_mut().settings.as_mut().unwrap().output.fps = 25;
+    // The file is spoilt behind the form's back.
+    let spoilt = "this is = = not a studio\n";
+    std::fs::write(&path, spoilt).unwrap();
+    h.run_steps(2);
+    h.get_by_label(settings::APPLY).click();
+    // The form grows by the reason's line and is centred again: let it
+    // settle before the next click.
+    h.run_steps(4);
+    assert!(h.state().settings.is_some(), "the form stays open");
+    h.get_by_label_contains("not valid TOML");
+    h.get_by_label(settings::CANCEL);
+    assert!(h.state().running(), "the studio behind it runs on");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), spoilt);
+    h.get_by_label(settings::CANCEL).click();
+    h.run_steps(2);
+    assert!(h.state().settings.is_none());
+    h.state_mut().shutdown();
+}
+
+#[test]
+fn the_demo_and_a_json_studio_are_not_changed_from_the_window() {
+    let dir = Folder::new("shell-locked");
+    let path = studio_file(&dir.0);
+    let loaded = StudioConfig::load_with_warnings(&path).unwrap();
+    let file =
+        |loaded: &LoadedConfig, demo| Opened::new(loaded.clone(), Err("-".into()), demo).file;
+    assert_eq!(file(&loaded, false), Ok(path.clone()));
+    assert_eq!(file(&loaded, true), Err(DEMO_LOCKED.into()));
+    let json = LoadedConfig {
+        studio: dir.0.join("hall.json"),
+        ..loaded
+    };
+    assert_eq!(file(&json, false), Err(JSON_LOCKED.into()));
+
+    let shell = Shell::new(opened(&path, true), setup(&dir.0), QuitSignal::new()).unwrap();
+    let mut h = harness(shell);
+    h.run_steps(2);
+    for button in [header::SOURCES, header::SETTINGS] {
+        assert!(h.get_by_label(button).accesskit_node().is_disabled());
+    }
+    assert!(h.state_mut().new_picker().is_none());
+    assert_eq!(
+        h.state_mut().new_settings().unwrap_err(),
+        DEMO_LOCKED.to_owned()
+    );
     h.state_mut().shutdown();
 }

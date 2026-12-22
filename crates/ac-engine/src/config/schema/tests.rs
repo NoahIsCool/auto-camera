@@ -1,6 +1,7 @@
 //! Tests for the `schema` key: reading the current version, a file without
 //! the key, versions this build does not know, the migration hook (with
-//! steps of a pretend schema 3), and studio files on disk.
+//! steps of a pretend schema 3), studio files on disk, and errors that
+//! never quote a stream address.
 
 use std::path::PathBuf;
 
@@ -230,4 +231,111 @@ fn every_example_config_declares_this_schema() {
         seen += 1;
     }
     assert!(seen >= 3, "{seen} example configs");
+}
+
+/// A stream key no error may show.
+const KEY: &str = "sk-live-4242";
+
+/// The error of reading a studio whose `[output]` table is `output`,
+/// checked not to show the stream key or its server.
+fn output_error(output: &str, json: bool) -> String {
+    let text = if json {
+        format!("{{\"schema\": 1, \"output\": {{{output}}}}}")
+    } else {
+        format!("{}\n[output]\n{output}\n", studio("schema = 1"))
+    };
+    let msg = StudioConfig::parse(&text, json).unwrap_err();
+    assert!(!msg.contains(KEY), "the key is shown: {msg}");
+    assert!(!msg.contains("live.example"), "the server is shown: {msg}");
+    msg
+}
+
+#[test]
+fn a_broken_stream_address_line_never_shows_the_key() {
+    // The quote is not closed: the parser quotes the whole line.
+    let msg = output_error(
+        &format!("rtmp_url = \"rtmp://live.example.com/app/{KEY}"),
+        false,
+    );
+    assert!(msg.contains("line 10"), "the place stays: {msg}");
+    assert!(msg.contains("rtmp_url = <redacted>"), "{msg}");
+    // Neither quotes nor a scheme: the key's line is still hidden.
+    let msg = output_error(&format!("rtmp_url = live.example.com/app/{KEY}"), false);
+    assert!(msg.contains("rtmp_url = <redacted>"), "{msg}");
+    // A value of the wrong type, and one cut short.
+    output_error(
+        &format!("rtmp_url = [\"rtmps://live.example.com/{KEY}\"]"),
+        false,
+    );
+    output_error(
+        &format!("rtmp_url = 'rtmp://live.example.com/app/{KEY}"),
+        false,
+    );
+}
+
+#[test]
+fn an_address_under_another_key_is_hidden_too() {
+    // A key with a space in it is hidden up to the closing quote.
+    let msg = output_error(
+        &format!("width = \"rtmp://live.example.com/app/my {KEY}\""),
+        false,
+    );
+    assert!(msg.contains("width = \"rtmp://<redacted>\""), "{msg}");
+    assert!(msg.contains("line 10"), "{msg}");
+    // A mistyped key name, with the address in capitals.
+    let msg = output_error(
+        &format!("rtmp_urll = \"RTMPS://live.example.com/app/{KEY}\""),
+        false,
+    );
+    assert!(msg.contains("RTMPS://<redacted>"), "{msg}");
+    // JSON: serde names the unexpected value.
+    let msg = output_error(
+        &format!("\"width\": \"rtmp://live.example.com/app/{KEY}\""),
+        true,
+    );
+    assert!(msg.contains("rtmp://<redacted>"), "{msg}");
+    output_error(
+        &format!("\"rtmp_url\": [\"rtmp://live.example.com/app/{KEY}\"]"),
+        true,
+    );
+}
+
+#[test]
+fn only_stream_addresses_are_taken_out_of_a_message() {
+    for plain in [
+        "",
+        "unknown field `rtmp_urll`, expected one of `width`, `rtmp_url`, `record_path`",
+        "missing field `rtmp_url`",
+        "the rtmp server said no\n  | at line 3\n",
+        "TOML parse error at line 3, column 9\n  |\n3 | width = \"wide\"\n  |         ^\n",
+    ] {
+        assert_eq!(without_secrets(plain), plain);
+    }
+    let cases = [
+        (
+            "cannot reach rtmp://host/app/key: refused",
+            "cannot reach rtmp://<redacted> refused",
+        ),
+        ("at `rtmps://host/app/key`", "at `rtmps://<redacted>`"),
+        ("3 | rtmp_url=\"x y\"  # main", "3 | rtmp_url= <redacted>"),
+        ("{\"rtmp_url\" : \"x\"}", "{\"rtmp_url\" : <redacted>"),
+        ("'rtmp_url' = 'x'", "'rtmp_url' = <redacted>"),
+        (
+            "string \"rtmp://h/a/k\\\"ey more\", expected u32",
+            "string \"rtmp://<redacted>\", expected u32",
+        ),
+        ("\"rtmp://h/a/never closed", "\"rtmp://<redacted>"),
+        (
+            "two: rtmp://a/b and Rtmp://c/d\nrtmp://e/f",
+            "two: rtmp://<redacted> and Rtmp://<redacted>\nrtmp://<redacted>",
+        ),
+        (
+            "rtmp rtmps rtmp:/ rtmp://",
+            "rtmp rtmps rtmp:/ rtmp://<redacted>",
+        ),
+        ("ключ rtmp://h/ключ ок", "ключ rtmp://<redacted> ок"),
+    ];
+    for (message, want) in cases {
+        assert_eq!(without_secrets(message), want, "{message}");
+    }
 }

@@ -25,11 +25,32 @@ With no `--config`, the app opens `config/show.toml` (not in git: each
 machine has its own). If it is missing, the window opens on the source
 picker: choose a video file (Choose…, a typed path, or drop it on the
 window) or tick the cameras macOS lists, and Open studio writes
-`config/show.toml` from `config/file-source.example.toml` and starts. The
-header's **Sources…** button opens the same picker later, to switch to
-another file or set of cameras (it restarts the studio, so it is off while
-the output is live). The picker only rewrites the `[[sources]]` of
-`config/show.toml`; queries, detector and output stay as you edited them.
+`config/show.toml` from `config/file-source.example.toml` and starts.
+
+You never need to edit that file: everything an operator chooses is in the
+window's header.
+
+- **Sources…** opens the same picker later, to switch to another file or
+  set of cameras.
+- **Settings…** sets where program sound comes from (the video's own
+  sound, a soundboard or microphone picked from the audio inputs macOS
+  lists, an audio file, or none), the detector (none, OWLv2 or SAM 3.1; one
+  this machine cannot run is greyed with the reason) and the output
+  (picture size, frame rate, video bitrate, encoder, and the stream address
+  and recording file, which are then remembered).
+
+Both write the studio file that is open (`config/show.toml`, or the one
+given with `--config`), changing only what they are about and keeping the
+rest of it, comments included. Applying restarts the studio, so both are
+off while the output is live; the prompts you added, the director's mode,
+the transition and what you typed in the Output panel are carried over the
+restart. If the changed studio does not start, the file is put back and the
+studio runs on as it was. The demo studio (`--demo`) is not changed from
+the window. When a new studio is made on a machine without the detector's
+model files, its detector is left off: the window says so once, and the
+Prompts panel says "No detector is running" until one is turned on in
+Settings….
+
 `--check` lists anything missing; a headless run without the file says how
 to make one and stops. Nothing ever falls back to the demo. The first run after a build spends
 2 to 3 minutes on the detector's CoreML compile ("preparing detector").
@@ -59,8 +80,8 @@ cargo run -p auto-camera -- --demo           # operator window on the demo studi
 
 The window is always dark and set in Inter, laid out after broadcast
 switchers (vMix, ATEM Software Control, OBS) and sized for an operator
-sitting back from the screen. A header bar carries Save show and the tally
-lamps: the director's mode, ON AIR
+sitting back from the screen. A header bar carries Sources…, Settings…,
+Save show and the tally lamps: the director's mode, ON AIR
 (red while the stream is connected, amber while it connects, reconnects,
 stalls or is down) and REC, each with the time the output has run, and
 the studio clock; if the engine stops, a red banner says nothing is going
@@ -624,8 +645,12 @@ every input (`audio_inputs`: `id`, `name`, `program`, `correction_ppm`,
 On the Mac the board is an input of `kind = "device"`: its USB audio
 interface is a CoreAudio device, and so is anything else with a CoreAudio
 driver (a Dante Virtual Soundcard, an AVB or MADI interface). It is named
-by its CoreAudio UID, which stays the same when it is replugged and which
-`--list-audio-devices` prints for every input device, ready to paste:
+by its CoreAudio UID, which stays the same when it is replugged. In the
+window, **Settings…**, Sound lists the input devices with their channels
+and rate and writes this entry for the one you pick, with the two channels
+that make left and right, so the UID is never typed. For a studio file
+written by hand, `--list-audio-devices` prints it for every input device,
+ready to paste:
 
 ```sh
 cargo run --release -p auto-camera --features coreaudio -- --list-audio-devices
@@ -637,7 +662,8 @@ cargo run --release -p auto-camera --features coreaudio -- --list-audio-devices
     uid = "BuiltInMicrophoneDevice"
   SQ: 32 input channels at 48000 Hz
     uid = "AppleUSBAudioEngine:Allen&Heath:SQ:1A2B3C:1"
-Copy a device's uid line into its [[audio_inputs]] entry, with kind = "device".
+The window's Settings... lists these devices and stores the one you pick.
+For a studio file written by hand, copy a device's uid line into its [[audio_inputs]] entry, with kind = "device".
 ```
 
 ```toml

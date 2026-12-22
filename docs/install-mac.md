@@ -54,9 +54,46 @@ before using them.
 
 ## First run
 
-The app opens `config/show.toml`, your own studio, which you make once
-from one of the example configs (it is not in git: each machine has its
-own). Without it the app says how to make one and stops.
+```sh
+target/release/auto-camera
+target/release/auto-camera --demo     # demo studio: no camera or model
+```
+
+The first time, the window asks what to film: choose a video file
+(Choose…, a typed path, or drop it on the window) or tick the cameras macOS
+lists, and press Open studio. That makes `config/show.toml`, your own
+studio, which the app opens from then on (it is not in git: each machine
+has its own). You never need to edit it. Everything an operator chooses is
+in the window's header:
+
+- **Sources…**: another video file, or another set of cameras.
+- **Settings…**, Sound: where program sound comes from. Pick the soundboard
+  (or a microphone) from the list of audio inputs, and for a board that
+  sends more than two channels, the two that carry the main mix; or use the
+  video's own sound, an audio file, or none.
+- **Settings…**, Detector: none, OWLv2 (fast; people and objects) or
+  SAM 3.1 (slower; understands longer descriptions). One this Mac cannot
+  run is greyed, with the reason: run the installer again to get it.
+- **Settings…**, Output: picture size, frame rate, video bitrate, encoder,
+  and the stream address and recording file, which are remembered from
+  then on. The stream address is hidden as you type, since it ends in your
+  stream key.
+
+Sources… and Settings… restart the studio, so both are off while the
+output is live. Your prompts, the director's mode, the transition and what
+you typed in the Output panel are kept across the restart, and a change
+that does not start leaves the studio as it was.
+
+The demo is a synthetic camera with three moving subjects, so it shows the
+window, the switcher and the director without any setup. It is not changed
+from the window.
+
+`target/release/auto-camera --check` lists every missing file, tool or
+folder without starting anything, and exits 2 when there is a problem.
+
+A studio file can hold more than the window sets (tuning for the tracker,
+the framing and the director). The examples explain every key, for anyone
+who wants to write one by hand and open it with `--config`:
 
 | Config | For |
 |---|---|
@@ -64,21 +101,8 @@ own). Without it the app says how to make one and stops.
 | [`config/capture.example.toml`](../config/capture.example.toml) | cameras and capture cards |
 | [`config/sam3-sidecar.example.toml`](../config/sam3-sidecar.example.toml) | a video file, SAM 3.1 |
 
-```sh
-cp config/file-source.example.toml config/show.toml   # then set `path` to your video
-target/release/auto-camera --check
-target/release/auto-camera
-target/release/auto-camera --demo     # demo studio: no camera or model
-```
-
-The demo is a synthetic camera with three moving subjects, so it shows the
-window, the switcher and the director without any setup.
-
-`--check` lists every missing file, tool or folder without starting
-anything, and exits 2 when there is a problem. `--list-audio-devices` lists
-the board's CoreAudio inputs and their UIDs for `kind = "device"` audio
-inputs. The README's "Studio configuration", "Cameras and capture devices"
-and "Readiness check" sections cover the rest.
+The README's "Studio configuration", "Cameras and capture devices" and
+"Readiness check" sections cover the rest.
 
 ## macOS permissions
 
