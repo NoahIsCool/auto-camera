@@ -407,3 +407,146 @@ fn a_close_request_while_recording_asks_and_the_engine_keeps_running() {
     let size = std::fs::metadata(&path).map_or(0, |m| m.len());
     assert!(size > 0, "the recording was finished");
 }
+
+/// A real-time clock whose sleeps can be held. An engine on it hangs, as
+/// one stuck in a call that does not return, from when it next waits for
+/// its tick until the clock is let go; its last snapshot stays as it was.
+#[derive(Debug, Default)]
+struct Holdable {
+    /// The real time behind it.
+    real: ac_sources::WallClock,
+    /// Whether sleeps are held, and whether the engine thread is in one.
+    held: std::sync::Mutex<(bool, bool)>,
+    /// Told when either changes.
+    changed: std::sync::Condvar,
+}
+
+impl Holdable {
+    /// Holds every sleep from now on, and returns once the engine thread
+    /// is held in one; or lets them all go.
+    fn hold(&self, hold: bool) {
+        let mut state = self.held.lock().unwrap();
+        state.0 = hold;
+        self.changed.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hold && !state.1 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the engine thread never waited");
+            state = self.changed.wait_timeout(state, left).unwrap().0;
+        }
+    }
+}
+
+impl ac_sources::Clock for Holdable {
+    fn now(&self) -> Duration {
+        self.real.now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        let engine = std::thread::current().name() == Some("ac-engine");
+        let mut state = self.held.lock().unwrap();
+        while state.0 {
+            if engine && !state.1 {
+                state.1 = true;
+                self.changed.notify_all();
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+        if engine {
+            state.1 = false;
+        }
+        drop(state);
+        self.real.sleep(duration);
+    }
+}
+
+#[test]
+fn an_engine_that_hangs_is_said_to_have_stopped_responding_until_it_answers_again() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use watchdog::{STALLED, STALLED_AFTER};
+    let config = small_studio();
+    let clock = std::sync::Arc::new(Holdable::default());
+    let options = EngineOptions {
+        clock: clock.clone(),
+        ..EngineOptions::default()
+    };
+    let mut app = OperatorApp::new(start(&config, options), &config);
+    let notes = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = notes.clone();
+    app.log = Box::new(move |n| sink.borrow_mut().push(n.to_owned()));
+    // The window's own clock, which only the test moves.
+    let time = Rc::new(std::cell::Cell::new(Instant::now()));
+    let reading = time.clone();
+    app.now = Box::new(move || reading.get());
+    let later = |by: Duration| time.set(time.get() + by);
+    let handle = app.handle();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, app: &mut OperatorApp| app.frame(ui), app);
+    h.run_steps(2);
+    assert!(h.query_by_label(STALLED).is_none());
+
+    // A running engine with frames far apart: every frame sees a new
+    // snapshot, so nothing is raised however much time went by.
+    for _ in 0..3 {
+        let seen = handle.snapshot().tick;
+        handle
+            .wait_until(Duration::from_secs(10), |s| s.tick > seen)
+            .expect("the engine ticks");
+        later(Duration::from_secs(60));
+        h.step();
+        assert!(h.query_by_label(STALLED).is_none());
+    }
+    assert!(notes.borrow().is_empty(), "{:?}", notes.borrow());
+
+    // The engine hangs: its last snapshot still says that it runs.
+    clock.hold(true);
+    let hung = handle.snapshot();
+    assert!(hung.running);
+    h.step();
+    assert!(
+        h.query_by_label(STALLED).is_none(),
+        "not on the first frame"
+    );
+    later(STALLED_AFTER);
+    h.step();
+    assert!(h.query_by_label(STALLED).is_none(), "nor at two seconds");
+    later(Duration::from_millis(1));
+    h.step();
+    h.get_by_label(STALLED);
+    assert_eq!(handle.snapshot().tick, hung.tick, "nothing new came");
+    // It stays, and is noted once, however long it lasts.
+    later(Duration::from_secs(3600));
+    h.run_steps(3);
+    h.get_by_label(STALLED);
+    let noted = notes.borrow().clone();
+    let [stalled] = noted.as_slice() else {
+        panic!("{noted:?}");
+    };
+    assert!(stalled.contains("stopped responding"), "{stalled}");
+    // The window itself still answers: the header is drawn under it.
+    h.get_by_label(crate::ui::save::SAVE_SHOW);
+
+    // The engine comes back: the banner goes with the next snapshot.
+    clock.hold(false);
+    handle
+        .wait_until(Duration::from_secs(10), |s| s.tick > hung.tick)
+        .expect("the engine ticks again");
+    h.step();
+    assert!(h.query_by_label(STALLED).is_none());
+    let noted = notes.borrow().clone();
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    assert!(noted[1].contains("responding again"), "{noted:?}");
+
+    // An engine that is shut down has stopped, which is the console's to
+    // say: no stall, however long its last snapshot stays.
+    h.state_mut().shutdown();
+    later(Duration::from_secs(60));
+    h.run_steps(2);
+    later(Duration::from_secs(60));
+    h.run_steps(2);
+    assert!(h.query_by_label(STALLED).is_none());
+    h.get_by_label(crate::ui::header::STOPPED_BANNER);
+    assert_eq!(notes.borrow().len(), 2, "{:?}", notes.borrow());
+}

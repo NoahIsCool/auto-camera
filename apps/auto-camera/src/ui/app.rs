@@ -30,13 +30,22 @@
 //! platform, or one that cannot start or ends early) is noted on stderr and
 //! in the log once, from the output view ([`crate::awake::SessionNotes`]).
 //!
+//! An engine that hangs publishes nothing, so its last snapshot would be
+//! drawn as if live for good. The app therefore times the snapshots it
+//! reads ([`watchdog`]): when the newest has stayed the same for over two
+//! seconds while it says the engine runs, a red banner across the top of
+//! the window says that the engine has stopped responding, until a new
+//! snapshot comes; both changes are noted on stderr and in the log.
+//!
 //! Closing the window shuts the engine down, which finishes a running
 //! recording before the process exits; while the output is live the
 //! console asks first ([`super::close_guard`]). A termination signal
 //! (Ctrl-C in the terminal, `SIGTERM`, `SIGHUP`; [`crate::signals`]) closes
 //! the window the same way, without asking.
 
-use std::time::Duration;
+mod watchdog;
+
+use std::time::{Duration, Instant};
 
 use ac_engine::{
     CommandReply, Engine, EngineCommand, EngineHandle, PendingReply, Show, StudioConfig,
@@ -49,6 +58,7 @@ use super::save::ShowSaver;
 use crate::awake::{self, SessionNotes};
 use crate::show::ShowTarget;
 use crate::signals::QuitSignal;
+use watchdog::Watchdog;
 
 /// Repaint interval while running (about 30 Hz, the monitor rate).
 const REPAINT: Duration = Duration::from_millis(30);
@@ -77,6 +87,11 @@ pub struct OperatorApp {
     log: Box<dyn FnMut(&str)>,
     /// Writes the shows Save show exports.
     saver: ShowSaver,
+    /// Says when the engine has stopped responding.
+    watchdog: Watchdog,
+    /// The time now, for the watchdog: the system's monotonic clock;
+    /// tests give readings of their own.
+    now: Box<dyn Fn() -> Instant>,
 }
 
 impl std::fmt::Debug for OperatorApp {
@@ -101,6 +116,8 @@ impl OperatorApp {
             awake: SessionNotes::default(),
             log: Box::new(awake::log),
             saver: ShowSaver::default(),
+            watchdog: Watchdog::default(),
+            now: Box::new(Instant::now),
         }
     }
 
@@ -236,6 +253,13 @@ impl OperatorApp {
         }
         if let Some(note) = self.awake.note(&snap.output.keep_awake) {
             (self.log)(&note);
+        }
+        if let Some(change) = self.watchdog.observe(snap.tick, snap.running, (self.now)()) {
+            (self.log)(&change.note());
+        }
+        if self.watchdog.stalled() {
+            // Above the console, which draws the last snapshot as ever.
+            watchdog::banner(ui);
         }
         for command in self.console.frame(ui, &snap, raised, quitting) {
             self.post(command);

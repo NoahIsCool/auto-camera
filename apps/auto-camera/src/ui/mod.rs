@@ -4,7 +4,10 @@
 //! frame is drawn from the newest [`ac_engine::EngineSnapshot`], and every
 //! operator action becomes an [`ac_engine::EngineCommand`]. The engine
 //! thread owns all studio state, so the window can never disagree with
-//! what is on air; at worst it is one snapshot behind.
+//! what is on air; at worst it is one snapshot behind. When no snapshot
+//! follows at all (an engine that hangs), the window says so itself: the
+//! app times the snapshots it draws and puts a red banner across the top
+//! once the newest has stayed the same for two seconds ([`app`]).
 //!
 //! The code is split so that everything but the drawing is testable
 //! without a window: [`layout`] (tile grid and monitor geometry), [`keys`]

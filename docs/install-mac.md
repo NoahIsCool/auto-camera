@@ -156,6 +156,12 @@ detector to be ready.
 
 ## When something goes wrong
 
+- **"The engine has stopped responding"** in a red banner across the top
+  of the window: the pictures have frozen and nothing new is going out.
+  Quit (Cmd-Q) and start Auto Camera again. Closing can take up to half a
+  minute this once, while Auto Camera waits for the engine to let go of the
+  recording. If the banner goes away by itself, the engine was only held up
+  for a moment and is running again.
 - **"The studio did not open"** or **"The studio did not start"** in the
   window: the card says why, in a grey box, and offers what can be done
   about it. Settings… turns the detector off or chooses another when the

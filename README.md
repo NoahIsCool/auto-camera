@@ -100,7 +100,9 @@ Save show and the tally lamps: the director's mode, ON AIR
 (red while the stream is connected, amber while it connects, reconnects,
 stalls or is down) and REC, each with the time the output has run, and
 the studio clock; if the engine stops, a red banner says nothing is going
-out. Below it are the preview (green) and program (red) monitors, each
+out, and if it stops responding (the picture freezes while everything
+still looks live), a red banner across the top says so within two seconds,
+until it answers again. Below it are the preview (green) and program (red) monitors, each
 framed in its tally colour with the shot name laid over the picture, with
 the transition (Cut, Mix,
 Dip and its rate), CUT and AUTO (lit red while a transition runs) and a
