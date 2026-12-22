@@ -80,7 +80,7 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, in two rounds, all in `ac-subjects` (the reasons are in the
+Changed since, in three rounds, all in `ac-subjects` (the reasons are in the
 module docs of `associate`, `associate/admit`, `associate/reidentify`,
 `associate/bystanders` and `scores`).
 
@@ -123,11 +123,11 @@ runs showed two more causes:
    back by its better score when it was found again: two subjects made
    and two retired for one walk past a guitar.
 
-The second round (the head of the branch):
+The second round (`c2ee0c8`):
 
 - **Another prompt's slot is only for a thing that has been there**: found
   by three looks running (`STEADY_LOOKS`), where it stands or as it walks.
-  A candidate of the subject's own prompt still needs only the better
+  A candidate of the subject's own prompt still needed only the better
   score, and room or a free slot is still taken at once.
 - **A lost subject is expected back** for `reidentify_s` (four seconds):
   its slot goes only to what may be its own thing (of its prompt and size,
@@ -139,44 +139,114 @@ The second round (the head of the branch):
   those four seconds (`RetireReason::Unconfirmed`) unless it is found
   again where it was, as the same subject.
 
-The price of the first of these: someone who walks onto a stage whose
-slots are all held by *other prompts'* things gets their subject with the
-third look that finds them, two seconds after the first at one look a
-second. Whether two looks would do is to be measured on the Mac. Left as
-it is, and written down in `associate/reidentify.rs` under "Limits": a
-microphone in a hand that passes one on a stand at the same height can
-trade subjects with it, because position is all the store has.
+The runs again on the Mac, on `c2ee0c8` (2,626 tests passed there; a look
+still 0.20 s):
 
-Checked in the cloud: every rule switched off in turn fails a test (118
-single changes), the measured stage is rebuilt in
-`associate/tests/crowded.rs`, and a batch of 300 boxes costs about a
-millisecond in a release build. **The run on the Mac with the head is the
-proof that counts and is still to come.** Reasoned, not tuned on footage:
-the narrowest bearer (2% of the frame's width) and a hand's lift (8% of
-its height) in `associate/reidentify.rs`, and the three looks. Seen once
-and not looked into: "a person playing drums" matched nobody in one pass
-of the band clip with Look closer on.
+| Run | `e2c2df7` | `b5149b0` | `c2ee0c8` |
+| --- | --- | --- | --- |
+| Sermon, Look closer on | 63 and 51 | 21 and 9 | 23 and 11 (again: 22 and 10, 22 and 10) |
+| Sermon, Look closer off | 53 and 41 | 34 and 22 | 25 and 13 |
+| Sermon, 16 slots | 56 and 40 | 41 and 25 | 38 and 22 |
+| Band, Look closer on | 25 and 13 | 29 and 17 | 16 and 4 (again: 23 and 11, 17 and 5) |
+| Band, Look closer off | 19 and 7 | 22 and 10 | 12 and 0 |
 
-A second independent review, of this second round, found no crash and
-nothing that the round made worse, and these gaps, **open in this commit
-and next to be fixed**. They show on a stage where small things without
-a tracker are found by fewer than about four looks in five; with
-everything found at that rate or better it measured no churn at all.
+Read these with care: the same build and settings gave 16, 17 and 23
+subjects on the band clip, because the detector is ready at a slightly
+different moment each run and its looks fall on other frames. A few
+subjects between two single runs mean nothing. What the events and the
+detector's own numbers showed (the Mac also logged how often each thing
+was found):
 
-- A better-scoring thing of the same prompt that is found on every other
-  look takes the weakest subject's slot on one look, loses it on the next
-  (one look is not a subject), and the two trade the slot for good.
-- A thing standing by that the detector finds only now and then is
-  forgotten after `lost_after_untracked` (3 s; 6 s in a studio) and is
-  then new again: the subject next to it can hop onto it, and it can
-  take a slot kept for a lost subject.
-- A thing left over on its way (a microphone out of reach for one look)
-  stays in the memory and bars the same thing from its own subject at
-  that spot.
-- One look that misses a walk-on starts the count of three again.
-- A score outside 0 to 1 is trusted.
+- Everything that holds a slot and is found by four looks in five or more
+  kept one subject for the whole minute.
+- What is left sits in things found by one to three looks in five (thin
+  or faint boxes), and in the two things that move on the sermon clip:
+  the walking speaker and the microphone in their hand.
+- Each clip is 30 s long and loops. At the loop the speaker jumps across
+  the stage, which costs about two subjects each time and repeats every
+  event one loop later. A service does not do that.
+- A lost subject's slot, kept for it, went on the very next look to
+  something else of its prompt and size that the detector had found for
+  the first time: a stand's microphone for the one in the hand, a faint
+  box beside a guitar while the speaker walked past it (and that cost two
+  more subjects when the guitar came back).
+- Two looks instead of three (`STEADY_LOOKS`) made no difference that
+  could be measured on these clips.
 
-The tests that reproduce them come into the repository with the fixes.
+A second independent review of that round found no crash and nothing it
+made worse, and gaps that show where small things without a tracker are
+found by fewer than about four looks in five. The third round closes
+them.
+
+The third round (the head of the branch):
+
+- **One look takes nobody's slot.** A slot that is somebody's, a
+  subject's that is there or a lost one's that is kept, goes only to a
+  thing that an earlier look had already left over. Before, a
+  better-scoring thing found on every other look took the weakest
+  subject's slot with each look that found it and lost it with the next:
+  two subjects made and two retired every two seconds on a stage where
+  nothing moved. Room and free slots are still taken on the first look.
+- **What stands by is remembered for longer.** A thing that two looks
+  found without a subject is remembered for `retire_after_s` (30 s), not
+  for three seconds, so a stand the detector finds now and then is not
+  new each time: the subject next to it does not hop onto it, and it does
+  not take a slot kept for a lost subject. What a single look found is
+  still forgotten after three seconds (six in a studio).
+- **A thing's own trail does not bar it from its subject**: what was left
+  over on a subject's way is forgotten when the subject is found again.
+- **Steady is three of the latest four looks**, so one look that misses a
+  walk-on does not start their count again.
+- Between two prompts that hold as many subjects, a fair share takes from
+  the one given a subject last. A score above 1 or that is no number is
+  dropped with its box.
+- A headless run's summary says why subjects were retired
+  (`subjects_retired_by` per source), which a build with an added print
+  was needed for on the Mac before.
+
+What this costs someone who walks on: nothing while there is room or a
+free slot. On a stage whose slots are all held by things of their own
+prompt, which they outscore, they are framed with the second look that
+finds them (a second after the first, at one look a second). Where the
+slots are all held by *other prompts'* things, with the third look, or
+the fourth if one look in between missed them.
+
+Known and left as they are, each written down under "Limits" in
+`associate/reidentify.rs` or `associate/bystanders.rs`:
+
+- Position is all the store has. A microphone in a hand that passes one
+  on a stand at the same height can trade subjects with it, and someone
+  who walks up beside a subject that is lost for a moment takes it over.
+- A walk is counted sideways and at one level: someone coming down stairs
+  or towards the camera, or a microphone in the hand of someone walking,
+  is new with every look until it stands still.
+- A thing found by one look and not again within three seconds is new
+  when it turns up again.
+- With `reidentify_s` set to 0 a subject that one look admitted is retired
+  by the next pass that misses it, as before the second round.
+
+Next, if the Mac shows the microphone in the speaker's hand still without
+a subject for long stretches (after `c2ee0c8` it had none on 26 of 58
+passes): when it moves further than the gates follow, its subject stays
+on nothing until the store gives it up, which takes
+`lost_after_untracked` (three seconds; about six in a studio, where it
+follows the detector's cadence). Until then the microphone gets a slot
+only with a look that outscores another microphone's subject. A rule to
+try: an untracked subject that the detector has not found since what may
+be its own thing turned up, steady, gives that thing its slot at once.
+
+Checked in the cloud: every rule switched off or bent in turn fails a
+test (160 single changes), 600 random sequences of looks keep the rules
+that must hold whatever the detector says (`associate/tests/random.rs`),
+the review's scenarios are tests (`associate/tests/flicker.rs`), and the
+measured stage is rebuilt in `associate/tests/crowded.rs`. **The run on
+the Mac with the head is the proof that counts.** On the Mac,
+`scratch/pr39-run/rerun.sh COMMIT LABEL` builds a commit and repeats all
+the runs above in about 13 minutes. Reasoned, not tuned on footage: the
+narrowest bearer (2% of the frame's width) and a hand's lift (8% of its
+height) in `associate/reidentify.rs`, and the three looks of four. Seen
+once and not looked into: "a person playing drums" matched nobody in one
+pass of the band clip with Look closer on.
 
 To check on the Mac before a show:
 

@@ -63,8 +63,9 @@ pub struct SubjectSettings {
     /// walking on while the tracker loses them), and its slot is kept
     /// for it; a lost subject that only one look of the detector ever
     /// saw is retired after it. `0` turns all of that off: such a
-    /// detection becomes a new subject, and a lost subject's slot is
-    /// free at once. See [`StoreConfig::reidentify_within`].
+    /// detection becomes a new subject, a lost subject's slot is free at
+    /// once, and a small thing that the detector finds now and then is a
+    /// new subject each time. See [`StoreConfig::reidentify_within`].
     pub reidentify_s: f64,
     /// Track observations below this confidence are ignored.
     pub track_min_confidence: f32,

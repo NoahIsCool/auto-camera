@@ -107,11 +107,12 @@ fn it_is_given_up_once_the_subject_is_no_longer_expected_back() {
 }
 
 #[test]
-fn what_may_be_its_own_thing_has_the_slot_at_once() {
+fn what_may_be_its_own_thing_has_the_slot_on_its_second_look() {
     // A guitar turns up where none was, on another level of the stage:
     // further than a lost subject is followed, but of its prompt and
     // size, and not something that stood by while it was found. The
-    // third guitar, carried there, most likely.
+    // third guitar, carried there, most likely. One look may be a fluke
+    // and takes nobody's slot; the second has it.
     let mut s = third_guitar_hidden(StoreConfig::default());
     let mut pass = vec![
         guitars()[0].clone(),
@@ -120,6 +121,8 @@ fn what_may_be_its_own_thing_has_the_slot_at_once() {
     ];
     pass.push(scored("guitar", person(0.9, 0.8), 0.70));
     let ev = s.ingest_detections(t(3.0), &pass);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    let ev = s.ingest_detections(t(4.0), &pass);
     assert!(recovered(&ev).is_empty(), "{ev:?}");
     assert_eq!(retired_for(&ev, RetireReason::Evicted), vec![SubjectId(3)]);
     assert_eq!(created(&ev), vec![SubjectId(4)]);
@@ -139,8 +142,10 @@ fn what_may_be_its_own_thing_has_the_slot_at_once() {
     for other in others {
         let mut s = third_guitar_hidden(StoreConfig::default());
         pass[3] = other;
-        let ev = s.ingest_detections(t(3.0), &pass);
-        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        for now in [3.0, 4.0] {
+            let ev = s.ingest_detections(t(now), &pass);
+            assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        }
     }
 }
 
@@ -190,11 +195,14 @@ fn another_prompts_thing_waits_while_the_slot_is_kept() {
     pass.push(scored("guitar", person(0.9, 0.3), 0.45));
     let ev = s.ingest_detections(t(3.0), &pass);
     assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
-    // "microphone" finds something across the stage: its lost subject's
-    // slot is the one it takes, and both guitars are who they were.
+    // "microphone" finds something across the stage. With the second
+    // look that finds it, its lost subject's slot is the one it takes,
+    // and both guitars are who they were.
     let mut pass = rest.clone();
     pass.push(scored("microphone", person(0.9, 0.3), 0.60));
     let ev = s.ingest_detections(t(4.0), &pass);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    let ev = s.ingest_detections(t(5.0), &pass);
     assert_eq!(retired(&ev), vec![SubjectId(4)]);
     assert_eq!(retired_for(&ev, RetireReason::Evicted), vec![SubjectId(4)]);
     assert_eq!(created(&ev), vec![SubjectId(5)]);
@@ -233,6 +241,10 @@ fn a_free_slot_goes_before_one_that_is_kept() {
     s.ingest_detections(t(1.0), &[a, c, b]);
     let (first, kept, once) = (SubjectId(1), SubjectId(2), SubjectId(3));
     assert!(s.record(first).unwrap().confirmed && !s.record(once).unwrap().confirmed);
+    // Someone turns up on another level, and finds no slot.
+    let newcomer = scored("person", person(0.3, 0.8), 0.5);
+    let ev = s.ingest_detections(t(1.2), std::slice::from_ref(&newcomer));
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
     // The first is lost at 2 s; the third, held a little longer by its
     // tracker, at 2.5 s.
     for (now, held) in [
@@ -249,10 +261,10 @@ fn a_free_slot_goes_before_one_that_is_kept() {
     }
     assert_eq!(s.record(first).unwrap().lost_since, Some(t(2.0)));
     assert_eq!(s.record(once).unwrap().lost_since, Some(t(2.5)));
-    // Someone turns up on another level: they may be either. The slot
-    // that goes is the one nobody is expected back for, although the
-    // other has been lost for longer.
-    let newcomer = scored("person", person(0.3, 0.8), 0.5);
+    // The newcomer is found again: seen before, and left over since
+    // either was last found, they may be either, and may have the slot
+    // kept for the first. The slot that goes is the one nobody is
+    // expected back for, although the other has been lost for longer.
     let ev = s.ingest_detections(t(3.0), &[newcomer]);
     assert_eq!(retired_for(&ev, RetireReason::Evicted), vec![once]);
     assert_eq!(ids(&s), vec![first, kept, SubjectId(4)]);

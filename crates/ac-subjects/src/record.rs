@@ -36,8 +36,9 @@
 //! or re-identified it, the look that admitted it was not the first to
 //! find its thing (it had stood by: [`crate::associate::bystanders`]), or
 //! the operator took it up (placed, pinned or hid it), which needs no
-//! second look. Until then it has less standing than a subject seen
-//! twice:
+//! second look. Being on air is not that: the switcher protects the
+//! subject it shows, and says nothing of whether its thing is there.
+//! Until then it has less standing than a subject seen twice:
 //!
 //! * without a fast tracker, it is lost by the first pass that does not
 //!   find it ([`crate::associate`], phase 7), not after
@@ -49,7 +50,11 @@
 //! A false box that the detector made once is so gone within seconds
 //! instead of half a minute, and costs nobody a slot for longer than a
 //! pass, while a real thing found now and then keeps its number: lost, it
-//! is still found again by the next look at its place.
+//! is still found again by the next look at its place, unless something
+//! that waited has taken its slot. Only what found room or a free slot
+//! starts this way: whatever takes a slot that is somebody's had been
+//! seen before, and its subject is confirmed from the start
+//! ([`crate::associate::admit`], "One look takes nobody's slot").
 //!
 //! # Motion model
 //!

@@ -59,7 +59,7 @@ use std::time::Duration;
 
 use ac_core::{QueryId, Rect, SourceId, SubjectId};
 use ac_media::VideoFrame;
-use ac_subjects::{StoreConfig, StoreError, StoreEvent, SubjectStore};
+use ac_subjects::{RetireReason, StoreConfig, StoreError, StoreEvent, SubjectStore};
 use ac_vision::{TemplateTracker, TemplateTrackerConfig, Tracker};
 
 /// Batches a subject may be missing from, counting the newest, while its
@@ -70,6 +70,40 @@ const VOUCHING_BATCHES: usize = 3;
 /// The longest a subject is vouched for by passes alone, as a multiple of
 /// `max_undetected`.
 const MAX_STRETCH: u32 = 4;
+
+/// Subjects retired, counted by the store's reason. A subject that goes
+/// takes its shots with it, so when shots come and go on a stage where
+/// nothing moves, these say which rule of the store was at work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetiredBy {
+    /// Lost for longer than the retirement delay.
+    pub expired: u64,
+    /// Lost, and the slot taken for a new subject.
+    pub evicted: u64,
+    /// Tracking, and displaced by a newcomer entitled to the slot.
+    pub displaced: u64,
+    /// Seen by the one detector pass that admitted them, and not again.
+    pub unconfirmed: u64,
+    /// Hidden, beyond the number the store keeps set aside.
+    pub hidden_overflow: u64,
+    /// Their query was removed.
+    pub query_removed: u64,
+}
+
+impl RetiredBy {
+    /// Counts one retirement for `reason`.
+    fn count(&mut self, reason: RetireReason) {
+        let counter = match reason {
+            RetireReason::Expired => &mut self.expired,
+            RetireReason::Evicted => &mut self.evicted,
+            RetireReason::Displaced => &mut self.displaced,
+            RetireReason::Unconfirmed => &mut self.unconfirmed,
+            RetireReason::HiddenOverflow => &mut self.hidden_overflow,
+            RetireReason::QueryRemoved => &mut self.query_removed,
+        };
+        *counter += 1;
+    }
+}
 
 /// Counters for one source's vision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,6 +116,8 @@ pub struct VisionStats {
     pub created: u64,
     /// Subjects retired.
     pub retired: u64,
+    /// The same, by the store's reason.
+    pub retired_by: RetiredBy,
     /// Tracker starts that failed (box too small or without texture).
     pub tracker_start_failures: u64,
     /// Track observations withheld because the detector stopped seeing the
@@ -284,8 +320,9 @@ impl SourceVision {
                     self.confidence.remove(id);
                 }
                 StoreEvent::Created { .. } => self.stats.created += 1,
-                StoreEvent::Retired { id, .. } => {
+                StoreEvent::Retired { id, reason } => {
                     self.stats.retired += 1;
+                    self.stats.retired_by.count(*reason);
                     self.confidence.remove(id);
                 }
                 _ => {}

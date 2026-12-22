@@ -5,7 +5,9 @@
 //! They are untrusted numbers from models: every box is checked with
 //! `sanitize` before it can touch a subject. A box must be finite and have a
 //! positive area; a box that sticks out of the frame (detectors do this at the
-//! edges) is clipped to it, and one entirely outside is dropped.
+//! edges) is clipped to it, and one entirely outside is dropped. A
+//! detection's score is checked too: one that is no number, or above 1, is
+//! dropped with its box ([`crate::associate`], phase 1).
 //!
 //! The store does not depend on the vision crate. The engine converts the
 //! detector's output into [`Detection`]s and the tracker's into
@@ -25,7 +27,8 @@ pub struct Detection {
     pub query: QueryId,
     /// Box in normalized source coordinates.
     pub bbox: Rect,
-    /// Detector confidence in `0.0..=1.0`.
+    /// Detector confidence in `0.0..=1.0`. A detection scored outside
+    /// that range is dropped.
     pub score: f32,
     /// What `bbox` covers. Absent in older data, where it reads as
     /// [`Extent::Object`].

@@ -1,7 +1,8 @@
 //! The summary of snapshots made by hand or by a core that never ticked:
-//! what it says about a detector still preparing, about shots that look
-//! the same, about action roles on each kind of detector, and about the
-//! stream and the program loudness of an output.
+//! what it says about a detector still preparing, about why subjects
+//! were retired, about shots that look the same, about action roles on
+//! each kind of detector, and about the stream and the program loudness
+//! of an output.
 
 use super::*;
 
@@ -24,6 +25,29 @@ fn summary_of(snap: &EngineSnapshot, error: Option<&str>) -> serde_json::Value {
         &Sampler::default(),
     );
     serde_json::to_value(&s).unwrap()
+}
+
+#[test]
+fn a_source_says_why_its_subjects_were_retired() {
+    let mut snap = (*preparing_snapshot()).clone();
+    let vision = &mut snap.sources[0].vision;
+    (vision.created, vision.retired) = (9, 6);
+    vision.retired_by.evicted = 3;
+    vision.retired_by.displaced = 2;
+    vision.retired_by.unconfirmed = 1;
+    let v = summary_of(&snap, None);
+    let source = &v["sources"][0];
+    assert_eq!(source["subjects_created"], 9);
+    assert_eq!(source["subjects_retired"], 6);
+    let reasons = serde_json::json!({
+        "expired": 0,
+        "evicted": 3,
+        "displaced": 2,
+        "unconfirmed": 1,
+        "hidden_overflow": 0,
+        "query_removed": 0,
+    });
+    assert_eq!(source["subjects_retired_by"], reasons);
 }
 
 #[test]

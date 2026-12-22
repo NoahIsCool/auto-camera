@@ -135,6 +135,10 @@
 //!   turns up within a walk of it inside the window, the newcomer takes
 //!   the subject over. Overlap alone already did that for a newcomer at
 //!   the very spot; this widens the spot to a few steps for a few seconds.
+//!   A newcomer here is also someone the store has watched walk up
+//!   without a slot: the memory of bystanders knows places, not walkers,
+//!   so a stagehand who crosses the stage takes over the subject of a
+//!   performer who turns away for a second beside them.
 //! * Seven widths cover a walker missed for one pass of a detector running
 //!   once a second. Behind a detector that needs three seconds or more
 //!   between passes, a brisk walker is out of reach and still leaves a
@@ -170,7 +174,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ac_core::{QueryId, Rect, SubjectId};
+use ac_core::{Extent, QueryId, Rect, SubjectId};
 
 use super::{Batch, Clean};
 use crate::assignment::match_pairs;
@@ -261,7 +265,7 @@ impl SubjectStore {
     /// to it, but enough to let it have `rec`'s slot before anyone
     /// else's ([`super::admit`]).
     pub(super) fn may_be(&self, det: &Clean<'_>, rec: &SubjectRecord) -> bool {
-        rec.answers(det.query) && comparable(rec, det) && !self.stood_by(det, rec)
+        rec.answers(det.query) && comparable(rec, &det.bbox, det.extent) && !self.stood_by(det, rec)
     }
 
     /// True when `rec` may be re-identified by a detection made at `pts`:
@@ -319,14 +323,14 @@ fn similar_width(was: &Rect, now: &Rect) -> bool {
     was.w.max(now.w) <= WIDTH_RATIO * was.w.min(now.w)
 }
 
-/// True when `det` could be `rec`'s entity by what it covers and its
-/// size, wherever it is: the extent and width gates hold, and one box is
-/// at most [`HELD_HEIGHT_RATIO`] times as high as the other, the factor
-/// the level gate implies. False for a NaN.
-fn comparable(rec: &SubjectRecord, det: &Clean<'_>) -> bool {
-    let (was, now) = (&rec.subject.bbox, &det.bbox);
+/// True when a box `now` covering `extent` could be `rec`'s entity by
+/// what it covers and its size, wherever it is: the extent and width
+/// gates hold, and one box is at most [`HELD_HEIGHT_RATIO`] times as high
+/// as the other, the factor the level gate implies. False for a NaN.
+pub(super) fn comparable(rec: &SubjectRecord, now: &Rect, extent: Extent) -> bool {
+    let was = &rec.subject.bbox;
     let (short, tall) = (was.h.min(now.h), was.h.max(now.h));
-    rec.subject.extent == det.extent && similar_width(was, now) && tall <= HELD_HEIGHT_RATIO * short
+    rec.subject.extent == extent && similar_width(was, now) && tall <= HELD_HEIGHT_RATIO * short
 }
 
 /// The level gate: the vertical extents of `was` and `now` overlap by at

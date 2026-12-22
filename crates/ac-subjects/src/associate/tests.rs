@@ -6,7 +6,9 @@
 //! Whose slot it is at capacity is in [`slots`], [`kept`] (a lost
 //! subject's) and [`steady`] (another prompt's); things too small for the
 //! fast tracker in [`held`], what stands by without a subject in
-//! [`bystanders`], and a whole measured stage in [`crowded`].
+//! [`bystanders`], things the detector finds only now and then in
+//! [`flicker`], a whole measured stage in [`crowded`], and the rules
+//! that must hold whatever the detector says in [`random`].
 
 use std::collections::HashSet;
 
@@ -18,9 +20,11 @@ use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 mod bystanders;
 mod crowded;
 mod extents;
+mod flicker;
 mod held;
 mod kept;
 mod own_score;
+mod random;
 mod same_pass;
 mod set_aside;
 mod slots;
@@ -120,6 +124,9 @@ fn invalid_detections_are_ignored_and_edge_boxes_clipped() {
     let bad = [
         scored("person", person(0.5, 0.5), 0.1),
         scored("person", person(0.5, 0.5), f32::NAN),
+        scored("person", person(0.5, 0.5), 1.01),
+        scored("person", person(0.5, 0.5), f32::INFINITY),
+        scored("person", person(0.5, 0.5), f32::NEG_INFINITY),
         det("person", Rect::new(f64::NAN, 0.2, 0.1, 0.1)),
         det("person", Rect::new(0.2, 0.2, -0.1, 0.1)),
         det("person", Rect::new(1.2, 0.2, 0.1, 0.1)),
@@ -129,6 +136,37 @@ fn invalid_detections_are_ignored_and_edge_boxes_clipped() {
     let ev = s.ingest_detections(t(0.1), &[det("person", Rect::new(-0.05, 0.2, 0.1, 0.3))]);
     let bbox = s.get(created(&ev)[0]).unwrap().bbox;
     assert!(bbox.x == 0.0 && (bbox.w - 0.05).abs() < 1e-12);
+}
+
+/// A score is a probability. One above 1 is a model gone wrong: trusted,
+/// it took the place of the best subject of its prompt, and nothing
+/// could ever beat it for that slot again.
+#[test]
+fn a_score_out_of_range_is_no_detection() {
+    // One slot, held by a guitar seen twice.
+    let mut s = capped(1);
+    let here = scored("guitar", person(0.2, 0.5), 0.9);
+    for now in [0.0, 1.0] {
+        s.ingest_detections(t(now), std::slice::from_ref(&here));
+    }
+    let there = |score: f32| scored("guitar", person(0.7, 0.5), score);
+    for (now, score) in [(2.0, 1.5), (3.0, f32::INFINITY), (4.0, f32::MAX)] {
+        let ev = s.ingest_detections(t(now), &[here.clone(), there(score)]);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+        // Not even remembered: a later look at that place is the first.
+        assert!(s.bystanders.is_empty(), "{score}");
+    }
+    // A score of exactly 1 is one, and beats 0.9 by the margin with the
+    // second look.
+    let pass = [here, there(1.0)];
+    let ev = s.ingest_detections(t(5.0), &pass);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    let ev = s.ingest_detections(t(6.0), &pass);
+    assert_eq!(
+        retired_for(&ev, RetireReason::Displaced),
+        vec![SubjectId(1)]
+    );
+    assert_eq!(created(&ev), vec![SubjectId(2)]);
 }
 
 /// Two people walk past each other at 0.1 frame widths per second and meet
@@ -654,8 +692,18 @@ fn a_performer_walking_onto_a_full_empty_stage_is_admitted() {
     assert_eq!(s.len(), 3);
     assert!(s.records().all(|r| r.is_tracking()), "nothing is ever lost");
     // Someone walks on: a whole lit body outscores every false person.
-    let mut pass = empty_stage();
-    pass.push(scored("person", person(0.8, 0.5), 0.31));
+    // One look takes nobody's slot, for it may be a fluke.
+    let walk_on = |x: f64| {
+        let mut pass = empty_stage();
+        pass.push(scored("person", person(x, 0.5), 0.31));
+        pass
+    };
+    let ev = s.ingest_detections(t(now), &walk_on(0.9));
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    s.tick(t(now));
+    // The next look finds them a step further on, and they are framed.
+    now += 1.0;
+    let pass = walk_on(0.8);
     let ev = s.ingest_detections(t(now), &pass);
     // Admitted best first: 0.22 is 1, 0.20 is 2, 0.18 is 3.
     let weakest = SubjectId(3);
@@ -664,6 +712,7 @@ fn a_performer_walking_onto_a_full_empty_stage_is_admitted() {
     let newcomer = created(&ev);
     assert_eq!(newcomer, vec![SubjectId(4)]);
     assert!((cx(&s, SubjectId(4)) - 0.8).abs() < 1e-9);
+    assert!(s.record(SubjectId(4)).unwrap().confirmed, "seen twice");
     // The displaced box keeps coming back, but beats no one: no churn.
     for _ in 0..10 {
         now += 1.0;

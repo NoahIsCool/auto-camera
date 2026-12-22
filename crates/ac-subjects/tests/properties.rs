@@ -10,6 +10,9 @@
 //!   displaced, the bound on set-aside subjects retires only subjects
 //!   that were set aside, and only a subject seen once, without a tracker
 //!   and not retained, is retired as unconfirmed;
+//! * one look takes nobody's slot: a detection batch displaces a subject,
+//!   or evicts a lost one that is still expected back, only for a thing
+//!   an earlier batch had seen, whose subject is confirmed from the start;
 //! * the store never exceeds its capacity: a detection batch never takes
 //!   the slots in use above `max_subjects` (nor above what the operator
 //!   left them at), at most `max_subjects` subjects are set aside after a
@@ -279,13 +282,39 @@ fn check(
         let aside = store.records().filter(|r| r.is_set_aside()).count();
         prop_assert!(aside <= cap, "{aside} set aside");
     }
-    if matches!(op, Op::Detect { .. }) {
+    if let Op::Detect { lag_ms, .. } = op {
         // Admission fills free slots and replaces; it never adds beyond.
         let allowed = cap.max(before.slots_used());
         prop_assert!(
             store.slots_used() <= allowed,
             "{} slots",
             store.slots_used()
+        );
+        // One look takes nobody's slot: for every subject the batch
+        // displaced, and every lost one it evicted while that was still
+        // expected back, it admitted one for a thing seen before.
+        let pts = Duration::from_millis(model.now.saturating_sub(*lag_ms));
+        let grace = store.config().reidentify_within;
+        let kept = |id: SubjectId| {
+            let rec = before.record(id).expect("retired subject was live");
+            let expected = |since: Duration| pts.saturating_sub(since) < grace;
+            rec.confirmed && rec.lost_since.is_some_and(expected)
+        };
+        let taken = events.iter().filter(|e| match **e {
+            StoreEvent::Retired { id, reason } => match reason {
+                RetireReason::Displaced => true,
+                RetireReason::Evicted => kept(id),
+                _ => false,
+            },
+            _ => false,
+        });
+        let seen_before = events.iter().filter(|e| {
+            let confirmed = |id| store.record(id).is_some_and(|r| r.confirmed);
+            matches!(**e, StoreEvent::Created { id, .. } if confirmed(id))
+        });
+        prop_assert!(
+            taken.count() <= seen_before.count(),
+            "a slot was taken by one look: {events:?}"
         );
     }
     let ids: Vec<SubjectId> = store.subjects().map(|s| s.id).collect();

@@ -26,8 +26,8 @@ use super::sampler::{CropRange, Sampler};
 use super::sidecar::sidecar_summary;
 use super::{
     DetectionsSummary, DirectorSummary, HeadlessOptions, LoudnessSummary, MatchSummary,
-    OutputSummary, ProgramSummary, QuerySummary, ShotSummary, SourceSummary, StreamSummary,
-    SubjectSummary, Summary, TimingSummary, TraceSummary,
+    OutputSummary, ProgramSummary, QuerySummary, RetiredSummary, ShotSummary, SourceSummary,
+    StreamSummary, SubjectSummary, Summary, TimingSummary, TraceSummary,
 };
 
 /// Counters from the engine report and the trace writer.
@@ -109,6 +109,14 @@ pub(super) fn summarize(
                     discovery_last_error: v.discovery.last_error.clone(),
                     subjects_created: v.vision.created,
                     subjects_retired: v.vision.retired,
+                    subjects_retired_by: RetiredSummary {
+                        expired: v.vision.retired_by.expired,
+                        evicted: v.vision.retired_by.evicted,
+                        displaced: v.vision.retired_by.displaced,
+                        unconfirmed: v.vision.retired_by.unconfirmed,
+                        hidden_overflow: v.vision.retired_by.hidden_overflow,
+                        query_removed: v.vision.retired_by.query_removed,
+                    },
                 })
                 .collect()
         })

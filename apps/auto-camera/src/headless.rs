@@ -123,8 +123,8 @@ mod summary;
 pub use flags::HeadlessOptions;
 pub use summary::{
     DetectionsSummary, DirectorSummary, LoudnessSummary, MatchSummary, OutputSummary,
-    ProgramSummary, QuerySummary, ShotSummary, SourceSummary, StreamSummary, SubjectSummary,
-    Summary, TimingSummary, TraceSummary,
+    ProgramSummary, QuerySummary, RetiredSummary, ShotSummary, SourceSummary, StreamSummary,
+    SubjectSummary, Summary, TimingSummary, TraceSummary,
 };
 
 use report::{Totals, failed_to_start, summarize};

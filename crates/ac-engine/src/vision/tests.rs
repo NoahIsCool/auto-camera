@@ -138,6 +138,11 @@ fn removing_the_query_retires_and_stops_trackers() {
     assert!(v.store().is_empty());
     assert!(v.tracker.tracked().is_empty());
     assert_eq!(v.stats().retired, 2);
+    let by_reason = RetiredBy {
+        query_removed: 2,
+        ..RetiredBy::default()
+    };
+    assert_eq!(v.stats().retired_by, by_reason);
     assert!(
         events
             .iter()

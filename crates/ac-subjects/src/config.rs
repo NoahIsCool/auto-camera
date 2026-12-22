@@ -83,6 +83,9 @@ pub struct StoreConfig {
     /// ([`crate::associate::admit`]); a lost subject that was never
     /// confirmed is retired after it. Zero turns all of that off: overlap
     /// is the only way back, and a lost subject's slot is free at once.
+    /// It also retires a subject that one look admitted as soon as a pass
+    /// misses it, so a small thing that the detector finds now and then
+    /// is a new subject each time.
     pub reidentify_within: Duration,
     /// Track observations below this confidence are ignored, in `0.0..=1.0`.
     pub track_min_confidence: f32,

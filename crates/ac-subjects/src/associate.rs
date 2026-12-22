@@ -4,7 +4,10 @@
 //! one PTS. It is processed in fixed phases, each deterministic:
 //!
 //! 1. **Clean.** Boxes are [sanitized](crate::observation) and detections
-//!    scoring below `min_score` are dropped.
+//!    scoring below `min_score` are dropped. So are those scoring above 1
+//!    or not at all: a score is a probability, and a model's number that
+//!    is none would otherwise take the best subject's place and could
+//!    never be beaten for it.
 //! 2. **Primary match.** For each query (in sorted order), detections are
 //!    matched to subjects whose primary query it is with the gated Hungarian
 //!    method (`crate::assignment`). Each pair has two pieces of evidence
@@ -70,9 +73,12 @@
 //!    retired with each pair of passes, a new subject every two seconds
 //!    for something that never moved. Lost, it is found again by the
 //!    next look at its place, under its number, and that look confirms
-//!    it. A subject seen twice is spared all this: a real thing is
-//!    missed now and then, and has `lost_after_untracked` to be found
-//!    again.
+//!    it, unless something that waited has taken the slot meanwhile. A
+//!    subject seen twice is spared all this: a real thing is missed now
+//!    and then, and has `lost_after_untracked` to be found again. Only a
+//!    subject that found room or a free slot is ever in this position:
+//!    whatever took somebody's slot had been seen before ([`admit`], "One
+//!    look takes nobody's slot").
 //! 8. **Admission.** The remaining detections may create subjects, fairly
 //!    across queries; at capacity one takes the slot of a lost subject, or
 //!    of a tracking one that it is entitled to displace. What entitles it
@@ -82,7 +88,15 @@
 //! 9. **Bystanders.** What is still left has no subject, and is
 //!    remembered as standing where it is (the `bystanders` submodule), so
 //!    that a later pass does not take it for a subject that moved there,
-//!    and knows for how many looks running it has been found.
+//!    and knows which of the latest looks found it.
+//!
+//! Batches are also counted as *looks*. A batch about a frame newer than
+//! any before is a new look; a further result about that frame is part of
+//! the same look (a detector may answer in parts); a result about an
+//! older frame, arriving late, is no look. What the phases above do with
+//! a late result is unchanged: it matches, re-identifies and may admit.
+//! It only does not count where the rules ask how often the detector has
+//! found something lately.
 //!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to
@@ -150,6 +164,14 @@ struct Batch {
     /// What the memory of bystanders says of each detection, by index
     /// into the clean list; filled in before admission.
     past: Vec<bystanders::Past>,
+    /// The subjects this batch found that no tracker held, each with the
+    /// PTS of its look before: what was first left over since then may
+    /// be its own trail (the `bystanders` submodule, "Memory").
+    back: Vec<(SubjectId, Duration)>,
+    /// The batch's number as a look of the detector
+    /// ([`SubjectStore::look`]); `None` for a result about an older frame
+    /// than the newest, which is no look.
+    look: Option<u64>,
     /// Events in the order they happened.
     events: Vec<StoreEvent>,
 }
@@ -172,7 +194,8 @@ impl SubjectStore {
         let min_score = self.config.min_score;
         let clean: Vec<Clean<'_>> = dets
             .iter()
-            .filter(|d| d.score >= min_score)
+            // Written so that a NaN is dropped.
+            .filter(|d| d.score >= min_score && d.score <= 1.0)
             .filter_map(|d| {
                 Some(Clean {
                     query: &d.query,
@@ -186,8 +209,16 @@ impl SubjectStore {
         for (i, d) in clean.iter().enumerate() {
             by_query.entry(d.query).or_default().push(i);
         }
+        // A frame newer than any before is a new look; the newest frame
+        // again is the same look.
+        let look = match self.newest_batch {
+            Some(newest) if pts < newest => None,
+            Some(newest) if pts == newest => Some(self.look),
+            _ => Some(self.look + 1),
+        };
         let mut batch = Batch {
             used: vec![false; clean.len()],
+            look,
             ..Batch::default()
         };
         self.trim_set_aside(&mut batch.events);
@@ -213,10 +244,12 @@ impl SubjectStore {
         self.update_shadows(pts, &mut batch);
         let fresh = self.reidentify(pts, &clean, fresh, &mut batch);
         self.lose_unconfirmed(pts, &mut batch);
-        batch.past = self.recall(pts, &clean, &fresh, &batch.settled);
+        batch.past = self.recall(pts, look, &clean, &fresh, &batch.settled);
         let left = self.admit(pts, &clean, fresh, &mut batch);
         self.remember(pts, &clean, &left, &batch);
-        self.newest_batch = Some(self.newest_batch.map_or(pts, |newest| newest.max(pts)));
+        if let Some(look) = look {
+            (self.newest_batch, self.look) = (Some(pts), look);
+        }
         batch.events
     }
 
@@ -302,6 +335,11 @@ impl SubjectStore {
         let reseed_iou = self.config.reseed_iou;
         let memory = self.config.score_memory;
         let rec = self.subjects.get_mut(&id).expect("matched ids are live");
+        if !rec.tracker_running {
+            // Nothing has held it since its look before: what was first
+            // left over since then may be its own trail.
+            batch.back.push((id, rec.last_detected));
+        }
         rec.subject.confidence = f64::from(det.score);
         if rec.subject.query == *det.query {
             // An alias's score is on another scale: admission compares
@@ -331,7 +369,8 @@ impl SubjectStore {
         events.push(StoreEvent::Updated { id });
         if pts < rec.motion.anchor_pts {
             // Older than the anchor we hold (out-of-order result, or from
-            // before an operator fix): it confirms the subject, nothing more.
+            // before an operator fix): it says the subject was there,
+            // nothing more.
             return;
         }
         rec.subject.extent = det.extent;

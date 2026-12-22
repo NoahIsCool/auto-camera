@@ -143,6 +143,9 @@ pub struct SubjectStore {
     pub(crate) bystanders: Vec<Bystander>,
     /// PTS of the newest detection batch applied so far.
     pub(crate) newest_batch: Option<Duration>,
+    /// How many looks the detector has taken: batches on a frame newer
+    /// than any before. The newest look has this number.
+    pub(crate) look: u64,
 }
 
 impl SubjectStore {
@@ -156,6 +159,7 @@ impl SubjectStore {
             next_id: 1,
             bystanders: Vec::new(),
             newest_batch: None,
+            look: 0,
         })
     }
 

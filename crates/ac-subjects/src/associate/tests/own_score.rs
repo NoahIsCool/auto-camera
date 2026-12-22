@@ -41,28 +41,31 @@ fn found_by_two(primary: &str, score: f32, alias: &str, alias_score: f32) -> Sub
 fn a_subject_last_found_by_a_lower_scoring_alias_keeps_its_own_score() {
     // "guitarist" scores the guitarist 0.70; "person" scores them 0.20.
     let mut s = found_by_two("guitarist", 0.70, "person", 0.20);
-    // A pass on which only "person" finds them, while "guitarist" finds a
-    // second guitarist who scores less than the first ever did.
+    // Passes on which only "person" finds them, while "guitarist" finds a
+    // second guitarist who scores less than the first ever did. One look
+    // takes no slot whatever it scores; the second is the one that tells.
     let pass = [
         scored("person", here(), 0.20),
         scored("guitarist", there(), 0.40),
     ];
-    let ev = s.ingest_detections(t(2.0), &pass);
-    let rec = s.record(SubjectId(1)).expect("the first guitarist stays");
-    assert_eq!(
-        rec.subject.confidence,
-        f64::from(0.20_f32),
-        "the newest score is the alias's"
-    );
-    assert_eq!(rec.primary_score(), Some(f64::from(0.70_f32)));
-    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    for now in [2.0, 3.0] {
+        let ev = s.ingest_detections(t(now), &pass);
+        let rec = s.record(SubjectId(1)).expect("the first guitarist stays");
+        assert_eq!(
+            rec.subject.confidence,
+            f64::from(0.20_f32),
+            "the newest score is the alias's"
+        );
+        assert_eq!(rec.primary_score(), Some(f64::from(0.70_f32)));
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    }
     // A guitarist who beats that own score by the margin does take the
     // slot, whatever "person" said last.
     let pass = [
         scored("person", here(), 0.20),
         scored("guitarist", there(), 0.80),
     ];
-    let ev = s.ingest_detections(t(3.0), &pass);
+    let ev = s.ingest_detections(t(4.0), &pass);
     assert_eq!(
         retired_for(&ev, RetireReason::Displaced),
         vec![SubjectId(1)]
@@ -75,13 +78,16 @@ fn a_subject_last_found_by_a_higher_scoring_alias_is_no_stronger_for_it() {
     // The prompts the other way round: admitted as a "person" at 0.20,
     // which "guitarist" scores 0.70.
     let mut s = found_by_two("person", 0.20, "guitarist", 0.70);
-    // Only "guitarist" finds them on this pass, and "person" finds someone
-    // who clearly beats 0.20 and is nowhere near 0.70.
+    // Only "guitarist" finds them from here on, and "person" finds someone
+    // who clearly beats 0.20 and is nowhere near 0.70: theirs with the
+    // second look.
     let pass = [
         scored("guitarist", here(), 0.70),
         scored("person", there(), 0.31),
     ];
     let ev = s.ingest_detections(t(2.0), &pass);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    let ev = s.ingest_detections(t(3.0), &pass);
     assert_eq!(
         retired_for(&ev, RetireReason::Displaced),
         vec![SubjectId(1)],
@@ -102,14 +108,16 @@ fn the_weakest_for_its_own_query_goes_first_whatever_an_alias_scored_it() {
     let mut both = people.to_vec();
     both.push(scored("guitarist", weak, 0.70));
     s.ingest_detections(t(1.0), &both);
-    // "person" misses the weak one on this pass, "guitarist" finds it, and
-    // a newcomer beats both of them as a "person".
+    // "person" misses the weak one from here on, "guitarist" finds it,
+    // and a newcomer beats both of them as a "person".
     let pass = [
         scored("person", strong, 0.25),
         scored("guitarist", weak, 0.70),
         scored("person", there(), 0.40),
     ];
     let ev = s.ingest_detections(t(2.0), &pass);
+    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    let ev = s.ingest_detections(t(3.0), &pass);
     assert_eq!(
         retired_for(&ev, RetireReason::Displaced),
         vec![SubjectId(2)],
@@ -127,10 +135,13 @@ fn a_promoted_subject_is_not_displaced_on_score_until_its_new_query_scores_it() 
     let rec = s.record(SubjectId(1)).expect("promoted, not retired");
     assert_eq!(rec.subject.query, q("guitarist"));
     assert_eq!(rec.primary_score(), None);
-    // A pass that misses it and finds another guitarist: with nothing to
-    // compare, nobody is displaced.
-    let ev = s.ingest_detections(t(2.0), &[scored("guitarist", there(), 0.50)]);
-    assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    // Passes that miss it and find another guitarist: with nothing to
+    // compare, nobody is displaced, on the second look no more than on
+    // the first.
+    for now in [2.0, 2.5] {
+        let ev = s.ingest_detections(t(now), &[scored("guitarist", there(), 0.50)]);
+        assert!(created(&ev).is_empty() && retired(&ev).is_empty(), "{ev:?}");
+    }
     // Once its own query has scored it, that score decides: 0.50 does not
     // beat 0.70, and 0.80 does.
     let pass = [
