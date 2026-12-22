@@ -413,8 +413,10 @@ pub struct OutputView {
     /// restarted encoder has run for
     /// [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER)
     /// (`Running`). `None` otherwise: also for a start that fails at once,
-    /// which is not retried, and after the operator's Stop, which cancels
-    /// a restart that waits.
+    /// which is not retried, after the operator's Stop, which cancels a
+    /// restart that waits, and in the last snapshot of an engine whose
+    /// thread died ([`EngineSnapshot::fatal`]), where nobody is left to
+    /// restart it.
     pub restart: Option<OutputRestart>,
     /// Encoder statistics (final once finished).
     pub stats: Option<EncoderStats>,
@@ -459,7 +461,10 @@ pub struct EngineSnapshot {
     pub running: bool,
     /// Why the engine stopped, when it did not stop on request: the engine
     /// thread panicked (the message says where). Sources were stopped and
-    /// the encoder finished on the way out, but nothing is on air.
+    /// the encoder finished on the way out, but nothing is on air, and
+    /// nothing will be: the snapshot that carries this is the last, so its
+    /// output announces no restart ([`OutputView::restart`] is `None`) and
+    /// holds nothing awake.
     pub fatal: Option<String>,
     /// Shots in display order.
     pub shots: Vec<ShotView>,

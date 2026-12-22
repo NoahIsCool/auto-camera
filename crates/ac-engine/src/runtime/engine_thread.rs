@@ -34,6 +34,15 @@
 //! [runtime docs](super) give. A thread that panics instead publishes its
 //! last snapshot through [`publish_fatal`], called from the spawn closure
 //! in [`Engine::start_with`](super::Engine::start_with).
+//!
+//! That last snapshot is read for as long as the window stays open, and
+//! nothing will ever act on it: the thread is gone, and with it the output
+//! controller. So it must describe an engine that has stopped and promise
+//! nothing. It is the newest snapshot with `running` false and the reason,
+//! the output no longer live, no restart of the output announced and the
+//! machine no longer held awake; what else it carries (shots, sources,
+//! statistics) is the last tick's record, as in the final snapshot of an
+//! engine that was shut down.
 
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -46,7 +55,7 @@ use crate::discovery::{DiscoveryResult, DiscoveryWorker};
 use crate::mailbox::Latest;
 use crate::presentation::stats_by_source;
 use crate::schedule::{PhaseLock, TickDecision, TickSchedule};
-use crate::snapshot::{EngineSnapshot, OutputState, TimingView};
+use crate::snapshot::{EngineSnapshot, KeepAwakeState, OutputState, TimingView};
 
 /// Longest single wait of the engine thread between ticks.
 const WAIT_SLICE: Duration = Duration::from_millis(10);
@@ -61,7 +70,18 @@ pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Publishes the last snapshot of an engine thread that panicked: the newest
-/// one, marked stopped, with the reason and the output no longer running.
+/// one, marked stopped, with the reason, and with nothing in it that the
+/// dead engine would still have to do (see the module docs):
+///
+/// * an output that was live is `Failed`, since the encoder ended with the
+///   thread;
+/// * no restart is announced ([`OutputView::restart`](crate::OutputView)
+///   is cleared), because nobody is left to start the output again: an
+///   output that waited for its restart stays `Failed` with the reason it
+///   stopped, for good;
+/// * the machine is not held awake ([`KeepAwakeState::Idle`]): the output
+///   controller released its hold when it was dropped, and a hold that was
+///   lost will not be taken again.
 pub(super) fn publish_fatal(snapshots: &Latest<Arc<EngineSnapshot>>, message: &str) {
     let Some(last) = snapshots.get() else {
         return;
@@ -75,6 +95,8 @@ pub(super) fn publish_fatal(snapshots: &Latest<Arc<EngineSnapshot>>, message: &s
     ) {
         snap.output.state = OutputState::Failed("the engine stopped".into());
     }
+    snap.output.restart = None;
+    snap.output.keep_awake = KeepAwakeState::Idle;
     snapshots.publish(Arc::new(snap));
 }
 
@@ -286,3 +308,6 @@ impl Runtime {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -82,7 +82,10 @@
 //! [`EngineError::Panicked`]). Every reader therefore learns that the engine
 //! is gone from the snapshots alone: the operator window shows it,
 //! [`EngineHandle::wait_until`] returns at once and a headless run fails,
-//! instead of watching a frozen "running" snapshot forever.
+//! instead of watching a frozen "running" snapshot forever. That last
+//! snapshot stays on screen and nobody acts on it any more, so it promises
+//! nothing: its output is not live, no restart of the output is announced
+//! ([`OutputView::restart`] is cleared) and the machine is not held awake.
 //!
 //! This module starts and stops the engine and owns the state the engine
 //! thread is given; the loop that thread runs is in the private
