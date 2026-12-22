@@ -26,6 +26,9 @@
 //! * A relative path is read against the working folder, as one typed on
 //!   the command line, and returned absolute, so the studio file never
 //!   depends on where the app is started from.
+//! * The form is [`Picker::edited`] exactly while its path, its ticked
+//!   cameras or its mode differ from what it opened on: what leaving it
+//!   would lose. The tab shown is not part of that.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -86,6 +89,8 @@ pub struct Picker {
     ticked: Vec<String>,
     /// The mode every camera is asked for.
     mode: Mode,
+    /// What the form held as it opened ([`held`]).
+    opened: Held,
     /// Why the last Open studio did not work (set by the shell).
     error: Option<String>,
     /// Whether Cancel is offered (a studio is running behind the form).
@@ -93,6 +98,11 @@ pub struct Picker {
     /// The studio file, as shown.
     target: String,
 }
+
+/// What the operator sets in the form: the path as typed without the
+/// space around it, the ticked cameras' IDs in lower case and in order,
+/// and the mode.
+type Held = (String, Vec<String>, Mode);
 
 /// Width of the picker's card.
 pub const WIDTH: f32 = 560.0;
@@ -126,18 +136,29 @@ impl Picker {
         } else {
             Tab::Cameras
         };
+        let ticked: Vec<String> = now.cameras.iter().map(|c| c.unique_id.clone()).collect();
+        let mode = now.mode.unwrap_or(MODES[0]);
         Self {
             tab,
+            opened: held(&path, &ticked, mode),
             path,
             listing: list(lister),
             lister,
-            ticked: now.cameras.iter().map(|c| c.unique_id.clone()).collect(),
+            ticked,
             known: now.cameras,
-            mode: now.mode.unwrap_or(MODES[0]),
+            mode,
             error: None,
             cancellable,
             target: target.display().to_string(),
         }
+    }
+
+    /// Whether the operator has changed the path, the ticked cameras or
+    /// the mode since the form opened. This is what they would lose by
+    /// leaving the form, so the shell does not take a click beside it or
+    /// Escape as Cancel while it is so.
+    pub fn edited(&self) -> bool {
+        held(&self.path, &self.ticked, self.mode) != self.opened
     }
 
     /// Shows why the last choice could not be opened; Cancel stays only
@@ -412,6 +433,14 @@ impl Picker {
             .size(theme::SMALL),
         );
     }
+}
+
+/// `path`, `ticked` and `mode` as a form holds them, in a shape that
+/// compares equal whenever the operator would call them the same.
+fn held(path: &str, ticked: &[String], mode: Mode) -> Held {
+    let mut ticked: Vec<String> = ticked.iter().map(|id| id.to_ascii_lowercase()).collect();
+    ticked.sort();
+    (path.trim().to_owned(), ticked, mode)
 }
 
 /// Whether `a` and `b` are the same camera (unique IDs ignoring ASCII

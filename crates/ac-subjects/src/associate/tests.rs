@@ -1,7 +1,8 @@
 //! Association tests: matching, crossing, aliasing, admission and capacity.
 //! Several prompts boxing one entity in one late pass are covered in
-//! [`same_pass`], subjects the operator hid in [`set_aside`], and boxes
-//! that coincide without being one thing in [`extents`].
+//! [`same_pass`], subjects the operator hid in [`set_aside`], boxes
+//! that coincide without being one thing in [`extents`], and which score
+//! of a subject two prompts find a newcomer must beat in [`own_score`].
 
 use std::collections::HashSet;
 
@@ -11,6 +12,7 @@ use crate::testkit::*;
 use crate::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 
 mod extents;
+mod own_score;
 mod same_pass;
 mod set_aside;
 

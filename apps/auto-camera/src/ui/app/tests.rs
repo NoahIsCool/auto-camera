@@ -1,6 +1,6 @@
 //! Tests of the operator window's app: frames, shortcuts and closing.
 use super::*;
-use crate::testing::{have, temp_path};
+use crate::testing::{Holdable, have, temp_path};
 use ac_core::ShotId;
 use ac_engine::{EngineOptions, MonitorSettings, OutputState};
 use ac_output::Caffeinate;
@@ -408,56 +408,44 @@ fn a_close_request_while_recording_asks_and_the_engine_keeps_running() {
     assert!(size > 0, "the recording was finished");
 }
 
-/// A real-time clock whose sleeps can be held. An engine on it hangs, as
-/// one stuck in a call that does not return, from when it next waits for
-/// its tick until the clock is let go; its last snapshot stays as it was.
-#[derive(Debug, Default)]
-struct Holdable {
-    /// The real time behind it.
-    real: ac_sources::WallClock,
-    /// Whether sleeps are held, and whether the engine thread is in one.
-    held: std::sync::Mutex<(bool, bool)>,
-    /// Told when either changes.
-    changed: std::sync::Condvar,
-}
-
-impl Holdable {
-    /// Holds every sleep from now on, and returns once the engine thread
-    /// is held in one; or lets them all go.
-    fn hold(&self, hold: bool) {
-        let mut state = self.held.lock().unwrap();
-        state.0 = hold;
-        self.changed.notify_all();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while hold && !state.1 {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "the engine thread never waited");
-            state = self.changed.wait_timeout(state, left).unwrap().0;
-        }
-    }
-}
-
-impl ac_sources::Clock for Holdable {
-    fn now(&self) -> Duration {
-        self.real.now()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        let engine = std::thread::current().name() == Some("ac-engine");
-        let mut state = self.held.lock().unwrap();
-        while state.0 {
-            if engine && !state.1 {
-                state.1 = true;
-                self.changed.notify_all();
-            }
-            state = self.changed.wait(state).unwrap();
-        }
-        if engine {
-            state.1 = false;
-        }
-        drop(state);
-        self.real.sleep(duration);
-    }
+#[test]
+fn asking_for_the_show_tells_a_hung_engine_from_a_stopped_one() {
+    let config = small_studio();
+    let clock = std::sync::Arc::new(Holdable::default());
+    let options = EngineOptions {
+        clock: clock.clone(),
+        ..EngineOptions::default()
+    };
+    let mut app = OperatorApp::new(start(&config, options), &config);
+    app.wait_for_show(Duration::from_millis(300));
+    let handle = app.handle();
+    // An engine that runs gives its show.
+    let Exported::Show(show) = app.export() else {
+        panic!("a running engine answers");
+    };
+    assert_eq!(show.show, ac_engine::SHOW_VERSION);
+    // One that hangs does not answer, and its last snapshot still says
+    // that it runs: it holds the show yet.
+    clock.hold(true);
+    let asked = Instant::now();
+    assert_eq!(app.export(), Exported::Silent);
+    assert!(asked.elapsed() >= Duration::from_millis(300), "it waited");
+    assert!(handle.snapshot().running);
+    // Let go, it answers again.
+    clock.hold(false);
+    assert!(matches!(app.export(), Exported::Show(_)));
+    // Its thread ends behind the window's back, as after a failure it
+    // cannot recover from: there is no show left, and no wait for one.
+    handle.send(EngineCommand::Shutdown).unwrap();
+    let stopped = handle.wait_until(Duration::from_secs(10), |s| !s.running);
+    assert!(stopped.is_some(), "the engine stopped");
+    app.wait_for_show(Duration::from_secs(60));
+    let asked = Instant::now();
+    assert_eq!(app.export(), Exported::Stopped);
+    assert!(asked.elapsed() < Duration::from_secs(30), "no wait for it");
+    // Nor from an engine the window has shut down itself.
+    app.shutdown();
+    assert_eq!(app.export(), Exported::Stopped);
 }
 
 #[test]

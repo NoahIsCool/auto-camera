@@ -355,7 +355,10 @@ impl SubjectStore {
     /// The query is dropped from every alias list. A subject whose primary
     /// query it was is promoted to its first alias when it has one, kept as an
     /// orphan while it is protected, and retired otherwise (pinned and hidden
-    /// subjects included: this is an operator action, not automatic).
+    /// subjects included: this is an operator action, not automatic). A
+    /// promoted subject has no score of its new primary query until that
+    /// query matches it ([`SubjectRecord::primary_score`]): the score it
+    /// held was the removed query's.
     pub fn remove_query(&mut self, query: &QueryId) -> Vec<StoreEvent> {
         let mut events = Vec::new();
         let ids: Vec<SubjectId> = self.subjects.keys().copied().collect();
@@ -367,6 +370,7 @@ impl SubjectStore {
             if rec.subject.query == *query && !rec.orphaned {
                 if let Some(first) = rec.aliases.pop_first() {
                     rec.subject.query = first;
+                    rec.primary_score = None;
                     changed = true;
                 } else if rec.protected {
                     rec.orphaned = true;

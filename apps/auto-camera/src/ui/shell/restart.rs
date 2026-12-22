@@ -20,15 +20,28 @@
 //! config with the same show laid over it, so the operator is where they
 //! were, with the form still open and the reason in it.
 //!
+//! The old studio may not start again either (what it ran on has gone
+//! since it started: a detector's program, a model file). Then nothing
+//! runs, which is another outcome than a change refused, and [`apply`]
+//! says it as one ([`Refused::Stopped`]) with both reasons apart, so that
+//! the window can go to its trouble card and say what happened in plain
+//! words ([`super::recover`]) instead of leaving a form open over nothing.
+//!
 //! What the change itself rewrote wins over what was carried: a stream
 //! address or a recording file just stored in Settings shows in the Output
 //! panel instead of what had been typed there, since the operator has just
 //! said what they want it to be.
 //!
-//! An engine that has stopped, or does not answer in time, gives no show:
-//! the change is applied all the same (it may be how the operator gets a
-//! stopped studio going again), and the restarted studio says once that
-//! what was built in the window was not kept ([`NOT_CARRIED`]).
+//! The show may not come, and why decides what happens
+//! ([`crate::ui::app::Exported`]). An engine that has stopped has no show
+//! left: the change is applied all the same (it may be how the operator
+//! gets a stopped studio going again), and the restarted studio says once
+//! that what was built in the window was not kept ([`NOT_CARRIED`]). An
+//! engine that runs and does not answer in time still holds the show, and
+//! restarting it would throw that away without a word, so nothing is
+//! changed: the studio runs on, the file is not written, and the form says
+//! why ([`SILENT`]). The wait is a few seconds, behind the notice the frame
+//! before painted, so an engine that is only busy is waited for.
 //!
 //! In a window without a studio (the first run's picker, or a form opened
 //! from the trouble card) there is nothing to carry, and what opens over
@@ -39,12 +52,21 @@
 //! show that is itself at fault) does the studio file open alone, since a
 //! studio that runs is worth more than the card.
 //!
+//! Nothing is changed while the output is live, since the restart would
+//! end the stream and the recording: [`apply`] asks before it troubles the
+//! engine and again once the engine has answered ([`super::forms`]), and
+//! the form says why ([`LIVE`]).
+//!
 //! # Invariants
 //!
 //! * The old engine is stopped only once the new config has been validated
-//!   with the show laid over it.
+//!   with the show laid over it, and never while its output is live.
+//! * An engine that runs is never stopped without its show in hand: a
+//!   restart goes ahead without one only when the engine has stopped.
 //! * When [`apply`] fails, the studio file is as it was before the call, or
 //!   the error says that it could not be put back.
+//! * When [`apply`] fails, a studio that ran before the call runs after
+//!   it, or the error is [`Refused::Stopped`].
 //! * A restarted studio saves its show where the previous one did, over the
 //!   file's config as it reads now.
 
@@ -56,27 +78,82 @@ use super::{Parts, Shell, Studio, open, studio};
 use crate::setup::{self, Carry, Change, Saved};
 use crate::show::{self, ShowTarget};
 use crate::signals::QuitSignal;
+use crate::ui::app::Exported;
 use crate::ui::console::Typed;
 use crate::ui::notices::warnings_notice;
 
-/// What a restarted studio says when the engine it replaces gave no show
-/// (it had stopped, or did not answer in time), so what the operator had
-/// built in the window could not be carried over.
-pub(super) const NOT_CARRIED: &str = "The studio was not answering, so the prompts and choices \
-                                      made in the window were not kept.";
+/// What a restarted studio says when the engine it replaces had stopped
+/// and so gave no show: what the operator had built in the window could not
+/// be carried over.
+pub(super) const NOT_CARRIED: &str = "The studio had stopped, so the prompts and choices made in \
+                                      the window were not kept.";
+
+/// Why a change is not applied while the output is live: applying it
+/// restarts the engine, which would end the stream and the recording
+/// ([`super::forms`]).
+pub(super) const LIVE: &str = "Nothing was changed, because the output is live and applying \
+                               this would restart the studio.";
+
+/// Why a change is not applied while the engine runs and does not give its
+/// show in time; see the module docs.
+pub(super) const SILENT: &str = "Nothing was changed, because the studio did not answer in time \
+                                 and restarting it now would lose the prompts and choices made \
+                                 in the window. Try again in a moment. If it still does not \
+                                 answer, close Auto Camera and open it again.";
+
+/// Why [`apply`] did not change the studio, by what the window is left
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Refused {
+    /// The window is where it was: a studio that ran still runs (the same
+    /// engine, or the old studio started again), and a window without one
+    /// is still without. The reason, for the form that asked.
+    Kept(String),
+    /// The studio that ran was stopped for the change, the changed studio
+    /// did not start, and the old one did not start again: nothing runs.
+    Stopped {
+        /// Why the changed studio did not start.
+        change: String,
+        /// Why the studio as it was before did not start again.
+        before: String,
+        /// Whether the studio file is as it was before the change; when
+        /// it is not, `change` ends with why it could not be put back.
+        restored: bool,
+    },
+}
+
+impl From<String> for Refused {
+    /// A reason found before the running studio was touched.
+    fn from(why: String) -> Self {
+        Self::Kept(why)
+    }
+}
 
 /// Applies `change` to the studio file at `path` and restarts the studio
 /// of `shell` on it, at egui time `now`; see the module docs. The studio it
 /// starts opens saying `said`, then what the change itself has to say. The
-/// error says why the studio did not change.
+/// error says why the studio did not change, and whether one still runs.
 pub(super) fn apply(
     shell: &mut Shell,
     path: &Path,
     change: &Change,
     said: Vec<String>,
     now: f64,
-) -> Result<(), String> {
-    let carried = shell.studio.as_ref().and_then(|s| s.app.export());
+) -> Result<(), Refused> {
+    if shell.live() {
+        return Err(LIVE.to_owned().into());
+    }
+    let carried = match shell.studio.as_ref().map(|s| s.app.export()) {
+        Some(Exported::Show(show)) => Some(*show),
+        // It still holds the show: left running, with nothing written.
+        Some(Exported::Silent) => return Err(SILENT.to_owned().into()),
+        Some(Exported::Stopped) | None => None,
+    };
+    // Asked again: the engine answered after every command sent before the
+    // question, so an output whose start was on its way shows by now.
+    if shell.live() {
+        return Err(LIVE.to_owned().into());
+    }
     let lost = shell.studio.is_some() && carried.is_none();
     let typed = shell.studio.as_ref().map(|s| s.app.typed());
     let carry = match (&shell.studio, &carried) {
@@ -98,7 +175,7 @@ pub(super) fn apply(
         notes,
     } = match read {
         Ok(read) => read,
-        Err(e) => return Err(put_back(path, &saved, e)),
+        Err(e) => return Err(put_back(path, &saved, e).0.into()),
     };
     for warning in &loaded.warnings {
         eprintln!("auto-camera: warning: {warning}");
@@ -154,22 +231,23 @@ pub(super) fn apply(
             Ok(())
         }
         Err(e) => {
-            let mut why = put_back(path, &saved, format!("the studio did not start: {e}"));
-            if let Some(old) = previous {
-                match resume(old, carried.as_ref(), typed, &shell.quit) {
-                    Ok(studio) => {
-                        shell.studio = Some(studio);
-                        why.push_str(". Nothing was changed, and the studio runs as it was.");
-                    }
-                    Err(again) => {
-                        why.push_str(&format!(
-                            ". Nothing was changed, but the studio as it was did not start \
-                             again either: {again}"
-                        ));
-                    }
+            let (change, restored) = put_back(path, &saved, e);
+            let resumed = previous.map(|old| resume(old, carried.as_ref(), typed, &shell.quit));
+            Err(match resumed {
+                None => Refused::Kept(format!("the studio did not start: {change}")),
+                Some(Ok(studio)) => {
+                    shell.studio = Some(studio);
+                    Refused::Kept(format!(
+                        "the studio did not start: {change}. Nothing was changed, and the \
+                         studio runs as it was."
+                    ))
                 }
-            }
-            Err(why)
+                Some(Err(before)) => Refused::Stopped {
+                    change,
+                    before,
+                    restored,
+                },
+            })
         }
     }
 }
@@ -225,14 +303,16 @@ fn first(shell: &Shell, path: &Path) -> Result<Read, String> {
 
 /// Puts the studio file at `path` back as it was before `saved`, and
 /// returns `why`, the failure being reported, followed by the reason the
-/// file could not be put back when it could not.
-fn put_back(path: &Path, saved: &Saved, why: String) -> String {
+/// file could not be put back when it could not, and whether it was put
+/// back.
+fn put_back(path: &Path, saved: &Saved, why: String) -> (String, bool) {
     match setup::restore(path, saved.before.as_deref()) {
-        Ok(()) => why,
-        Err(e) => format!(
-            "{why}; and {} could not be put back as it was: {e}",
-            path.display()
-        ),
+        Ok(()) => (why, true),
+        Err(e) => {
+            let path = path.display();
+            let why = format!("{why}; and {path} could not be put back as it was: {e}");
+            (why, false)
+        }
     }
 }
 

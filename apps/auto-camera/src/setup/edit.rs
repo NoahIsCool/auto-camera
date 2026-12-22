@@ -345,18 +345,11 @@ fn assign_ids(tables: &mut [Table]) {
 }
 
 /// Points `[output] audio_source` at what is left (see the parent module's
-/// invariants): kept when it names an audio input, else the new video
-/// file's source, or removed for cameras. Unset stays unset.
+/// invariants): kept when it names an audio input, however the file spells
+/// that list ([`sound`], "Two spellings"), else the new video file's
+/// source, or removed for cameras. Unset stays unset.
 fn fix_audio_source(doc: &mut DocumentMut, choice: &Choice, ids: &[String]) {
-    let inputs: BTreeSet<String> = doc
-        .get("audio_inputs")
-        .and_then(Item::as_array_of_tables)
-        .map(|a| {
-            a.iter()
-                .filter_map(|t| t.get("id").and_then(Item::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let inputs = sound::ids(doc, "audio_inputs");
     let Some(output) = doc.get_mut("output").and_then(Item::as_table_like_mut) else {
         return;
     };

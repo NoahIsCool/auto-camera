@@ -64,9 +64,9 @@
 //!    one of a query holding two or more subjects more than the
 //!    candidate's (its fair share), or one of the candidate's own query
 //!    that it outscores by `displace_margin`. Among those, the victim comes
-//!    from the query holding the most subjects, then has the lowest latest
-//!    detection score, then the highest id. Otherwise the candidate is
-//!    dropped.
+//!    from the query holding the most subjects, then has the lowest score
+//!    of its own primary query, then the highest id. Otherwise the
+//!    candidate is dropped.
 //!
 //!    Scores are compared within one query only. A detector scores a named
 //!    object several times higher than any person (OWLv2: 0.6 to 0.75
@@ -79,6 +79,23 @@
 //!    counts decide, and a fair-share displacement cannot be undone by
 //!    one: it leaves the victim's query holding at least as many as the
 //!    candidate's.
+//!
+//!    The same holds inside one subject. A subject that answers two
+//!    prompts is scored by both, each on its own scale, and its newest
+//!    score ([`ac_core::Subject::confidence`]) is that of whichever
+//!    prompt found it last: on a pass where "a guitarist" misses the
+//!    guitarist and "a person" finds them, it is the alias's 0.2 and not
+//!    the guitarist's 0.7. Held against that, a subject looked weaker or
+//!    stronger than it is for its own query: a second guitarist scoring
+//!    0.4 took the first one's place, and with the prompts the other way
+//!    round a performer at 0.3 was refused by a false person whose last
+//!    score, 0.7, was an alias's. So a candidate is compared with the
+//!    score the subject's primary query gave it last
+//!    ([`SubjectRecord::primary_score`]), which a detection of an alias
+//!    never changes. A subject whose primary query has not scored it yet
+//!    (the query was an alias until the operator removed the one before
+//!    it) has nothing to be compared with: it is not displaced on score
+//!    until that query matches it, and its fair share still counts.
 //!
 //!    Capacity and every count above are in *slots*
 //!    ([`crate::store`], "Capacity"): subjects the operator set aside
@@ -296,6 +313,10 @@ impl SubjectStore {
         let reseed_iou = self.config.reseed_iou;
         let rec = self.subjects.get_mut(&id).expect("matched ids are live");
         rec.subject.confidence = f64::from(det.score);
+        if rec.subject.query == *det.query {
+            // An alias's score is on another scale: phase 7 compares this.
+            rec.primary_score = Some(f64::from(det.score));
+        }
         rec.last_seen = rec.last_seen.max(pts);
         rec.last_detected = rec.last_detected.max(pts);
         rec.shadowed_since = None;
@@ -465,10 +486,16 @@ impl SubjectStore {
             .filter_map(|r| {
                 let theirs = counts[&r.subject.query];
                 let fair_share = theirs > mine + 1;
-                // Scores of different queries are on different scales.
+                // Scores of different queries are on different scales, so
+                // the candidate is held against what its own query gave
+                // the subject, not against the subject's newest score,
+                // which may be an alias's.
                 let same_query = r.subject.query == *det.query;
-                let outscored = same_query && score >= r.subject.confidence + margin;
-                (fair_share || outscored).then_some((theirs, r.subject.confidence, r.id()))
+                let outscored =
+                    same_query && r.primary_score.is_some_and(|own| score >= own + margin);
+                // A subject its own query has not scored is the last to go.
+                let own = r.primary_score.unwrap_or(f64::INFINITY);
+                (fair_share || outscored).then_some((theirs, own, r.id()))
             })
             // Most subjects, then the lowest score, then the newest.
             .min_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)))

@@ -24,14 +24,21 @@
 //!
 //! A change applied over a running studio can also end without one: the
 //! new studio does not start, and the old one, started again, does not
-//! either (a detector program that has gone). The window is then on the
-//! trouble card too ([`apply`]), behind the form that is still open, so
-//! its Cancel leads to the same ways out as a launch that did not start.
+//! either (a detector program that has gone). That is no longer a form's
+//! mistake to put right in the form: the program is off, and the form
+//! would stand over nothing with one line of two reasons run together. So
+//! the form is closed and the window is on the trouble card ([`apply`],
+//! [`Trouble::stopped`]), which says that no studio runs now, gives each
+//! reason under its own name, and offers the same ways out as a launch
+//! that did not start. What the form held is not kept: its change was
+//! tried, and what it changed can be chosen again once a studio runs.
 //!
 //! # Invariants
 //!
 //! * Whatever starts a studio here takes the card away, and whatever
 //!   fails leaves the card, or a form with a Cancel back to it.
+//! * A window whose studio was stopped by a change that did not work is
+//!   on the card, with no form open.
 //! * The studio file of a launch is moved aside only by an Apply of the
 //!   fresh picker, and is back in its place whenever that Apply fails,
 //!   or the error says where it is.
@@ -40,9 +47,10 @@ use std::path::Path;
 
 use ac_engine::ConfigError;
 
+use super::Shell;
 use super::open::{self, Opened};
+use super::restart::{self, Refused};
 use super::trouble::{self, Trouble, Way};
-use super::{Shell, restart};
 use crate::setup::Change;
 
 /// Puts `shell` on the trouble card of a launch whose config did not load
@@ -109,7 +117,6 @@ pub(super) fn apply(
     change: &Change,
     now: f64,
 ) -> Result<(), String> {
-    let ran = shell.studio.is_some();
     let kept = if shell.fresh {
         trouble::set_aside(path)?
     } else {
@@ -124,22 +131,34 @@ pub(super) fn apply(
             )
         })
         .collect();
-    let mut result = restart::apply(shell, path, change, said, now);
-    if let (Err(why), Some(kept)) = (&mut result, &kept)
+    let refused = match restart::apply(shell, path, change, said, now) {
+        Ok(()) => {
+            shell.trouble = None;
+            shell.fresh = false;
+            return Ok(());
+        }
+        Err(refused) => refused,
+    };
+    let mut why = match refused {
+        Refused::Kept(why) => why,
+        // The studio that ran is gone and did not come back.
+        Refused::Stopped {
+            change,
+            before,
+            restored,
+        } => {
+            shell.trouble = Some(Trouble::stopped(&change, &before, restored, &shell.file));
+            shell.close_forms();
+            format!(
+                "the studio did not start with the change: {change}; and the studio as it \
+                 was before did not start again either: {before}"
+            )
+        }
+    };
+    if let Some(kept) = &kept
         && let Err(e) = trouble::put_back(kept, path)
     {
         why.push_str(&format!("; and {e}"));
     }
-    match &result {
-        Ok(()) => {
-            shell.trouble = None;
-            shell.fresh = false;
-        }
-        // The studio that ran is gone and did not come back.
-        Err(why) if ran && shell.studio.is_none() => {
-            shell.trouble = Some(Trouble::start(why, &shell.file));
-        }
-        Err(_) => {}
-    }
-    result
+    Err(why)
 }
