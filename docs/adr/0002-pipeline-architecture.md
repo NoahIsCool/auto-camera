@@ -152,8 +152,13 @@ started from then on carries its audio.
 `Shutdown` (or dropping `Engine`, or a closed command channel) makes the
 engine thread stop the discovery workers (joining them after a pass in
 progress; a worker still loading its model is detached and exits when the
-load ends), shut the output down (finishing a running recording
-synchronously, joining every helper, reaping ffmpeg and `caffeinate`), stop
+load ends), shut the output down (a running recording is finished on its
+helper thread and the helpers are joined, then `caffeinate` is reaped; the
+wait is at most 12 s, the encoder's own 8 s finish timeout and a margin,
+so a healthy ffmpeg always ends cleanly, while a helper that is stuck, on
+an ffmpeg that cannot be killed in the middle of a write to a drive that
+stopped answering or on an encoder probe that hangs, is detached instead
+of keeping the app from quitting), stop
 the sources (joining their workers) and publish a final snapshot with
 `running = false`.
 `Engine::shutdown` then joins the engine thread and reports the ticks run and

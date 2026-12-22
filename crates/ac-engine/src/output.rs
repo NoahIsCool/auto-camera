@@ -25,9 +25,10 @@
 //! dead ffmpeg is acted on one poll after it is first seen dead, so that
 //! the log reader has kept its last words, which are the reason shown.
 //!
-//! Every helper thread is joined by [`OutputController::shutdown`], which
-//! also finishes a running encoder synchronously, so no ffmpeg process or
-//! thread outlives the engine.
+//! [`OutputController::shutdown`] has a running encoder finished and waits
+//! for every helper thread, so no ffmpeg process or thread outlives the
+//! engine; only a helper that is stuck beyond the shutdown's limit is left
+//! behind, so that quitting cannot hang (`finish`).
 //!
 //! Each start opens a new *session*, numbered, and every helper result
 //! carries the number of the session it belongs to. A result for an older
@@ -362,10 +363,25 @@ impl OutputController {
     }
 
     /// Once per engine tick: collects helper results, notices a dead
-    /// ffmpeg, launches a restart that is due and releases the keep-awake
-    /// hold of a session that is over.
+    /// ffmpeg, launches a restart that is due and looks after the
+    /// keep-awake hold (released once the session is over).
     pub fn poll(&mut self) {
         self.ticks += 1;
+        self.take_events();
+        if let Some(enc) = &self.encoder
+            && self.recording_failed.is_none()
+        {
+            self.recording_failed = enc.recording_failure();
+        }
+        self.watch_encoder();
+        self.poll_restart();
+        self.helpers.retain(|h| !h.is_finished());
+        self.awake.check(self.live(), self.ticks);
+    }
+
+    /// Applies the results the helpers have sent so far: an encoder that
+    /// started (or why it did not), and the end of one that was finished.
+    fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Started {
@@ -418,15 +434,6 @@ impl OutputController {
                 }
             }
         }
-        if let Some(enc) = &self.encoder
-            && self.recording_failed.is_none()
-        {
-            self.recording_failed = enc.recording_failure();
-        }
-        self.watch_encoder();
-        self.poll_restart();
-        self.helpers.retain(|h| !h.is_finished());
-        self.awake.check(self.live(), self.ticks);
     }
 
     /// Notices that the running encoder's ffmpeg has exited by itself:

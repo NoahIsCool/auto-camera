@@ -130,7 +130,12 @@ number being edited, or a control reached with `Tab`), and the status bar
 then says "shortcuts paused"; they are also ignored on key repeat and with
 Ctrl, Alt or Cmd held. While the output is starting or running, closing the
 window or clicking Stop asks first, so a stray click cannot end the show; a
-termination signal (Ctrl-C, `SIGTERM`) still quits without asking.
+termination signal (Ctrl-C, `SIGTERM`) still quits without asking. Quitting
+finishes the recording first: ffmpeg has 8 s to end by itself and is
+stopped after that, and the app waits no longer than 12 s for the output
+in all, also when ffmpeg is stuck (say on a recording drive that stopped
+answering). The recording is a fragmented MP4, so what was written plays
+either way.
 
 A running transition does not block the controls. A shot staged during
 one waits for its end and then lands on preview (the preview caption says

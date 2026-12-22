@@ -2,15 +2,18 @@
 //! folder of its own that the test steers through files beside it.
 //!
 //! Asked for its encoders (or its help) it answers like an ffmpeg with
-//! libx264. Run as an encoder it numbers the run (the `runs` file holds the
-//! newest number), writes `run <n>` into the recording the tee names, so
-//! that every run leaves a file of its own, prints the `stderr` file if the
-//! test wrote one, and then reads its input away until either the input
-//! ends (a finish: it exits with 0) or the test tells run `n` to die (the
-//! `die-<n>` file appears: it prints an error and exits with 3, as a
-//! crashed ffmpeg would). A run told to die before it starts dies at once.
-//! The test can also take the program away, so that no encoder starts
-//! until it is put back.
+//! libx264; while the `hold-probe` file exists it keeps that answer back,
+//! as an ffmpeg that hangs would. Run as an encoder it numbers the run (the
+//! `runs` file holds the newest number), writes `run <n>` into the
+//! recording the tee names, so that every run leaves a file of its own,
+//! prints the `stderr` file if the test wrote one, and then reads its input
+//! away until either the input ends (a finish: it takes the time the
+//! `flush` file names, if any, notes the run in the `finished` file and
+//! exits with 0) or the test tells run `n` to die (the `die-<n>` file
+//! appears: it prints an error and exits with 3, as a crashed ffmpeg
+//! would). A run told to die before it starts dies at once. The test can
+//! also take the program away, so that no encoder starts until it is put
+//! back.
 //!
 //! The script is run once here before a controller gets it: another test
 //! thread forking while the script was written can keep it "busy" for an
@@ -27,7 +30,9 @@ use crate::config::{EncoderSetting, OutputSettings};
 const SCRIPT: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case " $* " in
-  *" -encoders "*) echo ' V....D libx264   libx264 H.264'; exit 0;;
+  *" -encoders "*)
+    while [ -e "$dir/hold-probe" ]; do sleep 0.02; done
+    echo ' V....D libx264   libx264 H.264'; exit 0;;
   *" -h "*) exit 0;;
 esac
 n=$(($(cat "$dir/runs" 2>/dev/null || echo 0) + 1))
@@ -47,6 +52,8 @@ while kill -0 "$reader" 2> /dev/null; do
   fi
   sleep 0.02
 done
+[ -e "$dir/flush" ] && sleep "$(cat "$dir/flush")"
+echo "$n" >> "$dir/finished"
 exit 0
 "#;
 
@@ -124,6 +131,41 @@ impl FakeFfmpeg {
         let (here, away) = (self.dir.join("ffmpeg"), self.dir.join("ffmpeg.away"));
         let (from, to) = if gone { (here, away) } else { (away, here) };
         std::fs::rename(from, to).unwrap();
+    }
+
+    /// Keeps the answer about the encoders back (`held`), so that a start
+    /// hangs in its probe, or lets it go.
+    pub(in crate::output) fn hold_probe(&self, held: bool) {
+        let file = self.dir.join("hold-probe");
+        if held {
+            std::fs::write(file, b"").unwrap();
+        } else {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    /// Makes every later run take `seconds` to finish once its input has
+    /// ended, as an ffmpeg flushing a long recording does.
+    pub(in crate::output) fn set_flush(&self, seconds: f32) {
+        std::fs::write(self.dir.join("flush"), seconds.to_string()).unwrap();
+    }
+
+    /// The runs that finished by themselves (their input ended), in order.
+    pub(in crate::output) fn finished(&self) -> Vec<u32> {
+        std::fs::read_to_string(self.dir.join("finished"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|n| n.trim().parse().ok())
+            .collect()
+    }
+
+    /// True while a process of the stand-in runs: a probe or an encoder.
+    pub(in crate::output) fn is_running(&self) -> bool {
+        Command::new("pgrep")
+            .arg("-f")
+            .arg(self.dir.join("ffmpeg"))
+            .output()
+            .is_ok_and(|out| out.status.success())
     }
 
     /// Makes every later run print `lines` on its stderr first.
