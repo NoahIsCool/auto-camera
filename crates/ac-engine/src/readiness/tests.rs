@@ -863,8 +863,8 @@ fn every_example_config_is_ready_on_a_machine_with_its_files() {
         if let Some(record) = &config.output.record_path {
             assert!(
                 record.starts_with("recordings"),
-                "{name}: a recording lands in the working folder's recordings, as the \
-                 README says: {}",
+                "{name}: a recording lands in the working folder's recordings, as \
+                 docs/configuration.md says: {}",
                 record.display()
             );
         }

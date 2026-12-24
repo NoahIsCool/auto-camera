@@ -15,7 +15,7 @@
 # is not connected leaves its source OFFLINE with the IDs of the cameras that
 # are, and it comes on air within seconds of being plugged in.
 
-# The layout this file is written in (README, "Studio configuration").
+# The layout this file is written in (see docs/configuration.md).
 schema = 1
 
 [[sources]]

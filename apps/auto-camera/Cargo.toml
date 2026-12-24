@@ -13,7 +13,7 @@ default = []
 onnx = ["ac-engine/onnx"]
 # Opens audio inputs of `kind = "device"` (the board's USB interface, any
 # CoreAudio device) and lists them with `--list-audio-devices`; macOS only,
-# and opt-in like onnx (see the README's program audio section).
+# and opt-in like onnx (see "Program audio" in docs/configuration.md).
 coreaudio = ["ac-engine/coreaudio"]
 
 [dependencies]
