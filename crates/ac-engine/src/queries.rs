@@ -265,13 +265,11 @@ mod tests {
     }
 
     /// The rows of the prompt table in `docs/prompts.md`, read from that
-    /// page itself: (prompt, detector phrase, framing), as written. The
-    /// table was in the README until the reference pages were split off,
-    /// hence the names here.
-    fn readme_rows() -> Vec<(String, String, String)> {
-        const README: &str = include_str!("../../../docs/prompts.md");
+    /// page itself: (prompt, detector phrase, framing), as written.
+    fn documented_rows() -> Vec<(String, String, String)> {
+        const PAGE: &str = include_str!("../../../docs/prompts.md");
         const HEADER: &str = "| Prompt | Detector sees | Framing |";
-        let mut lines = README.lines().skip_while(|l| l.trim() != HEADER);
+        let mut lines = PAGE.lines().skip_while(|l| l.trim() != HEADER);
         assert!(lines.next().is_some(), "docs/prompts.md has a prompt table");
         lines.next(); // |---|---|---|
         lines
@@ -306,8 +304,8 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_prompt_table_holds() {
-        let rows = readme_rows();
+    fn the_documented_prompt_table_holds() {
+        let rows = documented_rows();
         assert!(rows.len() >= 6, "{rows:?}");
         for (prompt, phrase, framing) in rows {
             let q = build(&prompt, None, false).unwrap();

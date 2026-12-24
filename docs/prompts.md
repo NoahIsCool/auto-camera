@@ -19,7 +19,7 @@ operator's text, only what the parser makes of it:
   ("close-ups"): close, close-up, CU, head and shoulders, headshot, tight,
   face (Close); medium close, MCU, chest up, bust (Medium close); medium,
   mid shot, MS, waist up (Medium); upper body, half body (Medium and Medium
-  close, until Noah picks one); full, full body, full length, head to toe,
+  close, until one is picked); full, full body, full length, head to toe,
   long shot, FS (Full); and "wide" after a subject (Full for now; framing
   the subject with its kit is later work). A prompt that is only shot words
   is refused: write "the face", or set `literal = true`, to look for a face

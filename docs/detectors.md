@@ -58,7 +58,7 @@ cargo run -p auto-camera -- --config config/sam3-sidecar.example.toml
   and every such path must exist, and the process must start, or the
   studio does not start and says why. `--check` finds a missing program,
   venv or path without starting the studio or the sidecar.
-- The model loads while the sources play (4.6 s on Noah's M3 Max, then a
+- The model loads while the sources play (4.6 s on an M3 Max, then a
   warm-up pass). Until the sidecar's first start ends, with its hello or
   a failure, every source is preparing: no frame is sent and no timeout
   counted, the window says "preparing the detector", and a headless run

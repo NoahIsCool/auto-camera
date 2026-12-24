@@ -34,15 +34,12 @@ Design decisions live in [`docs/adr/`](adr/); the runtime architecture
 cargo fmt --all
 cargo clippy --all-targets -- -D warnings
 cargo test                                   # no GPU, camera or network needed;
-                                             # ffmpeg tests skip without ffmpeg,
-                                             # all but one (below)
+                                             # ffmpeg tests skip without ffmpeg
 ```
 
 Set `AC_REQUIRE_FFMPEG=1` to make the ffmpeg tests fail instead of skip when
-ffmpeg is missing; CI does, after installing it. One test does not skip:
-`headless::tests::unusable_setups_fail_with_a_summary_and_recordings_are_kept`
-in `apps/auto-camera` records with ffmpeg and fails without it, so
-`cargo test` passes only where ffmpeg is installed. The sidecar host's tests
+ffmpeg is missing; CI does, after installing it, and one CI job (`no-ffmpeg`)
+runs the tests with ffmpeg out of reach. The sidecar host's tests
 also drive `sidecars/sam3-mlx/server.py` on its fake backend when
 `python3` (3.10 or newer) is on `PATH`, and skip otherwise. The sidecar's
 own tests need only the standard library:
