@@ -145,7 +145,7 @@ fn a_run_with_the_auto_director_switches_by_itself() {
 }
 
 #[test]
-fn unusable_setups_fail_with_a_summary_and_recordings_are_kept() {
+fn unusable_setups_fail_with_a_summary() {
     // A missing file only keeps its source offline (see `no_picture`); a
     // pattern that cannot be made stops the start.
     let unusable = StudioConfig::with_source(
@@ -168,7 +168,14 @@ fn unusable_setups_fail_with_a_summary_and_recordings_are_kept() {
     assert!(error.contains("did not start"), "{error}");
     assert!(error.contains("frame rate"), "{error}");
     assert!(s.sources.is_empty());
+}
 
+#[test]
+fn a_recording_that_exists_is_kept_and_the_run_records_beside_it() {
+    if !have("ffmpeg") {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
     let existing = temp_path("existing.mp4");
     std::fs::write(&existing, b"keep me").unwrap();
     let s = run(
