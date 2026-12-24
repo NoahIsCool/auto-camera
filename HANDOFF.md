@@ -409,19 +409,20 @@ still comes back to a new number whenever something waited for a slot. A
 longer wait for followed subjects would keep more of them and make
 newcomers take the slots of subjects that are there instead. Not tried.
 
-The Mac measured the fifth and sixth rounds on 2026-12-24 (2,715 tests
-passed there on `0bbc292` and 2,719 on `254a13c`, one fewer than the
-cloud counts, and the 205 of the detector feature; a look 0.20 s, with
-Look closer 0.6 s, none too old). Subjects created and retired in the
-looped minute, twelve slots unless said:
+The Mac measured the fifth, sixth and seventh rounds on 2026-12-24
+(2,715 tests passed there on `0bbc292`, 2,719 on `254a13c` and 2,730 on
+`4111a39`, one fewer than the cloud counts each time, and the 205 of the
+detector feature; a look 0.20 s, with Look closer 0.6 s, none too old).
+Subjects created and retired in the looped minute, twelve slots unless
+said:
 
-| Run | `894522f` | `0bbc292`, Mac busy | `0bbc292`, Mac quiet | `254a13c`, Mac quiet |
-| --- | --- | --- | --- | --- |
-| Sermon, Look closer on | 14 and 2, 19 and 7, 16 and 4, 21 and 9, 15 and 3 | 24 and 12, 17 and 5, 20 and 8, 18 and 6, 19 and 7, 20 and 8 | 17 and 5, 14 and 2, 16 and 4 | 16 and 4, 18 and 6, 16 and 4, 15 and 3, 15 and 3 |
-| Band, Look closer on | 15 and 3, 19 and 7, 15 and 3, 19 and 7, 16 and 4 | 20 and 8, 21 and 9, 20 and 8, 18 and 6, 20 and 8, 17 and 5 | 17 and 5, 17 and 5, 22 and 10 | 16 and 4, 16 and 4, 16 and 4, 17 and 5, 20 and 8 |
-| Sermon, Look closer off | 27 and 15 | 25 and 13, 17 and 5, 22 and 10 | | 20 and 8, 15 and 3, 22 and 10 |
-| Band, Look closer off | 13 and 1 | 13 and 1, 16 and 4, 13 and 1 | | 15 and 3, 12 and 0, 12 and 0 |
-| Sermon, 16 slots | 30 and 14 | 26 and 10 | | |
+| Run | `894522f` | `0bbc292`, Mac busy | `0bbc292`, Mac quiet | `254a13c`, Mac quiet | `4111a39`, Mac quiet |
+| --- | --- | --- | --- | --- | --- |
+| Sermon, Look closer on | 14 and 2, 19 and 7, 16 and 4, 21 and 9, 15 and 3 | 24 and 12, 17 and 5, 20 and 8, 18 and 6, 19 and 7, 20 and 8 | 17 and 5, 14 and 2, 16 and 4 | 16 and 4, 18 and 6, 16 and 4, 15 and 3, 15 and 3 | 18 and 6, 17 and 5, 18 and 6, 18 and 6, 17 and 5 |
+| Band, Look closer on | 15 and 3, 19 and 7, 15 and 3, 19 and 7, 16 and 4 | 20 and 8, 21 and 9, 20 and 8, 18 and 6, 20 and 8, 17 and 5 | 17 and 5, 17 and 5, 22 and 10 | 16 and 4, 16 and 4, 16 and 4, 17 and 5, 20 and 8 | 19 and 7, 19 and 7, 18 and 6, 19 and 7, 19 and 7 |
+| Sermon, Look closer off | 27 and 15 | 25 and 13, 17 and 5, 22 and 10 | | 20 and 8, 15 and 3, 22 and 10 | 17 and 5, 20 and 8, 20 and 8 |
+| Band, Look closer off | 13 and 1 | 13 and 1, 16 and 4, 13 and 1 | | 15 and 3, 12 and 0, 12 and 0 | 13 and 1, 13 and 1, 12 and 0 |
+| Sermon, 16 slots | 30 and 14 | 26 and 10 | | | |
 
 On the looped minute the third, fifth and sixth rounds cannot be told
 apart: on a quiet Mac each makes about 16 subjects and retires 4, on
@@ -429,21 +430,33 @@ both clips. The fifth round's first runs came out higher because macOS's
 own services loaded the Mac then (load average 5 to 21), which moves the
 frames the looks fall on; three more runs of the same build on the quiet
 machine gave the third round's numbers. So a comparison of two builds
-there needs the load written next to it. To take the loop's jump out,
-each clip was also played forwards and then backwards for five minutes,
-one run per build. Subjects retired:
+there needs the load written next to it. The seventh round retires about
+two more there with Look closer on (18 and 6, 19 and 7), in all five
+runs; on the band the extra ones are displacements. Five runs of one
+minute of footage are one sample of what happens in that minute, not
+five, and the minute holds the loop's jump, where everything on the
+stage changes place at once and a rule that sends a subject after the
+box beside it sends it after something else. Whether the two fall there
+is asked of the Mac. To take the jump out, each clip was also played
+forwards and then backwards for five minutes, one run per build and two
+for the seventh round. Subjects retired:
 
-| | `e2c2df7` | `5f73b90` | `0bbc292` | `254a13c` |
-| --- | --- | --- | --- | --- |
-| Sermon, in five minutes | 218 | 30 | 28 | 26 |
-| Sermon, a minute (minutes 2 to 5) | 42.8 | 6.3 | 6.5 | 5.3 |
-| Band, in five minutes | 84 | 21 | 20 | 17 |
-| Band, a minute (minutes 2 to 5) | 16.3 | 3.5 | 4.0 | 3.3 |
-| Subjects on the hand-held microphone | 65 | 14 | 11 | 8 |
-| Looks that left it without one, of 291 | 138 | 84 | 73 | 68 |
+| | `e2c2df7` | `5f73b90` | `0bbc292` | `254a13c` | `4111a39` | `4111a39` again |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sermon, in five minutes | 218 | 30 | 28 | 26 | 21 | 23 |
+| Sermon, a minute (minutes 2 to 5) | 42.8 | 6.3 | 6.5 | 5.3 | 4.3 | 4.8 |
+| Band, in five minutes | 84 | 21 | 20 | 17 | 15 | 21 |
+| Band, a minute (minutes 2 to 5) | 16.3 | 3.5 | 4.0 | 3.3 | 2.8 | 3.8 |
+| Subjects on the hand-held microphone | 65 | 14 | 11 | 8 | 7 | 8 |
+| Looks that left it without one, of 291 | 138 | 84 | 73 | 68 | 52 | 50 |
+| Looks on which the speaker has a subject | | | 91 % | 95 % | 95 % | 92 % |
 
-These are single runs: the differences between the last three columns
-prove nothing.
+The first four columns are single runs, and the seventh round's two runs
+differ from each other by as much as the rounds differ (4.3 and 4.8; 2.8
+and 3.8): between the last four columns the retirements prove nothing.
+What does stand out is the microphone, without a subject on 50 and 52
+looks where every round before had 68 or more. The speaker still has two
+or three numbers in most minutes.
 
 - Every retirement was an eviction or a displacement, about half each:
   the store was full throughout.
@@ -483,9 +496,10 @@ prove nothing.
   box (score 0.157) a tenth of the frame aside and two tenths higher;
   and a thin "guitar" box at the left edge gave its slot to a guitar
   three quarters of the frame away, which gave it back four seconds
-  later. Whether those candidates are the victim's own thing that moved
-  (the microphone in the speaker's hand, which the rule is for) or
-  something else is asked of the Mac; see "Next" below.
+  later. The Mac has since looked at each: on the sermon the candidate
+  was the victim's own thing that had moved (the microphone in the
+  speaker's hand, which the rule is for), on the band something else.
+  The cases are with the seventh round's numbers below.
 - **One cause for two of the faults**, from prints of every look: a
   tracker that reports a box its thing has left. The speaker turned at
   the end of a walk, and the tracker kept the piece of stage where they
@@ -575,15 +589,82 @@ happened to offer. The ten tests of that file now play a studio whose
 subjects stand still (`Rig::standing_still`), with no assertion changed;
 they pass with and without the round.
 
-Asked of the Mac with this round: how often the rule takes a subject
-along, and each time whether a later look found the subject's kind back
-at the old box (a wrong move); how often a box lies one to four widths
-from a tracked subject its look missed (what a wider reach would
-catch); the speaker's numbers a minute and the microphone's looks
-without a subject, next to the table above. Two rules to try if the
-numbers ask for them: a move that is taken back when the next look finds
-the subject's kind at the old place, and, for a subject whose tracker
-reports, the walk since the detector last found it instead of one width.
+What the Mac measured of this round on 2026-12-24 (two five-minute
+runs of each clip played forwards and backwards, about 22 minutes of
+footage; the tables are above):
+
+- **The rule moved a subject whose tracker was running 32 times**: 30 on
+  the sermon (the microphone 17, the speaker under "speaker" or "a
+  person" 8, a guitar 5) and 2 on the band, both a guitar. The box it went to was 0.6 widths
+  away at the median and 0.97 at most. None of the subjects was on air
+  or pinned.
+- **None of the 17 moves of the microphone was wrong or taken back.**
+  That is the gain the tables show: the microphone is without a subject
+  on a sixth of the looks instead of a quarter.
+- **Three moves were wrong**, each of a guitar's subject from the
+  guitar's box onto one less than half as wide in or beside it, a third
+  to a half of a width away and overlapping it by an eighth to a quarter.
+  One or two looks later the detector had the guitar at the old box
+  again. Two of the three are one moment of the clip in two of its
+  cycles. A guitar's shot is reframed onto part of it for a second or
+  two; before this round such a box was one look's candidate and nothing
+  moved.
+- **Eight were taken back**: a look later the subject's box was at or
+  near the old place again. Two were a guitar given a box of another
+  shape. Six were subjects of the speaker in five moves, and three of
+  the five are one moment of the clip in three cycles: the subject went
+  to the speaker's box 0.6 to 0.7 widths to the left and was back at the
+  old place a second later. After the first of them it was not found again,
+  was lost four seconds later, and the speaker, by then a quarter of the
+  frame further left, got a new number. So at that moment the rule moves
+  the subject and the tracker does not stay on the speaker. Why is not
+  known: whether the restarted tracker walks back by itself is asked of
+  the Mac frame by frame. One other of the five reads differently, from
+  the boxes alone: the speaker at 0.72 on the look's frame, the tracker
+  at 0.67 when the answer came and at 0.63 a look later, which is a
+  steady walk that the tracker followed all along. There the look was
+  only older than the tracker's box, and the store's guess of where the
+  box had been at the look's time was off (see "Next").
+- In one of those cycles two subjects had the same box there, one whose
+  prompt is "a person" and one whose prompt is "speaker". Two subjects on one
+  thing, each found by its own prompt on every look, are never brought
+  together: the store makes a second prompt's box an alias of a subject,
+  and demotes a subject that sits on another only when the look did not
+  find it. How often that happens and how the second one comes to be
+  there is asked of the Mac.
+- **What one width leaves out.** On the looks that missed a tracked
+  subject and moved nothing, a box of its prompt, level and size lay one
+  to seven widths away on 26 and 30 looks of the sermon's two runs, and
+  on 7 and 8 of those a new subject was made there within two looks. On
+  the band, 43 and 38 looks and one new subject. Most of the rest was a
+  neighbour that had stood by all along (the next guitar on its stand,
+  the next person in a row of seats). Within one width nothing was
+  refused except boxes that had stood by (17 on the sermon), and the
+  level rule refused 87 on the sermon, 18 of them the speaker's picture
+  on the big screen.
+- **A larger smallest box for the tracker does not help the
+  microphone.** With `[tracker] min_box_px = 8.0` instead of 4 a tracker
+  still ran on it on 17 % of the looks (41 % before), and it had 12
+  subjects in five minutes instead of 7 or 8, and was without one on 58
+  looks. Left at 4.
+- **Kept slots taken by what may be the lost subject's own thing**,
+  looked at one by one, 21 cases over the last three builds. On the
+  sermon all 15 were the same thing: 13 times the hand-held microphone,
+  which had gone up to four tenths of the frame with the speaker while
+  no look found it for six seconds, and twice the speaker. On the band
+  all 6 were another thing: two faint guitars three quarters of the
+  frame apart that took one slot from each other four or five seconds
+  apart, and people a fifth of the frame higher or lower. The two groups differ in
+  height and in nothing else that the store sees: the sermon's are
+  within 0.08 of the frame's height of the lost subject (13 of 15 within
+  0.02), the band's 0.12 to 0.22 from it.
+- **The band's displacements** (6 and 11 in its two runs; the displaced
+  thing had a subject again within half a minute in 4 of 17). Twelve are
+  a seated person whom nearly every look finds at a score of 0.15 to
+  0.20, displaced under the fair share for a "guitarist" or a "guitar"
+  that scores 0.31 to 0.45 and that 3 to 5 of ten looks find. The
+  person goes on being found and gets no subject back. Five are two
+  guitars taking turns by score.
 
 Known and left as they are, each written down under "Limits" in
 `associate/reidentify.rs`, `associate/bystanders.rs`,
@@ -638,28 +719,62 @@ Known and left as they are, each written down under "Limits" in
 - With `reidentify_s` set to 0 a subject that one look admitted is retired
   by the next pass that misses it, as before the second round.
 
-Next, the microphone in the speaker's hand, if the Mac shows it still
-without a subject for long stretches after the seventh round (after
-`c2ee0c8` it had none on 26 of 58 passes, after `894522f` on 13 to 26,
-after `0bbc292` on 73 of 291). When a tracker starts on it, the tracker
-slides onto the hand: the seventh round. When none starts and it moves
-further than the gates follow, its subject stays on nothing until the
-store gives it up, which takes `lost_after_untracked` (three seconds;
-about six in a studio, where it follows the detector's cadence). Until
-then the microphone gets a slot only with a look that outscores another
-microphone's subject. A rule to try: an untracked subject that the
-detector has not found since what may be its own thing turned up,
-steady, gives that thing its slot at once. And the six kept slots that
-went from one microphone to another far away (above) ask for a limit on
-how far "what may be its own thing" can be, if the Mac finds that they
-were different microphones. A limit by distance alone says little:
-whoever carries a thing crosses most of the frame in the five or six
-seconds such a subject has gone unfound. What the cases on the band
-have in common is that the two boxes are at different heights, which a
-thing carried across a stage is not, and that two faint things took one
-slot from each other in turn: a subject evicted this way leaves no
-bystander behind, so the next look that finds its thing does not know
-that it stood there all along.
+Next, what the Mac's numbers for the seventh round ask for. Asked of the
+Mac on 2026-12-24 and not answered when this was written: the frames
+around the moment where the tracker is back at the old place after a
+move, every pair of subjects on one thing and how the second came to be
+there, the reason for every new number of the speaker, fifteen minutes
+of the band minute by minute, and where the looped minute's two extra
+retirements fall. The answers decide between these:
+
+- **The speaker's numbers come first.** One person pacing a stage with
+  two or three numbers in most minutes is what an operator notices
+  before anything else. Three suspects. The tracker that is restarted on
+  the speaker and is back where it was a second later (above). Two
+  subjects on one thing under two prompts (above): a rule to try is that
+  a box which coincides with one already given to a subject on this look
+  belongs to that subject whatever other subject its prompt would match,
+  so that the other one goes unfound and is demoted as a shadow. And the
+  store's guess of where a subject's box was on the look's frame: it
+  takes the newest box back along the speed of the last third of a
+  second (`SubjectRecord::predicted`), though it was handed the
+  tracker's box on every frame in between and could keep a few seconds
+  of them. Whoever stopped, started or turned since the look's frame is
+  compared with a place they were not at. Under half an overlap the
+  tracker is restarted for nothing, under 0.3 the box matches nothing
+  and the seventh round moves the subject, and an alias wants 0.8.
+- **The reach.** The walk since the detector last found the subject,
+  instead of one width for a tracker that reports, would have kept the
+  number in the 7 and 8 cases above. What it would have done on the
+  other looks with a box one to seven widths away that had not stood by
+  is not known.
+- **Kept slots.** "What may be its own thing" asks for the prompt and
+  the size. Asking for the level as well (the rule of a walk,
+  `same_level`) splits the Mac's 21 cases as they should be split,
+  except one microphone lifted 0.08 of the frame's height, which is the
+  rule's limit. What is barred waits, at most the four seconds for which
+  the slot is kept, and only when no slot is free; and the lost subject
+  is then counted as given up when it is evicted, which is what stops
+  two faint things from taking one slot in turn (the fifth round). A
+  limit by distance says little: the microphone crossed four tenths of
+  the frame in its six seconds.
+- **The microphone in the speaker's hand** is without a subject on a
+  sixth of the looks (after `c2ee0c8` on 26 of 58, after `0bbc292` on 73
+  of 291, now on 50 and 52 of 291), for up to eight looks running, and
+  has seven or eight numbers in five minutes. When no tracker starts on
+  it and it moves further than the gates follow, its subject stays on
+  nothing until the store gives it up, which takes
+  `lost_after_untracked` (three seconds; about six in a studio, where it
+  follows the detector's cadence). Until then the microphone gets a slot
+  only with a look that outscores another microphone's subject. A rule
+  to try: an untracked subject that the detector has not found since
+  what may be its own thing turned up, steady, gives that thing its slot
+  at once.
+- **The band** replaces three subjects a minute, most of them a seated
+  person for a guitarist that every third look finds, and back. That is
+  the fair share at work between a prompt that finds a row of people and
+  prompts that find one faint thing. Fifteen minutes will show whether
+  the memory of given-up places ends it by itself.
 
 After that, the shot of nothing. A tracker stuck on the backdrop is very
 steady, so its subject's shots settle, and the director may suggest one
