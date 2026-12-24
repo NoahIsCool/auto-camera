@@ -5,13 +5,13 @@
 #   cargo run -p auto-camera --features onnx -- --config config/file-source.example.toml
 #
 # `--check` in place of a run lists every missing file or tool without
-# starting the studio (see the README's "Readiness check").
+# starting the studio (see "Readiness check" in docs/operations.md).
 #
 # Copy this file, then point `path`, `model` and `tokenizer` at real files
 # (see crates/ac-vision/README.md for exporting OWLv2 to ONNX). Relative paths
 # are resolved against this file's directory.
 
-# The layout this file is written in (README, "Studio configuration").
+# The layout this file is written in (see docs/configuration.md).
 schema = 1
 
 [[sources]]

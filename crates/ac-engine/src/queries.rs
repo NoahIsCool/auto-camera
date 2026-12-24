@@ -264,13 +264,15 @@ mod tests {
         assert_eq!(settle_presets(None, &plain), default_presets());
     }
 
-    /// The rows of the README's prompt table, read from the README itself:
-    /// (prompt, detector phrase, framing), as written.
+    /// The rows of the prompt table in `docs/prompts.md`, read from that
+    /// page itself: (prompt, detector phrase, framing), as written. The
+    /// table was in the README until the reference pages were split off,
+    /// hence the names here.
     fn readme_rows() -> Vec<(String, String, String)> {
-        const README: &str = include_str!("../../../README.md");
+        const README: &str = include_str!("../../../docs/prompts.md");
         const HEADER: &str = "| Prompt | Detector sees | Framing |";
         let mut lines = README.lines().skip_while(|l| l.trim() != HEADER);
-        assert!(lines.next().is_some(), "the README has a prompt table");
+        assert!(lines.next().is_some(), "docs/prompts.md has a prompt table");
         lines.next(); // |---|---|---|
         lines
             .take_while(|l| l.trim_start().starts_with('|'))
@@ -292,7 +294,7 @@ mod tests {
             .collect()
     }
 
-    /// The README's "Framing" cell for a query built without presets.
+    /// The table's "Framing" cell for a query built without presets.
     fn framing_cell(q: &Query) -> String {
         let sizes = if q.parse.shots.is_empty() {
             "the query's presets".to_string()

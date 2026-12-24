@@ -355,8 +355,9 @@ fn keys_during_a_mix_stage_the_next_shot_queue_a_take_and_cut_it_short() {
             }
         ]
     );
-    // With no transition running, the keys do what the README table says:
-    // 1 stages tile 1, Space cuts to it, Enter mixes back.
+    // With no transition running, the keys do what the table in
+    // docs/window.md says: 1 stages tile 1, Space cuts to it, Enter mixes
+    // back.
     press(&mut h, Key::Num1);
     press(&mut h, Key::Space);
     assert_eq!(h.state().snapshot().switcher.program, Some(a.clone()));

@@ -491,7 +491,8 @@ fn plural_shot_words_count() {
 
 #[test]
 fn prompts_without_shot_or_role_words_are_unchanged() {
-    // The example configs, the README and the engine's tests.
+    // The example configs, the docs (prompts.md, configuration.md) and the
+    // engine's tests.
     for text in [
         "person",
         "guitar",

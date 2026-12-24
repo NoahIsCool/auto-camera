@@ -24,7 +24,7 @@
 # prompt gets SAM's false hits too. It is a studio for trying prompts, not a
 # show setup.
 
-# The layout this file is written in (README, "Studio configuration").
+# The layout this file is written in (see docs/configuration.md).
 schema = 1
 
 [[sources]]

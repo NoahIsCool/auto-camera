@@ -8,7 +8,7 @@
 #
 # Relative paths in this file are resolved against this file's directory.
 
-# The layout this file is written in (README, "Studio configuration").
+# The layout this file is written in (see docs/configuration.md).
 schema = 1
 
 [[sources]]

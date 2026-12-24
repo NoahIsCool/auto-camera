@@ -127,8 +127,9 @@ who wants to write one by hand and open it with `--config`:
 | [`config/capture.example.toml`](../config/capture.example.toml) | cameras and capture cards |
 | [`config/sam3-sidecar.example.toml`](../config/sam3-sidecar.example.toml) | a video file, SAM 3.1 |
 
-The README's "Studio configuration", "Cameras and capture devices" and
-"Readiness check" sections cover the rest.
+[Studio configuration](configuration.md#studio-configuration),
+[Cameras and capture devices](configuration.md#cameras-and-capture-devices)
+and the [Readiness check](operations.md#readiness-check) cover the rest.
 
 ## macOS permissions
 
@@ -141,9 +142,10 @@ grant it in System Settings, Privacy & Security:
   with ffmpeg's error in the window and the log.
 - **Microphone**, for the board's audio input (`kind = "device"`).
 - Keep the Mac from sleeping during a show: Auto Camera holds it awake
-  while program goes out (README, "Staying awake while live"). Do not
-  minimize the window during a show: App Nap can throttle a minimized
-  window, and there is no app bundle yet to turn that off.
+  while program goes out (see
+  [Staying awake while live](operations.md#staying-awake-while-live)).
+  Do not minimize the window during a show: App Nap can throttle a
+  minimized window, and there is no app bundle yet to turn that off.
 
 ## Updating
 

@@ -1,0 +1,143 @@
+# Headless mode
+
+```sh
+cargo run -p auto-camera -- --demo --headless --seconds 5 --record /tmp/demo.mp4
+auto-camera [--config PATH | --demo] --headless [--seconds N] [--record PATH] [--trace PATH]
+```
+
+A headless run starts the engine without a window, waits for the first
+picture, puts a shot on air (the director does it in Auto mode, otherwise
+the first wide is cut to program), waits up to five minutes for the
+detector to load (a CoreML compile can take minutes; the run fails if it is
+still loading then), starts recording when `--record` is given
+(the stream also goes to `output.rtmp_url` if the config sets one), runs for
+`--seconds` (default 10) after recording started, finalizes the recording,
+shuts down and prints a JSON summary on stdout. Besides counters, each
+source gives its `state` and the `error` that keeps it off the air (`null`
+while it delivers), and says whether its detector was still preparing and
+when it was ready (`discovery_preparing`, `detector_ready_s`), `queries`
+says how each prompt was read (with the parse's `notes`), each shot gives
+the range of its crop size over the run (`crop_width_min` to
+`crop_height_max`) and whether the zoom ceiling limits it
+(`limited_by_zoom`, with `same_picture_as` naming the shot it then looks
+the same as), `subjects` lists the subjects at the end with the queries
+they answer, and for a stream `output.stream` says how its connection
+stood while the output last ran (`state`, `attempt`, `stalled`,
+`bitrate_kbps`, which is `null` on an ffmpeg older than 6.0) and how often
+it was lost and opened again (`outages`, `reconnects`). An output that
+stops by itself in the middle of a run is started again by the engine, as
+in the window, and the run goes on: `output.restarts` counts those
+restarts and `output.restart_error` says why the newest was needed (each
+restart records to the next free file name, and the output's other counts
+are the last session's). The run fails only when the output failed for
+good, or is still down when its time is up:
+
+```json
+{
+  "ok": true,
+  "ticks": 160,
+  "sources": [{ "id": "stage", "state": "running", "error": null, "fps": 31.0, "frames": 155, "missed": 3, "discovery_preparing": false, "detector_ready_s": 0.03, "discovery_applied": 40 }],
+  "queries": [{ "prompt": "person", "detector_phrase": "person", "presets": ["medium", "close"], "basis": "person",
+                "parse": "Detector sees: person · Framing: no shot words (person)",
+                "matches": [{ "source": "stage", "count": 3, "best": 0.9, "seq": 148, "pts_seconds": 4.933 }] }],
+  "max_subjects": 3,
+  "program": { "last": "stage/wide", "changes": 1, "log": [[0.23, "stage/wide"]] },
+  "director": { "mode": "suggest", "profile": "talk", "takes": 0, "reason": "best available shot" },
+  "timing": { "budget_ms": 33.33, "avg_ms": 6.52, "max_ms": 19.44, "late_ticks": 0, "skipped_ticks": 0 },
+  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0, "restarts": 0 }
+}
+```
+
+(abridged). Each query's `matches` is the prompt feedback of the window:
+what the newest applied detector pass of each source found for it, and on
+which frame. The exit status is 0 on success, 1 when the engine, the output
+or the trace failed or a source never delivered a picture during the run
+(`ok` is false and `error` says why), 2 for usage and configuration errors.
+Recordings are never overwritten: when the `--record` path exists, the
+recording goes to the next free name beside it (`demo-2.mp4`), and its
+folder is made if it is missing.
+
+## Per-tick trace
+
+`--trace PATH` (headless or in the window) writes what the engine did on
+every tick as JSON Lines, one compact JSON object per tick, for scoring
+framing offline with `ac-eval` (spec V9: containment, framing error, jerk,
+latency):
+
+```sh
+cargo run -p auto-camera -- --demo --headless --seconds 2 --trace /tmp/demo.jsonl
+```
+
+Each line has the tick number and its PTS (`tick`, `pts_ns`), whether it
+started late and how many ticks were skipped before it (`late`,
+`skipped`), each source's newest frame and its subjects with box and track
+state, each shot's `target` (the ideal crop for its subject's box, `null`
+while the subject is lost) and its `crop` (where the smoothing actually
+drew it), and the program, preview and running transition. The schema is
+`ac_eval::TraceRecord`; its docs show a full record. The line count equals
+the summary's `ticks`, which the summary's `trace` repeats (`records`, with
+`missing` for ticks a writer that fell over half a minute behind had to
+drop). The file must not exist (unlike `--record`'s); a run whose engine does
+not start (a setup no retry mends, such as a detector sidecar whose program
+is missing) removes its empty trace, so the same command works once the
+cause is fixed. A source that cannot be opened does not stop the engine (it
+starts offline and is retried, see
+[Studio configuration](configuration.md#studio-configuration)), so a run with a
+missing file ticks and, like every run that ticked, keeps its trace: move
+or remove it before running the same command again. Quitting never waits
+on a trace: an engine that hangs is given up after half a minute, and its
+trace (and detection log) is closed a few seconds later with every line
+written before the hang; the app says that the file was cut short and
+exits with status 1.
+
+## Recorded detections and the eval runner
+
+`--record-detections PATH` (headless or in the window) writes every
+detector pass the engine applied as JSON Lines: the source, the frame's
+sequence number and PTS, the queries looked for, and each detection's
+query, box, score and extent (`ac_vision::PassRecord`). The summary's
+`detections` gives the lines written (`records`, with `missing` for passes
+a writer that fell behind had to drop). As for the trace, the file must not
+exist, and a run whose engine does not start removes it.
+
+The eval runner (`apps/eval-runner`) steps the engine over a studio's
+sources on simulated time, tick after tick on one thread, so the same input
+always gives the same trace, and it can answer discovery from such a log
+instead of from a model, so scoring needs no inference:
+
+```sh
+# Record once, with the studio's own detector ...
+cargo run -p eval-runner -- --config config/demo.toml --seconds 10 \
+  --trace /tmp/live.jsonl --record-detections /tmp/passes.jsonl
+# ... and replay without it: the same trace, byte for byte.
+cargo run -p eval-runner -- --config config/demo.toml --seconds 10 \
+  --trace /tmp/replay.jsonl --replay /tmp/passes.jsonl
+```
+
+Synthetic sources are drawn, and file sources decoded frame by frame, in
+step with the ticks: each tick shows the newest frame due by then. A
+discovery request is answered `--latency-ticks` ticks later (default 1),
+and the first wide goes on program as in a headless run. A replayed pass
+answers a frame at most half a frame interval from it, so a log the runner
+recorded matches frame for frame; a log the app recorded live looked at
+whichever frames real time handed its detector, so replay it with a wider
+`--tolerance-ms` (half the discovery interval, say). A request with no pass
+is a miss, which changes nothing, so a pass left out of a log skips just
+that update. The run ends after `--seconds`, or once every file source has
+played to its end, and prints a JSON report: ticks, and for each source the
+requests, applied passes, misses and detector errors. The sidecar detector
+answers in real time and cannot run in the runner: record it with the app
+and replay it.
+
+A file source can play part of its file as a clip of its own: `start_s`
+seconds in (default 0), for `duration_s` seconds (default: to the end).
+The first frame at or after `start_s` comes first, with PTS 0, and the
+audio starts with it, so a segment of a long recording is scored like a
+short clip, against the labels of the whole file once the scoring scope
+gives the same `start_s` (`ac_eval::Scope`), and a detection log recorded
+on the segment replays on it. The cut is exact in MP4 and Matroska
+files, and in a container without a seek index, such as an MPEG-TS
+recording, when it has a keyframe at least every 15 s. A `start_s` below
+0 or a `duration_s` not above 0 is a config error, as a bad `max_width`
+is: no retry of the file would mend it, so the load and `--check` refuse
+it rather than leave the source offline.
