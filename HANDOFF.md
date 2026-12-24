@@ -395,8 +395,8 @@ they had:
 
 The 246 static stages are as in the fifth round to the last digit, and
 the stages of its review (performers hidden for up to twenty seconds,
-walk-ons by the wings) within 0.01 subjects a minute, row by row. The Mac
-was still running this round when the seventh was written.
+walk-ons by the wings) within 0.01 subjects a minute, row by row. What
+the Mac measured for this round is below, with the fifth round's.
 
 What it costs: a followed thing that does turn up out of reach within
 those four seconds (a guitar carried across the stage behind somebody's
@@ -409,33 +409,41 @@ still comes back to a new number whenever something waited for a slot. A
 longer wait for followed subjects would keep more of them and make
 newcomers take the slots of subjects that are there instead. Not tried.
 
-The Mac measured the fifth round on 2026-12-24 (2,715 tests passed there
-on `0bbc292`, and the 205 of the detector feature; a look 0.20 s, with
+The Mac measured the fifth and sixth rounds on 2026-12-24 (2,715 tests
+passed there on `0bbc292` and 2,719 on `254a13c`, one fewer than the
+cloud counts, and the 205 of the detector feature; a look 0.20 s, with
 Look closer 0.6 s, none too old). Subjects created and retired in the
 looped minute, twelve slots unless said:
 
-| Run | `894522f` | `0bbc292` |
-| --- | --- | --- |
-| Sermon, Look closer on | 14 and 2, 19 and 7, 16 and 4, 21 and 9, 15 and 3 | 24 and 12, 17 and 5, 20 and 8, 18 and 6, 19 and 7, 20 and 8 |
-| Band, Look closer on | 15 and 3, 19 and 7, 15 and 3, 19 and 7, 16 and 4 | 20 and 8, 21 and 9, 20 and 8, 18 and 6, 20 and 8, 17 and 5 |
-| Sermon, Look closer off | 27 and 15 | 25 and 13, 17 and 5, 22 and 10 |
-| Band, Look closer off | 13 and 1 | 13 and 1, 16 and 4, 13 and 1 |
-| Sermon, 16 slots | 30 and 14 | 26 and 10 |
+| Run | `894522f` | `0bbc292`, Mac busy | `0bbc292`, Mac quiet | `254a13c`, Mac quiet |
+| --- | --- | --- | --- | --- |
+| Sermon, Look closer on | 14 and 2, 19 and 7, 16 and 4, 21 and 9, 15 and 3 | 24 and 12, 17 and 5, 20 and 8, 18 and 6, 19 and 7, 20 and 8 | 17 and 5, 14 and 2, 16 and 4 | 16 and 4, 18 and 6, 16 and 4, 15 and 3, 15 and 3 |
+| Band, Look closer on | 15 and 3, 19 and 7, 15 and 3, 19 and 7, 16 and 4 | 20 and 8, 21 and 9, 20 and 8, 18 and 6, 20 and 8, 17 and 5 | 17 and 5, 17 and 5, 22 and 10 | 16 and 4, 16 and 4, 16 and 4, 17 and 5, 20 and 8 |
+| Sermon, Look closer off | 27 and 15 | 25 and 13, 17 and 5, 22 and 10 | | 20 and 8, 15 and 3, 22 and 10 |
+| Band, Look closer off | 13 and 1 | 13 and 1, 16 and 4, 13 and 1 | | 15 and 3, 12 and 0, 12 and 0 |
+| Sermon, 16 slots | 30 and 14 | 26 and 10 | | |
 
-On the looped minute the fifth round is no calmer than the third. (macOS's
-own services loaded the Mac during a third of these runs, which moves the
-frames the looks fall on.) To take the loop's jump out, each clip was
-also played forwards and then backwards for five minutes, one run per
-build. Subjects retired:
+On the looped minute the third, fifth and sixth rounds cannot be told
+apart: on a quiet Mac each makes about 16 subjects and retires 4, on
+both clips. The fifth round's first runs came out higher because macOS's
+own services loaded the Mac then (load average 5 to 21), which moves the
+frames the looks fall on; three more runs of the same build on the quiet
+machine gave the third round's numbers. So a comparison of two builds
+there needs the load written next to it. To take the loop's jump out,
+each clip was also played forwards and then backwards for five minutes,
+one run per build. Subjects retired:
 
-| | `e2c2df7` | `5f73b90` | `0bbc292` |
-| --- | --- | --- | --- |
-| Sermon, in five minutes | 218 | 30 | 28 |
-| Sermon, a minute (minutes 2 to 5) | 42.8 | 6.3 | 6.5 |
-| Band, in five minutes | 84 | 21 | 20 |
-| Band, a minute (minutes 2 to 5) | 16.3 | 3.5 | 4.0 |
-| Subjects on the hand-held microphone | 65 | 14 | 11 |
-| Looks that left it without one, of 291 | 138 | 84 | 73 |
+| | `e2c2df7` | `5f73b90` | `0bbc292` | `254a13c` |
+| --- | --- | --- | --- | --- |
+| Sermon, in five minutes | 218 | 30 | 28 | 26 |
+| Sermon, a minute (minutes 2 to 5) | 42.8 | 6.3 | 6.5 | 5.3 |
+| Band, in five minutes | 84 | 21 | 20 | 17 |
+| Band, a minute (minutes 2 to 5) | 16.3 | 3.5 | 4.0 | 3.3 |
+| Subjects on the hand-held microphone | 65 | 14 | 11 | 8 |
+| Looks that left it without one, of 291 | 138 | 84 | 73 | 68 |
+
+These are single runs: the differences between the last three columns
+prove nothing.
 
 - Every retirement was an eviction or a displacement, about half each:
   the store was full throughout.
@@ -447,12 +455,37 @@ build. Subjects retired:
   the sermon. On the band one place came to owe, a thin upright box at
   the left edge that "a guitar" finds on a third of the looks: 66
   detections of it were held back, and it had no subject for the last
-  2.7 minutes, after three in the first three.
+  2.7 minutes, after three in the first three. (In the sixth round's
+  run three places came to owe and 110 detections were held back.)
 - Of the sermon's 16 evictions six took a slot that was kept for a lost
   subject: each time a microphone's, given to another microphone a
   quarter to four tenths of the frame away at the same height. What "may
   be its own thing" asks for is the prompt and the size, not the
   distance. On the band, none of ten.
+- **The sixth round's rule seldom has to act on these clips, and does
+  what it should when it does.** Of the subjects lost in the five
+  minutes, 10 of 42 on the sermon and 3 of 31 on the band were followed
+  (found by the detector 1.0 to 3.4 s before). Nine and two of them were
+  back under their own number within 1.3 s, and one each was evicted
+  when its four seconds were over. A kept slot was refused to a
+  candidate once in about twelve minutes of footage, a microphone's, and
+  that subject was back under its number 1.6 s later. Most losses, 27
+  and 26, are of subjects whose tracker had run 4.5 to 4.7 s without a
+  detection (the engine stops passing such a tracker's boxes on after
+  three seconds, and the store loses the subject a second later); 5 and
+  2 had no tracker and had gone 6.0 s without one.
+- **Kept slots of subjects that were not followed still go to boxes far
+  away.** On the sermon 5 of 14 evictions in the sixth round's run: four
+  from one microphone to another 0.39 to 0.41 of the frame away, the
+  victims without a tracker, and one from a person to a person 0.28
+  away. On the band a person's subject at the lower edge, whose tracker
+  had gone 4.6 s without a detection, gave its slot to a faint "person"
+  box (score 0.157) a tenth of the frame aside and two tenths higher;
+  and a thin "guitar" box at the left edge gave its slot to a guitar
+  three quarters of the frame away, which gave it back four seconds
+  later. Whether those candidates are the victim's own thing that moved
+  (the microphone in the speaker's hand, which the rule is for) or
+  something else is asked of the Mac; see "Next" below.
 - **One cause for two of the faults**, from prints of every look: a
   tracker that reports a box its thing has left. The speaker turned at
   the end of a walk, and the tracker kept the piece of stage where they
@@ -618,7 +651,15 @@ microphone's subject. A rule to try: an untracked subject that the
 detector has not found since what may be its own thing turned up,
 steady, gives that thing its slot at once. And the six kept slots that
 went from one microphone to another far away (above) ask for a limit on
-how far "what may be its own thing" can be.
+how far "what may be its own thing" can be, if the Mac finds that they
+were different microphones. A limit by distance alone says little:
+whoever carries a thing crosses most of the frame in the five or six
+seconds such a subject has gone unfound. What the cases on the band
+have in common is that the two boxes are at different heights, which a
+thing carried across a stage is not, and that two faint things took one
+slot from each other in turn: a subject evicted this way leaves no
+bystander behind, so the next look that finds its thing does not know
+that it stood there all along.
 
 After that, the shot of nothing. A tracker stuck on the backdrop is very
 steady, so its subject's shots settle, and the director may suggest one
