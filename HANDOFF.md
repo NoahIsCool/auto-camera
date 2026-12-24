@@ -1316,8 +1316,19 @@ Not done in this pass:
   few passes meanwhile.
 - Draft PR #6 is not merged. The round-3 finding it left open in the
   framing (a person cut at the knees pinning Medium and Medium close at
-  the zoom ceiling) is fixed here on current `main`; its tracker contrast
-  check and its bottom-cut framing were not brought over.
+  the zoom ceiling) is fixed here on current `main`. Its bottom-cut
+  framing was ported afterwards, on 2026-12-24 (`ac-framing`,
+  `person::assumed`; ADR 0003's update of that day): a person the bottom
+  of the picture cuts and nobody saw whole is cut from the crown on an
+  assumed head, where the fill rule framed their whole visible body.
+  Two of its fixes were not brought over, and both faults still reproduce
+  on `main` with synthetic pictures: its alias evidence (one stray
+  detector pass gives a subject another prompt's shots until that prompt
+  is removed, and a prompt that starts to match a subject can rename one
+  of their shots while it is on air) and its tracker contrast check (the
+  light-drop jump above). Its tests are the reference for both:
+  `core/tests/shot_labels.rs` in ac-engine and `tracker/tests/contrast.rs`
+  in ac-vision, on `origin/round2-fixes`.
 - Detector workers that hang are still stopped one after the other, five
   seconds each. The recording is finished first, so only the quit is slow.
 
@@ -1451,8 +1462,10 @@ decisions waiting on Noah remain listed below.
    alignment, reconnect and sample-rate-change checks.
 3. Keep the local roadmap record above current. Leave the external Claude
    update deferred until Noah resumes it.
-4. Close draft PR #6 once the footage run shows its remaining finding (the
-   light-drop jump) fixed or not worth fixing. Its checklist remains
+4. Close draft PR #6 once its remaining findings are fixed or judged not
+   worth fixing: the light-drop jump (the footage run decides) and the
+   alias shots a single detector pass adds; see "Not done in this pass"
+   above. Its bottom-cut framing is ported. Its checklist remains
    `git show origin/notes/mac-checks:mac-checks.md`.
 
 ## Known follow-ups
