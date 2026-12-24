@@ -77,6 +77,31 @@
 //! detector finds them. And a subject that has stayed found clears a
 //! remembered place where it is found.
 //!
+//! # Followed
+//!
+//! What observed a subject until it was lost says what the loss means
+//! ([`crate::store`], "Two clocks"). A subject was *followed* when the
+//! silence of its fast tracker lost it and the detector had found it
+//! lately: no longer before that than a slot is kept,
+//! `reidentify_within`. It was where its box is until a moment ago: most
+//! likely somebody walked in front of it, and it is still there.
+//!
+//! Nothing followed any other lost subject. One that no tracker ran on
+//! was lost because several looks running found nothing where its box
+//! is. One whose tracker reported on while the looks found nothing there
+//! had a tracker on the background, or on somebody else: such a tracker
+//! stays sure of itself, so the engine stops passing its boxes on once
+//! the detector has not found the subject for some seconds, and the
+//! subject is lost a second later, its last detection by then older
+//! than a slot is kept. A duplicate that the store or the operator took
+//! out never had a thing of its own. In each case the thing is not where
+//! the box is, and may be what a look finds somewhere else.
+//!
+//! The record keeps which it was ([`SubjectRecord::followed`]), and
+//! admission reads it: the slot kept for a lost subject goes to what may
+//! be its own thing only if the subject was not followed
+//! ([`crate::associate::admit`], "A lost subject is expected back").
+//!
 //! # Motion model
 //!
 //! Detections arrive slowly (0.5–2 Hz) and late, so the store compares a new
@@ -165,6 +190,10 @@ pub struct SubjectRecord {
     pub last_detected: Duration,
     /// PTS at which the subject became lost, while it is lost.
     pub lost_since: Option<Duration>,
+    /// The silence of a fast tracker lost the subject, and the detector
+    /// had found it lately (module docs, "Followed"). Set whenever the
+    /// subject is lost, and read only while it is.
+    pub followed: bool,
     /// The scores the subject's primary query gave it lately. Detections
     /// of its alias queries never change them (module docs, "Two scores").
     /// Empty while the primary query has not scored the subject: that
@@ -228,6 +257,7 @@ impl SubjectRecord {
             last_seen: pts,
             last_detected: pts,
             lost_since: None,
+            followed: false,
             scores: OwnScores::of(pts, f64::from(score)),
             confirmed: false,
             found_look: 0,

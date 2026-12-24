@@ -80,7 +80,7 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, in five rounds, all in `ac-subjects` (the reasons are in the
+Changed since, in six rounds, all in `ac-subjects` (the reasons are in the
 module docs of `associate`, `associate/admit`, `associate/reidentify`,
 `associate/bystanders`, `associate/places`, `associate/given_up` and
 `scores`).
@@ -252,7 +252,7 @@ Its walk-on measurements stand: among things of their own prompt the
 second look, among other prompts' the third, one look later after a
 look that missed them, 300 runs of 300 each.
 
-The fifth round (the head of the branch) is the review's largest finding:
+The fifth round (`0bbc292`) is the review's largest finding:
 a thing the detector finds only now and then traded slots with steady
 ones. Two looks made it known, it took the slot of a subject of its
 prompt that it outscored, the looks missed it for a few seconds, its
@@ -326,6 +326,89 @@ because each such thing has two rounds before its place owes. The first
 version came to 0.35 to 0.4 and 1.1 after five minutes with the studio's
 settings, a quarter more saved, at the price told above.
 
+The Mac measured the third round on 2026-12-22 and reported it when it
+woke on 2026-12-24 (2,652 tests passed there; a look 0.20 s, with Look
+closer 0.6 s, none late). Subjects created and retired in the minute:
+
+| Run | `c2ee0c8` | `894522f` |
+| --- | --- | --- |
+| Sermon, Look closer on | 23 and 11, 22 and 10, 22 and 10 | 14 and 2, 19 and 7, 16 and 4, 21 and 9, 15 and 3 |
+| Band, Look closer on | 16 and 4, 23 and 11, 17 and 5 | 15 and 3, 19 and 7, 15 and 3, 19 and 7, 16 and 4 |
+| Sermon, Look closer off | 25 and 13 | 27 and 15 |
+| Band, Look closer off | 12 and 0 | 13 and 1 |
+| Sermon, 16 slots | 38 and 22 | 30 and 14 |
+
+The sermon clip with Look closer on went from about ten subjects replaced
+a minute to about four. The band clip stayed where it was, and the sermon
+clip without Look closer did not improve (ten of its fifteen retirements
+were displacements). What the events showed:
+
+- On the sermon clip every retirement was the walking speaker's (four)
+  or their microphone's (one): two at the clip's loop, and two because
+  the speaker's subject had been lost for just over five seconds, longer
+  than a slot is kept.
+- About a quarter of all retirements fall within three seconds after the
+  loop (9 of 30 on the sermon clip, 7 of 28 on the band clip), so these
+  clips overstate what a service would show.
+- The microphone in the speaker's hand had one subject a run where it had
+  four, and still none on 13 to 26 of the 58 looks: its subject stays
+  where the microphone was, while the microphone moves three to eight of
+  its widths from look to look. Why its detection does not take the
+  subject along is not known yet.
+- On the band clip a guitarist whose tracker had lost them two seconds
+  before (at the loop) gave their slot to a faint box at the lower edge
+  of the picture that "a person" had found. The guitarist answered
+  "a person" too, so by prompt and size that box was what may be the lost
+  subject's own thing.
+
+The sixth round (the head of the branch) is about that last one:
+
+- **A subject that was followed keeps its slot, whatever turns up.** A
+  subject was *followed* when the silence of its fast tracker lost it
+  and the detector had found it no longer before that than a slot is
+  kept (`record.rs`, "Followed"). Its thing was where its box is until a
+  second ago: what turns up within a walk of there takes the subject
+  along, and anything further away is something else, which waits out
+  the four seconds like everybody. Before, any box of a prompt the
+  subject answers and of about its size, anywhere in the picture, took
+  the slot with the second look that found it.
+- **Every other lost subject is as it was**: its slot goes to what may be
+  its own thing. That is a subject no tracker ran on (the microphone in
+  a hand goes further between two looks than the store follows it), one
+  whose tracker reported on while no look found it (a tracker on the
+  background: the engine stops passing its boxes on after three seconds,
+  and the subject is lost a second later), and a duplicate.
+
+Measured on simulated stages only: six slots, four performers each hidden
+for two to four seconds every forty, two faint heads, 100 runs of ten
+minutes each. Share of the hidden performers who came back to the subject
+they had:
+
+| What else turns up | Fifth round | Sixth round |
+| --- | --- | --- |
+| Nothing | 100 % | 100 % |
+| A faint box for two or three looks, every 30 s | 93.3 % | 100 % |
+| The same every 10 s | 85.2 % | 100 % |
+| The same every 10 s, one look in ten misses a performer | 83.0 % | 98.9 % |
+| Someone strong who walks on and stays, every 20 s | 93.9 % | 95.5 % |
+| Walk-ons every 30 s and faint boxes every 15 s | 84.2 % | 96.7 % |
+
+The 246 static stages are as in the fifth round to the last digit, and
+the stages of its review (performers hidden for up to twenty seconds,
+walk-ons by the wings) within 0.01 subjects a minute, row by row. The Mac
+has not run this round.
+
+What it costs: a followed thing that does turn up out of reach within
+those four seconds (a guitar carried across the stage behind somebody's
+back) has its old slot only once that is free, unless it is entitled to
+a slot anyway. What is left in the last two rows of the table: someone
+new who is first found within a walk of a performer hidden at that
+moment takes the performer's subject over (below, "Position is all the
+store has"). And a performer hidden for longer than the four seconds
+still comes back to a new number whenever something waited for a slot. A
+longer wait for followed subjects would keep more of them and make
+newcomers take the slots of subjects that are there instead. Not tried.
+
 Known and left as they are, each written down under "Limits" in
 `associate/reidentify.rs`, `associate/bystanders.rs`,
 `associate/places.rs`, `associate/given_up.rs` or `associate/admit.rs`:
@@ -376,7 +459,8 @@ Known and left as they are, each written down under "Limits" in
 
 Next, if the Mac shows the microphone in the speaker's hand still without
 a subject for long stretches (after `c2ee0c8` it had none on 26 of 58
-passes): when it moves further than the gates follow, its subject stays
+passes, after `894522f` on 13 to 26): when it moves further than the
+gates follow, its subject stays
 on nothing until the store gives it up, which takes
 `lost_after_untracked` (three seconds; about six in a studio, where it
 follows the detector's cadence). Until then the microphone gets a slot
@@ -385,8 +469,9 @@ try: an untracked subject that the detector has not found since what may
 be its own thing turned up, steady, gives that thing its slot at once.
 
 Checked in the cloud: every rule switched off or bent in turn fails a
-test (291 single changes; one more, running the places phase after the
-shadow check instead of before it, changes nothing that can be seen),
+test (314 single changes; two more change nothing that can be seen:
+running the places phase after the shadow check instead of before it,
+and what `followed` says before a subject was ever lost),
 600 random sequences of looks keep the rules that must hold whatever the
 detector says (`associate/tests/random.rs`), the reviews' scenarios are
 tests (`associate/tests/flicker.rs`, `associate/tests/places.rs` and

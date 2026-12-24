@@ -348,6 +348,71 @@ fn at_a_fast_cadence_the_time_decides() {
     assert!(v.stats().unvouched_observations > 0);
 }
 
+/// A flat grey frame number `seq`: nothing for a tracker to hold on to.
+fn blank(seq: u64) -> VideoFrame {
+    let pts = Duration::from_micros(33_333 * seq);
+    VideoFrame::new(
+        source(),
+        seq,
+        pts,
+        320,
+        180,
+        vec![128u8; 320 * 180 * 4].into(),
+    )
+    .unwrap()
+}
+
+/// The store keeps the slot of a lost subject for nobody when it was
+/// followed: its tracker held it to the end, and the detector had found
+/// it lately. A subject whose tracker this type stopped believing must
+/// not count, and the default times of the two crates see to that.
+#[test]
+fn a_subject_the_detector_stopped_vouching_for_was_not_followed() {
+    // Found by the first pass only, a pass a second. The fifth pass is
+    // the first more than 3 s later: the tracker's boxes are withheld
+    // from then on, and the subject is lost a second after the last.
+    let v = found_once(30, 5, 45);
+    assert!(v.stats().unvouched_observations > 0);
+    let rec = v.store().record(SubjectId(1)).unwrap();
+    assert_eq!(
+        rec.lost_since,
+        Some(Duration::from_micros(33_333 * 120 + 1_000_000))
+    );
+    assert!(!rec.followed);
+    // So does a faster detector, whose first pass after the 3 s comes
+    // sooner: every tenth of a second, and lost at 4.1 s.
+    let v = found_once(3, 32, 45);
+    let rec = v.store().record(SubjectId(1)).unwrap();
+    assert_eq!(
+        rec.lost_since,
+        Some(Duration::from_micros(33_333 * 93 + 1_000_000))
+    );
+    assert!(!rec.followed);
+    // Found by every pass, and then gone from the picture: the tracker
+    // has nothing to hold, and its silence loses the subject.
+    let q = [QueryId("person".into())];
+    let mut v = vision();
+    for seq in 0..=120 {
+        let gone = seq >= 70;
+        let frame = if gone {
+            blank(seq)
+        } else {
+            walker_frame(seq, 100)
+        };
+        v.on_frame(&frame);
+        if seq % 30 == 0 && !gone {
+            v.on_detections(&frame, Some(&frame), &[walker_seen(100)], &q);
+        }
+    }
+    assert_eq!(v.stats().unvouched_observations, 0);
+    let rec = v.store().record(SubjectId(1)).unwrap();
+    assert!(
+        rec.lost_since.is_some() && rec.followed,
+        "{:?}",
+        rec.lost_since
+    );
+}
+
 #[test]
 fn a_long_silence_vouches_for_no_one() {
     // The detector was away for 20 s. Its first pass back does not find

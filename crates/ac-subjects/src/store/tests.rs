@@ -482,6 +482,8 @@ fn reacquire_demotes_an_unprotected_duplicate() {
     assert!(ev.contains(&StoreEvent::Lost { id: b }));
     assert!(ev.contains(&StoreEvent::NeedsTrackerStop { id: b }));
     assert!(s.record(a).unwrap().is_tracking());
+    // Its tracker ran, on what was `a`'s all along: nothing followed it.
+    assert!(!s.record(b).unwrap().followed);
     // A protected duplicate is left alone.
     s.reacquire(b, person(0.6, 0.5), t(0.6)).unwrap();
     s.set_protected(&HashSet::from([b]));
@@ -720,6 +722,62 @@ fn a_running_tracker_that_goes_silent_is_still_lost_after_a_second() {
     assert!(s.record(id).unwrap().tracker_running);
     assert!(s.tick(ms(2_999)).is_empty());
     assert!(s.tick(ms(3_000)).contains(&StoreEvent::Lost { id }));
+}
+
+#[test]
+fn only_a_tracker_that_the_detector_backed_followed_its_subject() {
+    // Found by the look at 0 s, held by its tracker until `last` ms, and
+    // noticed missing by a tick that comes half a second late. Returns
+    // whether it was followed.
+    let silent_after = |last: u64| {
+        let (mut s, id) = one();
+        for now in (100..=last).step_by(100) {
+            s.ingest_tracks(ms(now), &[track(id, person(0.3, 0.5))]);
+            assert!(s.tick(ms(now)).is_empty());
+        }
+        s.tick(ms(last + 1_500));
+        let rec = s.record(id).unwrap();
+        // The loss counts from the tracker's silence, not from the tick.
+        assert_eq!(rec.lost_since, Some(ms(last + 1_000)));
+        rec.followed
+    };
+    // Lost exactly as long after the detection as a slot is kept: the
+    // tracker's word still had a detection behind it.
+    assert_eq!(StoreConfig::default().reidentify_within, ms(4_000));
+    assert!(silent_after(3_000));
+    assert!(silent_after(500));
+    // A frame later it had none: a tracker that goes on for so long
+    // where no look finds anything is on something else.
+    assert!(!silent_after(3_100));
+    // A new detection backs the tracker anew.
+    let (mut s, id) = one();
+    for now in (100..=9_000).step_by(100) {
+        if now == 6_000 {
+            s.ingest_detections(ms(now), &[det("person", person(0.3, 0.5))]);
+        }
+        s.ingest_tracks(ms(now), &[track(id, person(0.3, 0.5))]);
+        assert!(s.tick(ms(now)).is_empty());
+    }
+    s.tick(ms(10_000));
+    assert!(s.record(id).unwrap().followed);
+    // And nothing followed a subject that no tracker ran on, however
+    // lately a look found it.
+    let (mut s, id) = one();
+    s.tracker_failed(id);
+    s.tick(ms(3_000));
+    let rec = s.record(id).unwrap();
+    assert!(rec.lost_since == Some(ms(3_000)) && !rec.followed);
+    // The word is about the latest loss. Followed, found again where it
+    // was, and lost once more with no tracker running: not followed.
+    let (mut s, id) = one();
+    s.tick(ms(1_000));
+    assert!(s.record(id).unwrap().followed);
+    let ev = s.ingest_detections(ms(2_000), &[det("person", person(0.3, 0.5))]);
+    assert_eq!(recovered(&ev), vec![id]);
+    s.tracker_failed(id);
+    s.tick(ms(5_000));
+    let rec = s.record(id).unwrap();
+    assert!(rec.lost_since == Some(ms(5_000)) && !rec.followed);
 }
 
 #[test]

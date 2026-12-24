@@ -318,6 +318,8 @@ fn a_twin_sitting_on_another_subject_is_lost_conservatively() {
     assert_eq!(lost_at, Some(1.5), "lost after shadowing for lost_after");
     assert!(s.record(a).unwrap().is_tracking());
     assert!(!s.record(b).unwrap().tracker_running);
+    // Its tracker ran to the end, on A's thing: nothing followed B.
+    assert!(!s.record(b).unwrap().followed);
 }
 
 #[test]

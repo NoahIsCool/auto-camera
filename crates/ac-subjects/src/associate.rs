@@ -458,7 +458,8 @@ impl SubjectStore {
             }
         }
         for id in demote {
-            self.lose(id, pts, &mut batch.events);
+            // Its tracker is on somebody else's thing: nothing followed it.
+            self.lose(id, pts, false, &mut batch.events);
         }
     }
 
@@ -474,7 +475,7 @@ impl SubjectStore {
             .map(SubjectRecord::id)
             .collect();
         for id in gone {
-            self.lose(id, pts, &mut batch.events);
+            self.lose(id, pts, false, &mut batch.events);
         }
     }
 }

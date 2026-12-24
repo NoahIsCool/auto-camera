@@ -174,8 +174,10 @@ fn check_batch(s: &SubjectStore, before: &SubjectStore, pts: Duration, ev: &[Sto
         let expected = |since: Duration| pts.saturating_sub(since) < config.reidentify_within;
         match reason {
             RetireReason::Evicted if was.confirmed && was.lost_since.is_some_and(expected) => {
-                // Its slot was kept: only for what may be its own thing,
-                // so at least of a prompt it answers and of its kind.
+                // Its slot was kept: for nobody if it was followed, and
+                // else only for what may be its own thing, so at least
+                // of a prompt it answers and of its kind.
+                assert!(!was.followed, "kept slot of followed {id:?} given away");
                 let own = |r: &&crate::SubjectRecord| {
                     was.answers(&r.subject.query) && r.subject.extent == was.subject.extent
                 };

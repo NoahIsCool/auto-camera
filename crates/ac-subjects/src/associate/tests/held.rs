@@ -211,6 +211,7 @@ fn one_look_is_lost_by_the_next_that_does_not_find_it() {
     // No tracker ran, so none is stopped.
     assert_eq!(ev, vec![StoreEvent::Lost { id }]);
     assert_eq!(s.record(id).unwrap().lost_since, Some(t(1.0)));
+    assert!(!s.record(id).unwrap().followed);
     // Nothing finds it again: it goes when a subject is no longer
     // expected back.
     assert!(s.tick(t(4.9)).is_empty());

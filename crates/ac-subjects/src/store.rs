@@ -23,8 +23,10 @@
 //! it ([`crate::associate::admit`]). A subject the operator set aside
 //! leaves by neither road; only the bound on set-aside subjects retires it
 //! (below). A lost subject keeps its slot for `reidentify_within`: that
-//! long the store expects its entity back, and gives the slot only to
-//! what may be that entity ([`crate::associate::admit`]). And a subject
+//! long the store expects its entity back, and gives the slot to nobody
+//! if the subject was followed until then ([`crate::record`],
+//! "Followed"), and otherwise only to what may be that entity
+//! ([`crate::associate::admit`]). And a subject
 //! that only the look that admitted it ever saw is not kept waiting for:
 //! with no fast tracker, it is lost by the first look that does not find
 //! it ([`crate::associate`], phase 8); lost, its slot is free at once, and
@@ -262,7 +264,9 @@ impl SubjectStore {
     /// * A tracking subject with no confident observation for `lost_after`
     ///   becomes lost (as of `last_seen + lost_after`) and its tracker stops.
     ///   One whose tracker is not running has `lost_after_untracked` instead
-    ///   (module docs, "Two clocks").
+    ///   (module docs, "Two clocks"). The first was *followed* if the
+    ///   detector had found it within `reidentify_within` before
+    ///   ([`SubjectRecord::followed`]).
     /// * A lost subject that is not retained is retired once it has been lost
     ///   for `retire_after`; one that was never confirmed, already after
     ///   `reidentify_within`, if that is shorter
@@ -287,7 +291,12 @@ impl SubjectStore {
             };
             let lost_at = rec.last_seen.saturating_add(window);
             if rec.is_tracking() && pts >= lost_at {
-                self.lose(id, lost_at, &mut events);
+                // A tracker's silence says where the subject was only
+                // while the detector backed the tracker.
+                let backed =
+                    lost_at.saturating_sub(rec.last_detected) <= self.config.reidentify_within;
+                let followed = rec.tracker_running && backed;
+                self.lose(id, lost_at, followed, &mut events);
             }
             let rec = &self.subjects[&id];
             // A hidden subject is spared eviction, not expiry: lost for this
@@ -394,7 +403,8 @@ impl SubjectStore {
             .map(SubjectRecord::id)
             .collect();
         for dup in duplicates {
-            self.lose(dup, pts, &mut events);
+            // Lost by the operator's word, not by a tracker's silence.
+            self.lose(dup, pts, false, &mut events);
         }
         Ok(events)
     }
@@ -485,7 +495,16 @@ impl SubjectStore {
     }
 
     /// Marks a tracking subject lost as of `at` and stops its tracker.
-    pub(crate) fn lose(&mut self, id: SubjectId, at: Duration, events: &mut Vec<StoreEvent>) {
+    /// `followed` says whether the silence of a tracker that the detector
+    /// still backed is what lost it ([`SubjectRecord::followed`]); on
+    /// every other road it is false.
+    pub(crate) fn lose(
+        &mut self,
+        id: SubjectId,
+        at: Duration,
+        followed: bool,
+        events: &mut Vec<StoreEvent>,
+    ) {
         let Some(rec) = self.subjects.get_mut(&id) else {
             return;
         };
@@ -494,6 +513,7 @@ impl SubjectStore {
         }
         rec.subject.state = TrackState::Lost;
         rec.lost_since = Some(at);
+        rec.followed = followed;
         rec.shadowed_since = None;
         rec.motion.velocity = Default::default();
         events.push(StoreEvent::Lost { id });

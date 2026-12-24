@@ -49,6 +49,13 @@
 //!   detection the subject is unvouched however few passes there were (a
 //!   detector that was down for a minute has not vouched for anyone).
 //!
+//!   The store keeps the slot of a lost subject for nobody when its
+//!   tracker held it to the end and the detector had found it lately
+//!   ([`ac_subjects::SubjectRecord::followed`]). A subject lost here is
+//!   not one of those, and with the default times the store sees that
+//!   by itself: `max_undetected` and `lost_after` together are longer
+//!   than `reidentify_within`, the time a slot is kept.
+//!
 //! The store and the tracker live in different crates with their own
 //! observation types; the conversions happen here, and a detection's
 //! extent (whole person or object) is passed on unchanged. Time is always the

@@ -15,10 +15,11 @@
 //!
 //! 1. **Eviction.** A lost subject that is not retained is retired for
 //!    it: one whose slot is free, the longest lost first, or else, for a
-//!    candidate that is known, one whose own thing it may be ("A lost
-//!    subject is expected back"). The place of a subject evicted from a
-//!    free slot is given up, if looks at two frames had found the subject
-//!    and five looks running never had ([`super::given_up`]).
+//!    candidate that is known, one that was not followed and whose own
+//!    thing it may be ("A lost subject is expected back"). The place of
+//!    a subject evicted from a free slot is given up, if looks at two
+//!    frames had found the subject and five looks running never had
+//!    ([`super::given_up`]).
 //! 2. **Displacement.** Without one, a candidate that is entitled to a
 //!    slot *displaces* a tracking subject that is not retained (nor
 //!    admitted in this batch). It is entitled when it is known and beats
@@ -155,21 +156,48 @@
 //! guitar's short-lived subject. Two subjects made and two retired for
 //! one walk past a guitar.
 //!
-//! During that time only a candidate that may be the lost subject's own
-//! thing takes the slot, once a second look has found it: its thing,
-//! come back where the gates of [`super::reidentify`] do not follow it.
-//! After it, or at once when the subject was never confirmed
-//! ([`crate::record`], "Confirmed"), the slot is free: anyone may have
-//! it, and the prompt no longer counts it. The time is the detector's: a
-//! batch reckons it up to the frame it is about, so a result about an
-//! older frame finds a slot still kept that a look at the newest frame
-//! would find free.
+//! During that time the slot of a subject that was *followed* goes to
+//! nobody ([`crate::record`], "Followed"): the silence of a fast
+//! tracker lost it, and the detector had found it lately. Its thing was
+//! where its box is until the tracker let go: what turns up within a
+//! walk of there takes the subject itself along
+//! ([`super::reidentify`]), and what turns up further away is most
+//! likely something else. After that time, or at once when the subject
+//! was never confirmed ([`crate::record`], "Confirmed"), the slot is
+//! free: anyone may have it, and the prompt no longer counts it. The
+//! time is the detector's: a batch reckons it up to the frame it is
+//! about, so a result about an older frame finds a slot still kept that
+//! a look at the newest frame would find free.
 //!
-//! What a prompt found that the subject answers through an alias may be
-//! its thing as well as what its own prompt found, and has the slot the
-//! same way: someone found as "a person" where the "speaker" who is lost
-//! may have gone. The new subject is that prompt's, so the two prompts'
-//! shares shift by one, and a fair share may shift them back.
+//! Any other lost subject is another matter. One that no tracker ran on
+//! was lost because the detector found nothing where its box is for
+//! `lost_after_untracked`, and a thing too small for a tracker goes
+//! further between two looks than re-identification follows it. One
+//! whose tracker reported on while no look found it for longer than a
+//! slot is kept had a tracker on the background. Either way its thing
+//! is not there, and a candidate that may be its own thing takes its
+//! slot, once a second look has found it. What a prompt found that the
+//! subject answers through an alias may be its thing as well as what
+//! its own prompt found, and has the slot the same way. The new subject
+//! is that prompt's, so the two prompts' shares shift by one, and a
+//! fair share may shift them back.
+//!
+//! At first that held for every lost subject, and "may be" is loose: any
+//! box of a prompt the subject answers and of about its size, anywhere
+//! in the picture, that was not there while the subject was still
+//! found. On a real stage a guitarist whose tracker had lost them two
+//! seconds before gave their slot to a faint box at the lower edge of
+//! the picture that "a person" had found, because the guitarist answered
+//! "a person" too. On simulated stages where performers are hidden for
+//! two to four seconds, and something of their prompt turns up for two
+//! or three looks every ten seconds, one hidden performer in seven came
+//! back to a new number, and with it to new shots. Now none does when
+//! every look finds them, and one in a hundred when one look in ten
+//! misses them (as they come back, until the four seconds are over).
+//! The price is paid by a followed thing that does turn up out of reach
+//! within those seconds, a guitar carried across the stage: unless it
+//! is entitled to a slot anyway, it waits until its old slot is free,
+//! four seconds after it was lost.
 //!
 //! # Whose slot a lost subject holds
 //!
@@ -272,7 +300,8 @@
 //!   displaced, and neither is one admitted in the same batch.
 //! * A candidate is compared on score only with subjects of its own query.
 //! * A confirmed subject lost for less than `reidentify_within` gives its
-//!   slot only to a candidate that may be its own thing.
+//!   slot to nobody if it was followed, and otherwise only to a candidate
+//!   that may be its own thing.
 //! * A subject that something vouches for gives its slot only to a
 //!   candidate that beats it or, steady, has a fair share against it.
 //! * Whatever takes a slot that was somebody's (a tracking subject's, or
@@ -399,8 +428,9 @@ impl SubjectStore {
     /// Retires a lost subject to make room for detection `i` of the
     /// batch seen on the frame at `pts`: one whose slot is free, the
     /// longest lost first, or else, for a detection that is known, the
-    /// longest lost of those whose own thing it may be; false when there
-    /// is none. See the module docs, "A lost subject is expected back".
+    /// longest lost of those that were not followed and whose own thing
+    /// it may be; false when there is none. See the module docs, "A lost
+    /// subject is expected back".
     fn evict(&mut self, clean: &[Clean<'_>], i: usize, pts: Duration, batch: &mut Batch) -> bool {
         let grace = self.config.reidentify_within;
         let known = batch.past[i].known();
@@ -411,9 +441,10 @@ impl SubjectStore {
             .filter_map(|r| {
                 // A slot still kept for its subject goes last, and only
                 // to something seen before that may be that subject's
-                // thing.
+                // thing: which it is not, most likely, when the subject
+                // was followed until a moment ago.
                 let kept = !free(r, pts, grace);
-                let its_own = || known && self.may_be(clean, i, r, batch);
+                let its_own = || known && !r.followed && self.may_be(clean, i, r, batch);
                 (!kept || its_own()).then_some((kept, r.lost_since, r.id()))
             })
             .min()
