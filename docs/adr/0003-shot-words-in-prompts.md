@@ -166,6 +166,23 @@ shots of every query it answers, the primary query's first, de-duplicated by
 preset id (design §4.4, rule 7), each named after its own query ("Speaker
 tight 1 Close"), so typing one query per shot works.
 
+Update (2026-12-24): "every query it answers" gave too much, because one
+box is all an alias takes. A single pass that boxed the wrong person under
+"guitarist" left that person with a "Guitarist 2 Close" for as long as
+they were a subject, and a speaker who played one song kept the
+guitarist's shots for good. A subject still answers a second query from
+that query's first box, for matching. Its shots are now those of its
+primary query and of each alias that two looks of the detector have found
+it under, until eight looks running find it without
+(`ac_subjects::shot_queries`). A look is one whole answer of the detector
+about a newer frame, so a second query's shots come one look after the
+first's. A shot on program or preview keeps its id and its name whatever
+the looks say, until its subject leaves the air. And when the primary
+query is removed, the alias that takes its place is one that makes shots,
+or else one found a moment ago; never one whose prompt has stopped finding
+the subject. The numbers two and eight are reasoned, not measured on
+footage (item 8 below).
+
 ### Framing
 
 A subject's shots are cut at body lines only when its query's basis is a
@@ -372,7 +389,10 @@ query, notices included.
    explicit presets (the compatibility break above), rather than reading it
    as the thing to look for.
 8. A subject found by several queries getting the shots of all of them,
-   each named after its query.
+   each named after its query. Since the update of 2026-12-24 under
+   Presets: a second query's shots only from the second look that finds
+   the subject under it, and no longer once eight looks running have
+   found the subject without it. Both numbers are for approval.
 9. The built-in person words and their rules: plurals are people, group
    nouns and nouns that also name a thing are objects. And, once measured
    on footage, the thresholds: a bare person noun ("host", "bassist") on

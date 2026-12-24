@@ -103,8 +103,11 @@ fn shot_ids(snap: &EngineSnapshot) -> Vec<String> {
 #[test]
 fn an_on_air_shot_survives_its_query_being_replaced_by_an_alias() {
     let mut rig = Rig::new(two_queries());
-    rig.run(31);
+    // Two looks, applied on ticks 1 and 31: an alias makes shots from the
+    // second look that finds its subject under it.
+    rig.run(32);
     let snap = rig.snapshot();
+    assert_eq!(snap.sources[0].discovery.applied, 2);
     // Admission is fair across prompts: "body" sorts first, so it is the
     // primary query and "person" an alias. Both queries' presets make
     // shots, the primary's first.

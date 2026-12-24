@@ -26,6 +26,7 @@ fn plans(presets: &[Preset], basis: Basis) -> Vec<ShotPlan> {
         .map(|p| ShotPlan {
             preset: p.clone(),
             basis,
+            query: QueryId("person".into()),
             query_name: "Person".into(),
         })
         .collect()
@@ -86,6 +87,7 @@ fn each_shot_is_named_after_and_measured_by_its_own_query() {
     both.push(ShotPlan {
         preset: Preset::new("full", "Full", ShotSize::Full),
         basis: Basis::Object,
+        query: QueryId("guitar".into()),
         query_name: "Guitar".into(),
     });
     let s = desired_shots(&[SourceShots {
@@ -108,6 +110,49 @@ fn each_shot_is_named_after_and_measured_by_its_own_query() {
             ("Person 1 Medium", Basis::Person),
             ("Guitar 1 Full", Basis::Object)
         ]
+    );
+}
+
+#[test]
+fn a_subject_shot_remembers_the_query_it_is_named_after() {
+    let p = presets();
+    let made = specs(&[1], &p);
+    let queries: Vec<Option<&str>> = made
+        .iter()
+        .map(|s| s.query.as_ref().map(|q| q.0.as_str()))
+        .collect();
+    assert_eq!(queries, [None, Some("person"), Some("person")]);
+    let mut c = Catalog::new();
+    c.sync(made, &[A], A, &FramerConfig::default());
+    let (wide, close) = (ShotId("cam/wide".into()), ShotId("cam/1/close".into()));
+    assert_eq!(c.get(&wide).unwrap().query, None);
+    assert_eq!(c.get(&close).unwrap().query, Some(QueryId("person".into())));
+    // Another query takes the close-up over, with a basis of its own: the
+    // entry survives the sync and is that query's from then on.
+    let source = SourceId("cam".into());
+    let taken = desired_shots(&[SourceShots {
+        id: &source,
+        name: "Stage",
+        subjects: vec![SubjectShots {
+            id: SubjectId(1),
+            bbox: person(0.3),
+            extent: Extent::Object,
+            plans: vec![ShotPlan {
+                preset: p[1].clone(),
+                basis: Basis::Person,
+                query: QueryId("singer".into()),
+                query_name: "Singer".into(),
+            }],
+        }],
+    }]);
+    let (added, removed) = c.sync(taken, &[A], A, &FramerConfig::default());
+    assert!(added.is_empty());
+    assert_eq!(removed, [ShotId("cam/1/medium".into())]);
+    let e = c.get(&close).unwrap();
+    assert_eq!(e.query, Some(QueryId("singer".into())));
+    assert_eq!(
+        (e.shot.name.as_str(), e.basis),
+        ("Singer 1 Close", Basis::Person)
     );
 }
 
