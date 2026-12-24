@@ -227,7 +227,7 @@ fn a_narrow_subject_is_found_beside_where_the_detector_or_its_tracker_has_it() {
         let dets = [tracked(0.0), far()];
         second_with(&mut s, 5.0, &dets, first_at(tracked(tracker).bbox));
         let (rec, found) = (s.record(SubjectId(1)).unwrap(), tracked(found));
-        let (here, anchor) = (rec.predicted(t(6.0)), rec.motion.anchor);
+        let (here, anchor) = (rec.box_at(t(6.0)), rec.motion.anchor);
         // One of the two places explains the box, and the other does not.
         assert!(beside(&here, &found.bbox).is_some() != beside(&anchor, &found.bbox).is_some());
         let ev = second(&mut s, 6.0, &[found.clone(), far()]);
@@ -250,7 +250,7 @@ fn of_two_boxes_a_narrow_subject_takes_the_one_nearest_to_either_place() {
     // from the tracker's place, and too far from the detector's.
     let (left, right) = (tracked(-8.5), tracked(14.5));
     let rec = s.record(SubjectId(1)).unwrap();
-    let (here, anchor) = (rec.predicted(t(6.0)), rec.motion.anchor);
+    let (here, anchor) = (rec.box_at(t(6.0)), rec.motion.anchor);
     assert!(beside(&here, &left.bbox).is_some() && beside(&anchor, &left.bbox).is_some());
     assert!(beside(&here, &right.bbox).is_some() && beside(&anchor, &right.bbox).is_none());
     let ev = second(&mut s, 6.0, &[right.clone(), left.clone(), far()]);

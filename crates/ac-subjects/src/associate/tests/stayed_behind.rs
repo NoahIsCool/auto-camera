@@ -18,14 +18,14 @@ use crate::testkit::*;
 use crate::{RetireReason, StoreConfig, StoreEvent, SubjectStore, TrackObservation};
 
 /// The PTS of frame `n` of a source that delivers ten a second.
-fn frame(n: u32) -> Duration {
+pub(super) fn frame(n: u32) -> Duration {
     ms(100 * u64::from(n))
 }
 
 /// The engine's part on each of `frames`: the trackers report the boxes
 /// `held` gives for the frame, and time passes. Returns what the store
 /// reported.
-fn run(
+pub(super) fn run(
     s: &mut SubjectStore,
     frames: RangeInclusive<u32>,
     held: impl Fn(u32) -> Vec<TrackObservation>,

@@ -11,13 +11,19 @@
 //! 2. **Primary match.** For each query (in sorted order), detections are
 //!    matched to subjects whose primary query it is with the gated Hungarian
 //!    method (`crate::assignment`). Each pair has two pieces of evidence
-//!    ([`crate::record`]): `p`, the IoU with the subject's predicted box, and
-//!    `a`, the IoU with its anchor. A pair is allowed when `max(p, a)`
-//!    reaches `match_iou`, and costs `1 - (0.75 p + 0.25 a)`: motion decides,
-//!    and the anchor breaks ties, so a twin whose tracker drifted onto
+//!    ([`crate::record`]): `p`, the IoU with the box the subject had on the
+//!    batch's frame, and `a`, the IoU with its anchor. A pair is allowed
+//!    when `max(p, a)` reaches `match_iou`, and costs
+//!    `1 - (0.75 p + 0.25 a)`: motion decides, and the anchor breaks ties,
+//!    so a twin whose tracker drifted onto
 //!    someone loses that person to the subject whose anchor is there too.
 //!    Lost subjects pay a small penalty so that, when a detection overlaps a
 //!    tracking and a lost subject about equally, the tracking one keeps it.
+//!    Two things are settled before the matching, because one prompt at a
+//!    time cannot see them (the `one_thing` submodule): a box that a
+//!    tracking subject is on is *spoken for* and is not offered to a lost
+//!    subject, and a box that coincides with one this batch has already
+//!    applied to a subject is that subject, seen under another prompt.
 //! 3. **Alias match.** Detections still unmatched are matched the same way to
 //!    unmatched subjects that answer the query through an alias.
 //! 4. **Aliasing.** A detection still unmatched that is the same entity as a
@@ -25,13 +31,16 @@
 //!    an alias and, if the subject was not observed yet in this batch, the
 //!    detection counts as an observation of it. A box is the same entity as
 //!    a subject when it covers the same extent (a whole person, or an
-//!    object) and overlaps above `alias_iou` either the subject's predicted
-//!    box or the box another query's detection applied to it in this same
+//!    object) and overlaps above `alias_iou` either the box the subject had
+//!    on the batch's frame or the box another query's detection applied to
+//!    it in this same
 //!    batch. The second reference matters for late results: the tracker may
 //!    hold a newer, differently sized box that the detection agrees with
 //!    but does not replace, and the identical boxes one pass gives one
 //!    entity for several prompts must still alias. A detection of the
-//!    *same* query there is a duplicate box and is dropped.
+//!    *same* query there is a duplicate box and is dropped. A box that is
+//!    spoken for (phase 2) is the tracking subject's that is on it: a
+//!    lost subject lying at the same place is not the entity it shows.
 //!
 //!    The extent is part of the test because two boxes can coincide
 //!    without being one thing: a drum kit and its drummer, a piano and its
@@ -53,9 +62,10 @@
 //!    One assigned to a subject continues it as if matched; one assigned
 //!    to a bystander is that bystander, found again. A second box on a
 //!    narrow thing is dropped. The `places` submodule has the rules.
-//! 6. **Shadows.** An unprotected tracking subject left unmatched while it
-//!    sits above `alias_iou` on a matched subject of the same extent is
-//!    probably a duplicate (its tracker drifted onto someone else). If that
+//! 6. **Shadows.** An unprotected tracking subject left unmatched while
+//!    its box on the batch's frame sits above `alias_iou` on a box the
+//!    batch applied to a subject of the same extent is probably a
+//!    duplicate (its tracker drifted onto someone else). If that
 //!    lasts for `lost_after` it becomes lost, conservatively, rather than
 //!    continuing as a twin. A subject of another extent there is another
 //!    thing, as in phase 4: the kit is not its drummer's twin on a pass
@@ -144,8 +154,11 @@ use crate::store::SubjectStore;
 pub mod admit;
 pub mod bystanders;
 pub mod given_up;
+mod one_thing;
 mod places;
 mod reidentify;
+
+pub(crate) use reidentify::leapt;
 
 /// Extra matching cost for a lost subject, in IoU units.
 const LOST_PENALTY: f64 = 0.1;
@@ -175,9 +188,14 @@ struct Batch {
     /// The box of this batch's detection that each subject was matched,
     /// aliased, recovered or admitted with (the first one, when several
     /// detections reached it). Aliasing compares with it besides the
-    /// predicted box, because a late result leaves the tracker's newer box
-    /// in place.
+    /// subject's box on the batch's frame, because a late result leaves
+    /// the tracker's newer box in place; the `one_thing` submodule and the
+    /// shadow rule read it as what the batch saw of each subject.
     applied: BTreeMap<SubjectId, Rect>,
+    /// The detections, by index into the clean list, that are spoken for:
+    /// a tracking subject is on them, and no lost subject is given them
+    /// (the `one_thing` submodule). Filled in before phase 2.
+    spoken: Vec<bool>,
     /// Subjects admitted in this batch: never displaced by a later
     /// candidate of the same batch.
     created: BTreeSet<SubjectId>,
@@ -255,20 +273,27 @@ impl SubjectStore {
             ..Batch::default()
         };
         self.trim_set_aside(&mut batch.events);
-        for (query, idxs) in &by_query {
-            let subjects = self.candidates(&batch, |r| r.subject.query == **query);
-            self.match_group(pts, &clean, idxs, &subjects, &mut batch);
-        }
-        for (query, idxs) in &by_query {
-            let subjects = self.candidates(&batch, |r| r.aliases.contains(*query));
-            self.match_group(pts, &clean, idxs, &subjects, &mut batch);
+        // Phases 2 and 3: by primary query, then by alias.
+        batch.spoken = self.spoken_for(pts, &clean);
+        for by_alias in [false, true] {
+            for (query, idxs) in &by_query {
+                self.same_pass(pts, &clean, idxs, &mut batch);
+                let subjects = self.candidates(&batch, |r| {
+                    if by_alias {
+                        r.aliases.contains(*query)
+                    } else {
+                        r.subject.query == **query
+                    }
+                });
+                self.match_group(pts, &clean, idxs, &subjects, &mut batch);
+            }
         }
         let mut fresh = Vec::new();
         for (i, det) in clean.iter().enumerate() {
             if batch.used[i] {
                 continue;
             }
-            if let Some(id) = self.overlapping(det, pts, &batch) {
+            if let Some(id) = self.overlapping(det, pts, &batch, batch.spoken[i]) {
                 self.alias(id, det, pts, &mut batch);
             } else {
                 fresh.push(i);
@@ -299,7 +324,9 @@ impl SubjectStore {
             .collect()
     }
 
-    /// Optimal gated matching of the unused detections `idxs` to `subjects`.
+    /// Optimal gated matching of the unused detections `idxs` to
+    /// `subjects`. A box that is spoken for (`batch.spoken`) is not
+    /// offered to a lost subject.
     fn match_group(
         &mut self,
         pts: Duration,
@@ -315,7 +342,8 @@ impl SubjectStore {
             let (predicted, anchor) = rec.evidence(&clean[rows[r]].bbox, pts);
             let score = PREDICTION_WEIGHT * predicted + (1.0 - PREDICTION_WEIGHT) * anchor;
             let penalty = if rec.is_tracking() { 0.0 } else { LOST_PENALTY };
-            (predicted.max(anchor) >= gate).then_some(1.0 - score + penalty)
+            let offered = rec.is_tracking() || !batch.spoken[rows[r]];
+            (offered && predicted.max(anchor) >= gate).then_some(1.0 - score + penalty)
         });
         for (r, c) in pairs {
             batch.used[rows[r]] = true;
@@ -328,17 +356,27 @@ impl SubjectStore {
     /// to the lower id).
     ///
     /// A box is the same entity as a subject when it covers the same extent
-    /// and overlaps above `alias_iou` either the subject's predicted box at
-    /// `pts` or the box another query's detection applied to it in this
-    /// same pass (`batch.applied`): the tracker may hold a newer,
-    /// differently sized box. See the module docs, phase 4.
-    fn overlapping(&self, det: &Clean<'_>, pts: Duration, batch: &Batch) -> Option<SubjectId> {
+    /// and overlaps above `alias_iou` either the box the subject had on the
+    /// frame at `pts` or the box another query's detection applied to it in
+    /// this same pass (`batch.applied`): the tracker may hold a newer,
+    /// differently sized box. See the module docs, phase 4. A box that is
+    /// `spoken` for is a tracking subject's, and no lost subject is that
+    /// entity, though it lies there (the `one_thing` submodule).
+    fn overlapping(
+        &self,
+        det: &Clean<'_>,
+        pts: Duration,
+        batch: &Batch,
+        spoken: bool,
+    ) -> Option<SubjectId> {
         let bbox = &det.bbox;
         let mut best: Option<(f64, SubjectId)> = None;
-        let same_kind = |r: &&SubjectRecord| !r.orphaned && r.subject.extent == det.extent;
+        let same_kind = |r: &&SubjectRecord| {
+            !r.orphaned && r.subject.extent == det.extent && (r.is_tracking() || !spoken)
+        };
         for rec in self.subjects.values().filter(same_kind) {
             let same_pass = batch.applied.get(&rec.id()).map_or(0.0, |b| bbox.iou(b));
-            let iou = bbox.iou(&rec.predicted(pts)).max(same_pass);
+            let iou = bbox.iou(&rec.box_at(pts)).max(same_pass);
             if iou > self.config.alias_iou && best.is_none_or(|(b, _)| iou > b) {
                 best = Some((iou, rec.id()));
             }
@@ -408,7 +446,7 @@ impl SubjectStore {
             return;
         }
         rec.subject.extent = det.extent;
-        let agrees = rec.predicted(pts).iou(&det.bbox) >= reseed_iou;
+        let agrees = rec.box_at(pts).iou(&det.bbox) >= reseed_iou;
         if !agrees || !rec.tracker_running {
             rec.reseed(det.bbox, pts);
             rec.tracker_running = true;
@@ -427,15 +465,18 @@ impl SubjectStore {
 
     /// Phase 6: starts, continues or clears each subject's shadow timer, and
     /// demotes subjects that shadowed a matched one of their own extent for
-    /// `lost_after`.
+    /// `lost_after`. Both boxes are those of the frame at `pts`: the box the
+    /// unmatched subject had on it, and the box the batch applied to the
+    /// other.
     fn update_shadows(&mut self, pts: Duration, batch: &mut Batch) {
         let alias_iou = self.config.alias_iou;
         let lost_after = self.config.lost_after;
+        // Where the batch found each subject, on the batch's own frame:
+        // a tracker's newer box is somewhere else when its subject walks.
         let observed: Vec<(Rect, Extent)> = batch
-            .observed
+            .applied
             .iter()
-            .map(|id| &self.subjects[id].subject)
-            .map(|s| (s.bbox, s.extent))
+            .filter_map(|(id, found)| Some((*found, self.subjects.get(id)?.subject.extent)))
             .collect();
         let mut demote = Vec::new();
         for rec in self.subjects.values_mut() {
@@ -446,7 +487,7 @@ impl SubjectStore {
             {
                 continue;
             }
-            let here = rec.predicted(pts);
+            let here = rec.box_at(pts);
             let twin = |(b, extent): &(Rect, Extent)| {
                 *extent == rec.subject.extent && b.iou(&here) > alias_iou
             };

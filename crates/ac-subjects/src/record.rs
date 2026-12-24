@@ -105,10 +105,13 @@
 //! # Motion model
 //!
 //! Detections arrive slowly (0.5–2 Hz) and late, so the store compares a new
-//! detection with where the subject *probably is at the detection's PTS*, not
+//! detection with where the subject *was on the detection's frame*, not
 //! with its last box. Each record keeps:
 //!
 //! * the current box and the PTS of the observation that set it;
+//! * the boxes it had in the last few seconds, each with its PTS
+//!   ([`crate::trail`]): a late answer is about one of those frames, and
+//!   where the subject was then is known, not guessed;
 //! * the last **anchor**: the most recent authoritative box (a detection, the
 //!   creating detection, or an operator reacquire) and its PTS;
 //! * a centre velocity, smoothed with a time-aware exponential filter
@@ -116,11 +119,17 @@
 //!   while a 2 s gap between detections still yields a usable estimate.
 //!
 //! A detection is compared with both references (see
-//! [`crate::associate`]): its IoU with the constant-velocity prediction
-//! keeps identities apart when two subjects cross, and its IoU with the
-//! anchor recovers a subject whose fast tracker drifted onto someone else
-//! while the person stood still. Predictions are limited to one second
-//! (`MAX_PREDICTION`) either side of the box's PTS, and lost subjects do not
+//! [`crate::associate`]): its IoU with the subject's box on its frame
+//! ([`SubjectRecord::box_at`]) keeps identities apart when two subjects
+//! cross, and its IoU with the anchor recovers a subject whose fast
+//! tracker drifted onto someone else while the person stood still. The
+//! box of a frame up to the newest one is the remembered box. Only for
+//! a frame after the newest box (a subject without a tracker, between
+//! two looks) is the box predicted, forwards at constant velocity and
+//! for one second at most (`MAX_PREDICTION`); nothing is ever
+//! extrapolated backwards. An authoritative box that the subject jumps
+//! to (a restart, a recovery) starts the memory over, because the boxes
+//! before it were of another place or of nothing. Lost subjects do not
 //! move at all.
 
 use std::collections::BTreeSet;
@@ -129,7 +138,9 @@ use std::time::Duration;
 use ac_core::{Extent, Point, QueryId, Rect, SourceId, Subject, SubjectId, TrackState};
 
 use crate::associate::given_up::PROOF_LOOKS;
+use crate::associate::leapt;
 use crate::scores::OwnScores;
+use crate::trail::Trail;
 
 /// Time constant of the velocity filter, in seconds.
 const VELOCITY_TIME_CONSTANT: f64 = 0.3;
@@ -151,6 +162,23 @@ pub(crate) struct Motion {
     pub(crate) anchor_pts: Duration,
     /// Smoothed centre velocity in normalized units per second.
     pub(crate) velocity: Point,
+    /// The boxes the subject had lately, the current one last.
+    pub(crate) trail: Trail,
+}
+
+impl Motion {
+    /// The motion of a subject that begins at `bbox` on the frame at
+    /// `pts`, standing still: a detection is its box and its anchor, and
+    /// nothing is known of it before.
+    fn starting(bbox: Rect, pts: Duration) -> Self {
+        Self {
+            box_pts: pts,
+            anchor: bbox,
+            anchor_pts: pts,
+            velocity: Point::default(),
+            trail: Trail::starting(pts, bbox),
+        }
+    }
 }
 
 /// A subject plus the store's bookkeeping about it.
@@ -262,12 +290,7 @@ impl SubjectRecord {
             confirmed: false,
             found_look: 0,
             found_running: 0,
-            motion: Motion {
-                box_pts: pts,
-                anchor: bbox,
-                anchor_pts: pts,
-                velocity: Point::default(),
-            },
+            motion: Motion::starting(bbox, pts),
             shadowed_since: None,
         }
     }
@@ -376,12 +399,18 @@ impl SubjectRecord {
         self.motion.velocity
     }
 
-    /// Where the box probably is at `pts`, by constant-velocity extrapolation.
-    pub(crate) fn predicted(&self, pts: Duration) -> Rect {
+    /// Where the box was on the frame at `pts`: remembered, up to the
+    /// newest box, and after it where the box probably is by then, at
+    /// constant velocity (module docs, "Motion model"). A lost subject's
+    /// box is where it was lost.
+    pub(crate) fn box_at(&self, pts: Duration) -> Rect {
         if !self.is_tracking() {
             return self.subject.bbox;
         }
-        let dt = (secs(pts) - secs(self.motion.box_pts)).clamp(-MAX_PREDICTION, MAX_PREDICTION);
+        if let Some(was) = self.motion.trail.at(pts) {
+            return was;
+        }
+        let dt = (secs(pts) - secs(self.motion.box_pts)).clamp(0.0, MAX_PREDICTION);
         let v = self.motion.velocity;
         Rect {
             x: self.subject.bbox.x + v.x * dt,
@@ -390,13 +419,20 @@ impl SubjectRecord {
         }
     }
 
+    /// True when a tracker's report of `bbox` on the frame at `pts` is a
+    /// leap: the subject is a whole person, and the box is clear of the
+    /// one the subject has and further from it than anyone gets in the
+    /// time between the two ([`crate::store`], "Two clocks"). A thing
+    /// never leaps: what a hand holds moves as fast as the hand.
+    pub(crate) fn leaps_to(&self, bbox: &Rect, pts: Duration) -> bool {
+        let elapsed = secs(pts) - secs(self.motion.box_pts);
+        self.subject.extent == Extent::Person && leapt(&self.subject.bbox, bbox, elapsed)
+    }
+
     /// Association evidence for a box observed at `pts`: its IoU with the
-    /// predicted box and its IoU with the anchor.
+    /// subject's box on that frame and its IoU with the anchor.
     pub(crate) fn evidence(&self, bbox: &Rect, pts: Duration) -> (f64, f64) {
-        (
-            bbox.iou(&self.predicted(pts)),
-            bbox.iou(&self.motion.anchor),
-        )
+        (bbox.iou(&self.box_at(pts)), bbox.iou(&self.motion.anchor))
     }
 
     /// Moves the box to an observation at `pts` that continues the current
@@ -416,6 +452,7 @@ impl SubjectRecord {
         }
         self.subject.bbox = bbox;
         self.motion.box_pts = self.motion.box_pts.max(pts);
+        self.motion.trail.push(pts, bbox);
     }
 
     /// Makes `bbox` at `pts` the new anchor and current box, continuing the
@@ -430,158 +467,9 @@ impl SubjectRecord {
     /// the motion estimate (tracker restart, recovery or operator fix).
     pub(crate) fn reseed(&mut self, bbox: Rect, pts: Duration) {
         self.subject.bbox = bbox;
-        self.motion = Motion {
-            box_pts: pts,
-            anchor: bbox,
-            anchor_pts: pts,
-            velocity: Point::default(),
-        };
+        self.motion = Motion::starting(bbox, pts);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn record(bbox: Rect) -> SubjectRecord {
-        SubjectRecord::new(
-            SubjectId(1),
-            SourceId("cam".into()),
-            QueryId("person".into()),
-            bbox,
-            Extent::Object,
-            0.9,
-            Duration::ZERO,
-        )
-    }
-
-    fn at(s: f64) -> Duration {
-        Duration::from_secs_f64(s)
-    }
-
-    #[test]
-    fn a_batch_misses_only_a_subject_nothing_else_observes() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        // Its tracker runs: no batch misses it. One about a frame later
-        // than its anchor has not found it, though; one about that frame
-        // or an older one says nothing.
-        assert!(!r.is_untracked() && !r.missed_at(at(1.0)));
-        assert!(r.unfound_at(at(1.0)) && !r.unfound_at(Duration::ZERO));
-        r.motion.anchor_pts = at(2.0);
-        assert!(!r.unfound_at(at(1.0)) && !r.unfound_at(at(2.0)) && r.unfound_at(at(2.5)));
-        r.motion.anchor_pts = Duration::ZERO;
-        r.tracker_running = false;
-        assert!(r.is_untracked() && !r.unfound_at(at(1.0)));
-        // Without one, a batch later than its last look does; one about
-        // that frame or an older one does not.
-        assert!(r.missed_at(at(1.0)) && !r.missed_at(Duration::ZERO));
-        r.last_seen = at(2.0);
-        assert!(!r.missed_at(at(1.0)) && !r.missed_at(at(2.0)));
-        assert!(r.missed_at(at(2.5)));
-        // A lost subject is not observed by anything any more: there is
-        // nothing to miss.
-        r.subject.state = TrackState::Lost;
-        assert!(!r.is_untracked() && !r.missed_at(at(9.0)));
-        r.tracker_running = true;
-        assert!(!r.unfound_at(at(9.0)));
-    }
-
-    #[test]
-    fn a_subject_has_stayed_found_after_the_proof_and_keeps_it() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        // No look has found it yet: a late result admitted it.
-        assert_eq!((r.found_look, r.found_running), (0, 0));
-        // Looks 7 to 10 find it, the first of them twice: four running.
-        for look in [7, 7, 8, 9, 10] {
-            r.found_by(look);
-        }
-        assert_eq!((r.found_look, r.found_running), (10, 4));
-        assert!(!r.stayed_found());
-        // Look 11 missed it: the count starts again with look 12.
-        r.found_by(12);
-        assert_eq!((r.found_look, r.found_running), (12, 1));
-        for look in 13..12 + u64::from(PROOF_LOOKS) {
-            assert!(!r.stayed_found(), "{look}");
-            r.found_by(look);
-        }
-        assert!(r.stayed_found());
-        // Once it has stayed found, a miss takes nothing away.
-        let found = r.found_look;
-        r.found_by(found + 3);
-        assert!(r.stayed_found());
-        assert_eq!((r.found_look, r.found_running), (found + 3, PROOF_LOOKS));
-    }
-
-    #[test]
-    fn velocity_converges_to_constant_motion() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        for i in 1..=30 {
-            let t = i as f64 / 30.0;
-            r.move_to(Rect::new(0.1 + 0.2 * t, 0.4, 0.1, 0.2), at(t));
-        }
-        assert!((r.velocity().x - 0.2).abs() < 0.01, "{:?}", r.velocity());
-        assert!(r.velocity().y.abs() < 1e-9);
-        let p = r.predicted(at(1.5));
-        assert!((p.x - (0.3 + 0.2 * 0.5)).abs() < 0.01);
-    }
-
-    #[test]
-    fn prediction_is_capped_and_symmetric() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        r.motion.velocity = Point { x: 0.1, y: 0.0 };
-        let far = r.predicted(at(10.0));
-        assert!((far.x - (0.1 + 0.1 * MAX_PREDICTION)).abs() < 1e-12);
-        r.motion.box_pts = at(2.0);
-        let back = r.predicted(at(1.5));
-        assert!((back.x - 0.05).abs() < 1e-12);
-    }
-
-    #[test]
-    fn lost_subjects_do_not_move() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        r.motion.velocity = Point { x: 0.5, y: 0.5 };
-        r.subject.state = TrackState::Lost;
-        assert_eq!(r.predicted(at(0.5)), r.subject.bbox);
-    }
-
-    #[test]
-    fn long_gaps_and_outliers_do_not_produce_wild_velocities() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        r.move_to(Rect::new(0.8, 0.4, 0.1, 0.2), at(1.0 / 30.0));
-        assert!(r.velocity().x <= MAX_SPEED);
-        r.move_to(Rect::new(0.2, 0.4, 0.1, 0.2), at(10.0));
-        assert_eq!(r.velocity(), Point::default());
-        // Same-PTS updates leave the estimate alone.
-        r.move_to(Rect::new(0.3, 0.4, 0.1, 0.2), at(10.0));
-        assert_eq!(r.velocity(), Point::default());
-    }
-
-    #[test]
-    fn evidence_compares_with_prediction_and_anchor() {
-        let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        // The tracker drifted far away; the anchor still sits at the start.
-        r.move_to(Rect::new(0.6, 0.4, 0.1, 0.2), at(0.5));
-        r.motion.velocity = Point::default();
-        let (p, a) = r.evidence(&Rect::new(0.1, 0.4, 0.1, 0.2), at(0.6));
-        assert!(p == 0.0 && a > 0.99);
-        let (p, a) = r.evidence(&Rect::new(0.6, 0.4, 0.1, 0.2), at(0.6));
-        assert!(p > 0.99 && a == 0.0);
-        let (p, a) = r.evidence(&Rect::new(0.35, 0.4, 0.1, 0.2), at(0.6));
-        assert!(p == 0.0 && a == 0.0);
-        // Re-anchoring moves both references.
-        r.reanchor(Rect::new(0.35, 0.4, 0.1, 0.2), at(0.7));
-        let (p, a) = r.evidence(&Rect::new(0.35, 0.4, 0.1, 0.2), at(0.7));
-        assert!(p > 0.99 && a > 0.99);
-    }
-
-    #[test]
-    fn queries_list_primary_then_sorted_aliases() {
-        let mut r = record(Rect::FULL);
-        r.aliases.insert(QueryId("speaker".into()));
-        r.aliases.insert(QueryId("guitarist".into()));
-        let q: Vec<&str> = r.queries().map(|q| q.0.as_str()).collect();
-        assert_eq!(q, ["person", "guitarist", "speaker"]);
-        assert!(r.answers(&QueryId("speaker".into())));
-        assert!(!r.answers(&QueryId("drum".into())));
-    }
-}
+mod tests;

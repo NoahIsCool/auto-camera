@@ -4,8 +4,9 @@
 //! # Theory
 //!
 //! Matching (phases 2 and 3 of [`super`]) recognises a subject by overlap:
-//! a detection continues the subject whose predicted box or anchor it
-//! covers. That fails for the subject that needs it most, one the fast
+//! a detection continues the subject whose box on its frame, or whose
+//! anchor, it covers. That fails for the subject that needs it most, one
+//! the fast
 //! tracker lost while its entity was moving. A lost subject's box is frozen
 //! where it was last seen. Someone walking on from the wings is first boxed
 //! partly in frame; when the tracker cannot hold on to that sliver, the
@@ -149,7 +150,7 @@
 //! no time has passed in which the entity could have walked: the
 //! detection must lie within the one width that is given at once, of
 //! where the tracker had the subject on the detection's frame
-//! ([`SubjectRecord::predicted`]: the result is some frames old, and the
+//! ([`SubjectRecord::box_at`]: the result is some frames old, and the
 //! tracker may have followed something that moves), at its level and of
 //! its size. That is the box of something whose tracker let go of it a
 //! moment ago, or of the thing itself, boxed a little to one side. A
@@ -276,6 +277,11 @@ const WIDTH_RATIO: f64 = 3.0;
 const REST: f64 = 1.0;
 /// Walking speed, in widths of the wider box per second.
 const WALK: f64 = 3.0;
+/// The pace no person keeps, in widths of the wider box per second: twice
+/// the walk. The walk is what re-identification credits, not a law, and
+/// a tracker's box runs a little ahead of or behind whoever hurries; the
+/// leaps seen on a real stage were three times this pace and more.
+const LEAP: f64 = 2.0 * WALK;
 /// Most seconds since the subject was last seen that count as walking:
 /// two passes of a detector running once a second.
 const WALK_CREDIT: f64 = 2.0;
@@ -310,6 +316,9 @@ impl SubjectStore {
         }
         for primary in [true, false] {
             for (query, idxs) in &by_query {
+                // What another prompt's box has just re-identified is
+                // that subject, seen through this prompt.
+                self.same_pass(pts, clean, idxs, batch);
                 let rows: Vec<usize> = idxs.iter().copied().filter(|&i| !batch.used[i]).collect();
                 let subjects: Vec<SubjectId> = self
                     .subjects
@@ -406,7 +415,7 @@ fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
     // where the subject was on that frame. From an older one the entity
     // has walked on, which the credit covers: no guess at where to.
     let was = if pts < rec.motion.box_pts {
-        rec.predicted(pts)
+        rec.box_at(pts)
     } else {
         rec.subject.bbox
     };
@@ -427,6 +436,21 @@ pub(super) fn walked(was: &Rect, now: &Rect, elapsed: f64) -> Option<f64> {
     let reach = REST + WALK * elapsed.min(WALK_CREDIT);
     let widths = (now.center().x - was.center().x).abs() / wide.max(BEARER_WIDTH);
     (widths <= reach).then_some(widths)
+}
+
+/// True when a whole person whose box was `was` cannot be the one in the
+/// box `now`, reported `elapsed` seconds later: the boxes are clear of
+/// each other, and further apart than [`LEAP`] covers in that time,
+/// sideways in widths of the wider box or up and down in heights of the
+/// higher. Nobody leaves their own outline that fast, so such a report
+/// is of something else ([`crate::store`], "Two clocks"). False for a
+/// NaN.
+pub(crate) fn leapt(was: &Rect, now: &Rect, elapsed: f64) -> bool {
+    let reach = LEAP * elapsed.max(0.0);
+    let (from, to) = (was.center(), now.center());
+    let far = (to.x - from.x).abs() > reach * was.w.max(now.w)
+        || (to.y - from.y).abs() > reach * was.h.max(now.h);
+    was.iou(now) == 0.0 && far
 }
 
 /// The width gate: the wider of the two boxes is at most [`WIDTH_RATIO`]

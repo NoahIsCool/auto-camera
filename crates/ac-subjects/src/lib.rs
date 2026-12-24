@@ -8,7 +8,8 @@
 //! that shots can be built on:
 //!
 //! * detections are associated to subjects with optimal (Hungarian)
-//!   assignment against motion-predicted boxes, and re-anchor them;
+//!   assignment against the boxes the subjects had on the detector's
+//!   frame, which the store remembers, and re-anchor them;
 //! * a subject lost while its entity walked on is found again by the next
 //!   detection within a walk of where it was last seen, instead of that
 //!   detection becoming a new subject;
@@ -62,6 +63,7 @@ pub mod observation;
 pub mod record;
 pub mod scores;
 pub mod store;
+mod trail;
 
 pub use config::{HARD_CAP, StoreConfig};
 pub use event::{RetireReason, StoreError, StoreEvent};

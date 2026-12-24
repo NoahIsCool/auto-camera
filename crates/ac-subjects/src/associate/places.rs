@@ -140,11 +140,11 @@ pub(super) fn same_place(a: &Rect, b: &Rect, gate: f64) -> Option<f64> {
 }
 
 /// How well `bbox`, found on the frame at `pts`, marks the place of the
-/// subject `rec`: by its predicted box or by its anchor, whichever is
-/// closer, the two references of the matching phases
+/// subject `rec`: by the box it had on that frame or by its anchor,
+/// whichever is closer, the two references of the matching phases
 /// ([`SubjectRecord::evidence`]).
 fn claim(rec: &SubjectRecord, bbox: &Rect, pts: Duration, gate: f64) -> Option<f64> {
-    let predicted = same_place(&rec.predicted(pts), bbox, gate);
+    let predicted = same_place(&rec.box_at(pts), bbox, gate);
     let anchor = same_place(&rec.motion.anchor, bbox, gate);
     [predicted, anchor].into_iter().flatten().reduce(f64::max)
 }

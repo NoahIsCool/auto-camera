@@ -6,7 +6,11 @@
 //! Whose slot it is at capacity is in [`slots`], [`kept`] (a lost
 //! subject's) and [`steady`] (another prompt's); things too small for the
 //! fast tracker in [`held`], a tracker that kept a box its thing has left
-//! in [`stayed_behind`], what stands by without a subject in
+//! in [`stayed_behind`], whose a box is where a lost subject lies under a
+//! tracked one, or where two prompts box one thing, in [`one_thing`]
+//! (where those rules end, in [`spoken_for`] and [`seen_under`]), a
+//! tracker that let go of a person for something else in [`leaps`],
+//! what stands by without a subject in
 //! [`bystanders`], things the detector finds only now and then in
 //! [`flicker`], a whole measured stage in [`crowded`], and the rules
 //! that must hold whatever the detector says in [`random`].
@@ -25,12 +29,16 @@ mod flicker;
 mod given_up;
 mod held;
 mod kept;
+mod leaps;
+mod one_thing;
 mod own_score;
 mod places;
 mod random;
 mod same_pass;
+mod seen_under;
 mod set_aside;
 mod slots;
+mod spoken_for;
 mod stayed_behind;
 mod steady;
 

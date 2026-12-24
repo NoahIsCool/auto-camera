@@ -81,7 +81,7 @@ fn a_late_pass_behind_a_moving_tracker_stays_one_subject() {
     let id = SubjectId(1);
     track_frames(&mut s, id, 1..=36, walk);
     let seen = person(0.42, 0.5);
-    let iou = s.record(id).unwrap().predicted(t(1.0)).iou(&seen);
+    let iou = s.record(id).unwrap().box_at(t(1.0)).iou(&seen);
     assert!((iou - 0.67).abs() < 0.01, "IoU {iou}");
     let ev = s.ingest_detections(t(1.0), &both(seen));
     assert_eq!(ev, vec![StoreEvent::Updated { id }]);
