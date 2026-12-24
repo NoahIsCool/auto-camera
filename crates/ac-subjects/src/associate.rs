@@ -57,6 +57,11 @@
 //!    detection of another extent is therefore never the same entity: it
 //!    goes on to admission. Since aliases only form between equal extents,
 //!    every query of a subject boxes the same kind of thing.
+//!
+//!    An alias holds for matching from its first box. Whether it also
+//!    makes shots is counted apart ([`crate::shot_queries`]): every box
+//!    of a batch that is a subject's, applied to it or dropped as a
+//!    second box, tells the record which query found it in which look.
 //! 5. **Places.** A detection still unmatched may be a thing the store
 //!    knows, found where it is: a subject too narrow for overlap to mean
 //!    anything, whose box the detector put a few pixels aside this time,
@@ -401,19 +406,23 @@ impl SubjectStore {
     }
 
     /// Phase 4: `det` is the same entity as subject `id` (see
-    /// [`Self::overlapping`]).
+    /// [`Self::overlapping`]). Its query found the subject in this look,
+    /// which the record is told also where nothing else is made of the
+    /// box ([`crate::shot_queries`]).
     fn alias(&mut self, id: SubjectId, det: &Clean<'_>, pts: Duration, batch: &mut Batch) {
         let rec = self
             .subjects
             .get_mut(&id)
             .expect("overlapping returns live ids");
-        if rec.answers(det.query) {
-            // A second box of the same query on the same entity.
-            return;
+        // A query it answers already: a second box of the same query on
+        // the same entity.
+        let known = rec.answers(det.query);
+        if !known {
+            rec.aliases.insert(det.query.clone());
+            batch.events.push(StoreEvent::QueriesChanged { id });
         }
-        rec.aliases.insert(det.query.clone());
-        batch.events.push(StoreEvent::QueriesChanged { id });
-        if !batch.observed.contains(&id) {
+        rec.found_under(det.query, batch.look);
+        if !known && !batch.observed.contains(&id) {
             self.observe(id, det, pts, batch);
         }
     }
@@ -439,6 +448,7 @@ impl SubjectStore {
         if let Some(look) = batch.look {
             rec.found_by(look);
         }
+        rec.found_under(det.query, batch.look);
         rec.shadowed_since = None;
         let events = &mut batch.events;
         if !rec.is_tracking() {

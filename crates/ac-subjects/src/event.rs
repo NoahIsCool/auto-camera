@@ -58,6 +58,8 @@ pub enum StoreEvent {
     },
     /// The set of queries a subject answers changed (alias added or removed,
     /// or an alias promoted to its primary query). Re-read its record.
+    /// Which aliases make shots changes without an event
+    /// (`crate::shot_queries`).
     QueriesChanged {
         /// The subject.
         id: SubjectId,
