@@ -277,11 +277,6 @@ const WIDTH_RATIO: f64 = 3.0;
 const REST: f64 = 1.0;
 /// Walking speed, in widths of the wider box per second.
 const WALK: f64 = 3.0;
-/// The pace no person keeps, in widths of the wider box per second: twice
-/// the walk. The walk is what re-identification credits, not a law, and
-/// a tracker's box runs a little ahead of or behind whoever hurries; the
-/// leaps seen on a real stage were three times this pace and more.
-const LEAP: f64 = 2.0 * WALK;
 /// Most seconds since the subject was last seen that count as walking:
 /// two passes of a detector running once a second.
 const WALK_CREDIT: f64 = 2.0;
@@ -436,21 +431,6 @@ pub(super) fn walked(was: &Rect, now: &Rect, elapsed: f64) -> Option<f64> {
     let reach = REST + WALK * elapsed.min(WALK_CREDIT);
     let widths = (now.center().x - was.center().x).abs() / wide.max(BEARER_WIDTH);
     (widths <= reach).then_some(widths)
-}
-
-/// True when a whole person whose box was `was` cannot be the one in the
-/// box `now`, reported `elapsed` seconds later: the boxes are clear of
-/// each other, and further apart than [`LEAP`] covers in that time,
-/// sideways in widths of the wider box or up and down in heights of the
-/// higher. Nobody leaves their own outline that fast, so such a report
-/// is of something else ([`crate::store`], "Two clocks"). False for a
-/// NaN.
-pub(crate) fn leapt(was: &Rect, now: &Rect, elapsed: f64) -> bool {
-    let reach = LEAP * elapsed.max(0.0);
-    let (from, to) = (was.center(), now.center());
-    let far = (to.x - from.x).abs() > reach * was.w.max(now.w)
-        || (to.y - from.y).abs() > reach * was.h.max(now.h);
-    was.iou(now) == 0.0 && far
 }
 
 /// The width gate: the wider of the two boxes is at most [`WIDTH_RATIO`]

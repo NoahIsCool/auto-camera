@@ -19,11 +19,14 @@
 //!    someone loses that person to the subject whose anchor is there too.
 //!    Lost subjects pay a small penalty so that, when a detection overlaps a
 //!    tracking and a lost subject about equally, the tracking one keeps it.
-//!    Two things are settled before the matching, because one prompt at a
-//!    time cannot see them (the `one_thing` submodule): a box that a
-//!    tracking subject is on is *spoken for* and is not offered to a lost
-//!    subject, and a box that coincides with one this batch has already
-//!    applied to a subject is that subject, seen under another prompt.
+//!    Three things are settled before the matching, because one prompt at
+//!    a time cannot see them (the `one_thing` submodule): a box that a
+//!    tracking subject is on is *spoken for*, and is offered to no subject
+//!    that merely overlaps it or lies there lost; a box that is the own
+//!    thing of a lost subject beside a neighbour it is *known apart* from
+//!    is left for that subject; and a box that coincides with one this
+//!    batch has already applied to a subject is that subject, seen under
+//!    another prompt.
 //! 3. **Alias match.** Detections still unmatched are matched the same way to
 //!    unmatched subjects that answer the query through an alias.
 //! 4. **Aliasing.** A detection still unmatched that is the same entity as a
@@ -40,7 +43,8 @@
 //!    entity for several prompts must still alias. A detection of the
 //!    *same* query there is a duplicate box and is dropped. A box that is
 //!    spoken for (phase 2) is the tracking subject's that is on it: a
-//!    lost subject lying at the same place is not the entity it shows.
+//!    lost subject lying at the same place is the entity it shows only
+//!    where the box is open to it, as its own thing beside the speakers.
 //!
 //!    The extent is part of the test because two boxes can coincide
 //!    without being one thing: a drum kit and its drummer, a piano and its
@@ -158,8 +162,6 @@ mod one_thing;
 mod places;
 mod reidentify;
 
-pub(crate) use reidentify::leapt;
-
 /// Extra matching cost for a lost subject, in IoU units.
 const LOST_PENALTY: f64 = 0.1;
 /// Weight of the prediction (against the anchor) in the matching cost.
@@ -192,10 +194,17 @@ struct Batch {
     /// the tracker's newer box in place; the `one_thing` submodule and the
     /// shadow rule read it as what the batch saw of each subject.
     applied: BTreeMap<SubjectId, Rect>,
-    /// The detections, by index into the clean list, that are spoken for:
-    /// a tracking subject is on them, and no lost subject is given them
-    /// (the `one_thing` submodule). Filled in before phase 2.
-    spoken: Vec<bool>,
+    /// For each detection, by index into the clean list, the tracking
+    /// subjects that speak for it, each with how much it is on the box
+    /// (the `one_thing` submodule, "Spoken for"). Empty for a box nobody
+    /// speaks for. Filled in before phase 2.
+    spoken: Vec<Vec<(SubjectId, f64)>>,
+    /// The subjects that stood, on the batch's frame, where the detector
+    /// had last found them, before the batch moved any anchor (the
+    /// `one_thing` submodule, "Known apart").
+    stood: BTreeSet<SubjectId>,
+    /// The query of the detection in `applied`, for each subject there.
+    under: BTreeMap<SubjectId, QueryId>,
     /// Subjects admitted in this batch: never displaced by a later
     /// candidate of the same batch.
     created: BTreeSet<SubjectId>,
@@ -275,6 +284,7 @@ impl SubjectStore {
         self.trim_set_aside(&mut batch.events);
         // Phases 2 and 3: by primary query, then by alias.
         batch.spoken = self.spoken_for(pts, &clean);
+        batch.stood = self.standing(pts);
         for by_alias in [false, true] {
             for (query, idxs) in &by_query {
                 self.same_pass(pts, &clean, idxs, &mut batch);
@@ -293,7 +303,7 @@ impl SubjectStore {
             if batch.used[i] {
                 continue;
             }
-            if let Some(id) = self.overlapping(det, pts, &batch, batch.spoken[i]) {
+            if let Some(id) = self.overlapping(det, i, pts, &batch) {
                 self.alias(id, det, pts, &mut batch);
             } else {
                 fresh.push(i);
@@ -308,6 +318,7 @@ impl SubjectStore {
         let left = self.admit(pts, &clean, fresh.clone(), &mut batch);
         self.remember(pts, &clean, &left, &batch);
         self.settle_given_up(pts, &clean, &fresh, &batch);
+        self.note_apart(&batch);
         if let Some(look) = look {
             (self.newest_batch, self.look) = (Some(pts), look);
         }
@@ -325,8 +336,8 @@ impl SubjectStore {
     }
 
     /// Optimal gated matching of the unused detections `idxs` to
-    /// `subjects`. A box that is spoken for (`batch.spoken`) is not
-    /// offered to a lost subject.
+    /// `subjects`. A box is offered to a subject only where it is open to
+    /// it and not left for another (the `one_thing` submodule).
     fn match_group(
         &mut self,
         pts: Duration,
@@ -338,11 +349,13 @@ impl SubjectStore {
         let rows: Vec<usize> = idxs.iter().copied().filter(|&i| !batch.used[i]).collect();
         let gate = self.config.match_iou;
         let pairs = match_pairs(rows.len(), subjects.len(), |r, c| {
-            let rec = &self.subjects[&subjects[c]];
-            let (predicted, anchor) = rec.evidence(&clean[rows[r]].bbox, pts);
+            let (rec, i) = (&self.subjects[&subjects[c]], rows[r]);
+            let (predicted, anchor) = rec.evidence(&clean[i].bbox, pts);
             let score = PREDICTION_WEIGHT * predicted + (1.0 - PREDICTION_WEIGHT) * anchor;
             let penalty = if rec.is_tracking() { 0.0 } else { LOST_PENALTY };
-            let offered = rec.is_tracking() || !batch.spoken[rows[r]];
+            let here = Self::claim(rec, (predicted, anchor));
+            let offered = self.open_to(rec, (predicted, anchor), i, batch)
+                && !self.left_for_another(rec, here, (&clean[i].bbox, pts), batch);
             (offered && predicted.max(anchor) >= gate).then_some(1.0 - score + penalty)
         });
         for (r, c) in pairs {
@@ -360,19 +373,22 @@ impl SubjectStore {
     /// frame at `pts` or the box another query's detection applied to it in
     /// this same pass (`batch.applied`): the tracker may hold a newer,
     /// differently sized box. See the module docs, phase 4. A box that is
-    /// `spoken` for is a tracking subject's, and no lost subject is that
-    /// entity, though it lies there (the `one_thing` submodule).
+    /// spoken for is a tracking subject's, and a lost subject is that
+    /// entity only where the box, `det` at index `i` of the batch, is
+    /// open to it, though it lies there (the `one_thing` submodule).
     fn overlapping(
         &self,
         det: &Clean<'_>,
+        i: usize,
         pts: Duration,
         batch: &Batch,
-        spoken: bool,
     ) -> Option<SubjectId> {
         let bbox = &det.bbox;
         let mut best: Option<(f64, SubjectId)> = None;
         let same_kind = |r: &&SubjectRecord| {
-            !r.orphaned && r.subject.extent == det.extent && (r.is_tracking() || !spoken)
+            !r.orphaned
+                && r.subject.extent == det.extent
+                && (r.is_tracking() || self.open_to(r, r.evidence(bbox, pts), i, batch))
         };
         for rec in self.subjects.values().filter(same_kind) {
             let same_pass = batch.applied.get(&rec.id()).map_or(0.0, |b| bbox.iou(b));
@@ -406,6 +422,7 @@ impl SubjectStore {
     fn observe(&mut self, id: SubjectId, det: &Clean<'_>, pts: Duration, batch: &mut Batch) {
         batch.observed.insert(id);
         batch.applied.insert(id, det.bbox);
+        batch.under.insert(id, det.query.clone());
         let reseed_iou = self.config.reseed_iou;
         let memory = self.config.score_memory;
         let rec = self.subjects.get_mut(&id).expect("matched ids are live");

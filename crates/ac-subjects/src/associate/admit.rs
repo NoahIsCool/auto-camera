@@ -394,7 +394,7 @@ impl SubjectStore {
                 .and_then(VecDeque::pop_front)
                 .expect("queue is non-empty");
             let det = &clean[i];
-            if let Some(id) = self.overlapping(det, pts, batch, batch.spoken[i]) {
+            if let Some(id) = self.overlapping(det, i, pts, batch) {
                 self.alias(id, det, pts, batch);
                 continue;
             }
@@ -572,6 +572,7 @@ impl SubjectStore {
         batch.created.insert(id);
         batch.observed.insert(id);
         batch.applied.insert(id, det.bbox);
+        batch.under.insert(id, det.query.clone());
         batch
             .events
             .push(StoreEvent::Created { id, bbox: det.bbox });

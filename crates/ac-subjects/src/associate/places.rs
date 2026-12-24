@@ -40,9 +40,12 @@
 //! phases 2 to 4 left over are assigned per query, in one optimal
 //! assignment ([`crate::assignment`]), to the subjects those phases did
 //! not find and to the bystanders: as many pairs as the places allow, and
-//! among those the closest. To a subject a detection can only be near in
+//! among those the closest. To a subject a detection is mostly near in
 //! the narrow sense here, since phases 2 and 3 took the pairs that
-//! overlap; to a bystander in either.
+//! overlap. The exception is a box that those phases did not offer the
+//! subject it overlaps ([`super::one_thing`]) and that nobody took: it
+//! is assigned here by its overlap, like any other. To a bystander a
+//! detection can be near in either sense.
 //!
 //! A detection assigned to a subject continues it exactly as one matched
 //! by overlap does. One assigned to a bystander *continues* that
@@ -96,8 +99,9 @@
 //!   continued by at most one detection per batch here, and a bystander
 //!   by at most one, of its own query.
 //! * A second box changes nothing: it makes no subject and no bystander.
-//! * A detection of a wide box is never dropped as a second box, and is
-//!   never assigned to a subject here.
+//! * A detection of a wide box is never dropped as a second box. It is
+//!   assigned to a subject here only where it overlaps the subject by
+//!   `match_iou` and phases 2 and 3 did not offer it to that subject.
 //! * Deterministic: queries in sorted order, equal assignments as
 //!   [`crate::assignment`] resolves them, second boxes best score first
 //!   with ties in the detector's order.

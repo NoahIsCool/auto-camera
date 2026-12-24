@@ -138,7 +138,6 @@ use std::time::Duration;
 use ac_core::{Extent, Point, QueryId, Rect, SourceId, Subject, SubjectId, TrackState};
 
 use crate::associate::given_up::PROOF_LOOKS;
-use crate::associate::leapt;
 use crate::scores::OwnScores;
 use crate::trail::Trail;
 
@@ -246,6 +245,11 @@ pub struct SubjectRecord {
     /// First detection batch at which the subject was unmatched while sitting
     /// on top of a matched subject (a likely duplicate), until that ends.
     pub(crate) shadowed_since: Option<Duration>,
+    /// The live subjects that one look once found apart from this one, in
+    /// a box of its own each: they are other things, however close they
+    /// come ([`crate::associate`], the `one_thing` submodule, "Known
+    /// apart").
+    pub(crate) apart: BTreeSet<SubjectId>,
 }
 
 /// Seconds of `pts` as a float, for signed time arithmetic.
@@ -292,6 +296,7 @@ impl SubjectRecord {
             found_running: 0,
             motion: Motion::starting(bbox, pts),
             shadowed_since: None,
+            apart: BTreeSet::new(),
         }
     }
 
@@ -417,16 +422,6 @@ impl SubjectRecord {
             y: self.subject.bbox.y + v.y * dt,
             ..self.subject.bbox
         }
-    }
-
-    /// True when a tracker's report of `bbox` on the frame at `pts` is a
-    /// leap: the subject is a whole person, and the box is clear of the
-    /// one the subject has and further from it than anyone gets in the
-    /// time between the two ([`crate::store`], "Two clocks"). A thing
-    /// never leaps: what a hand holds moves as fast as the hand.
-    pub(crate) fn leaps_to(&self, bbox: &Rect, pts: Duration) -> bool {
-        let elapsed = secs(pts) - secs(self.motion.box_pts);
-        self.subject.extent == Extent::Person && leapt(&self.subject.bbox, bbox, elapsed)
     }
 
     /// Association evidence for a box observed at `pts`: its IoU with the

@@ -218,13 +218,29 @@ fn check_tick(s: &SubjectStore, now: Duration) {
     }
 }
 
+/// Holds the store `s` to the bookkeeping of "known apart"
+/// ([`crate::associate::one_thing`]) after any call: a subject is apart
+/// from live subjects only, never from itself, and the other knows it
+/// too. Returns how many subjects are apart from someone.
+fn check_apart(s: &SubjectStore) -> usize {
+    for r in s.records() {
+        for other in &r.apart {
+            assert_ne!(*other, r.id(), "apart from itself");
+            let back = s.record(*other).map(|o| o.apart.contains(&r.id()));
+            assert_eq!(back, Some(true), "{:?} apart from {other:?}", r.id());
+        }
+    }
+    s.records().filter(|r| !r.apart.is_empty()).count()
+}
+
 /// Run number `seed`: 120 random calls, each checked. Returns what every
-/// call reported.
-fn run(seed: u64) -> Vec<Vec<StoreEvent>> {
+/// call reported, and how often a call left subjects known apart.
+fn run(seed: u64) -> (Vec<Vec<StoreEvent>>, usize) {
     let mut rng = Rng::new(seed);
     let mut s = store_with(config(seed));
     let mut now = 0.0f64;
     let mut log = Vec::new();
+    let mut apart = 0;
     for _ in 0..120 {
         let before = s.clone();
         let ev = match rng.below(20) {
@@ -280,16 +296,21 @@ fn run(seed: u64) -> Vec<Vec<StoreEvent>> {
                 .reacquire(rng.id(), random_box(&mut rng), t(now))
                 .unwrap_or_default(),
         };
+        apart += check_apart(&s);
         log.push(ev);
     }
-    log
+    (log, apart)
 }
 
 #[test]
 fn random_sequences_keep_the_rules() {
+    let mut apart = 0;
     for seed in 0..600 {
         let first = std::panic::catch_unwind(|| run(seed));
         let first = first.unwrap_or_else(|_| panic!("seed {seed} broke a rule"));
         assert_eq!(first, run(seed), "seed {seed}: not deterministic");
+        apart += first.1;
     }
+    // The runs do tell subjects apart, or that check checked nothing.
+    assert!(apart > 1000, "{apart}");
 }

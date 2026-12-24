@@ -65,22 +65,6 @@
 //! within a box width of it moves the subject there, and restarts the
 //! tracker on it (re-identification, "A tracker that stayed behind").
 //!
-//! Nor is it believed against what a person can do. Someone walks three
-//! box widths a second (the walk of re-identification), so a whole
-//! person's box overlaps the box they had a moment before. A report
-//! that is clear of the subject's box, and further from it than twice
-//! that walk covers in the time between the two, is a *leap*: the
-//! tracker has let go of the person and taken hold of something that
-//! looks like them. On a real stage that was a guitar on a stand beside
-//! the speaker, and behind every new number the speaker got in ten
-//! minutes. The store does not follow a leap. The report is refused, the
-//! tracker is stopped, and the subject stays where it was last believed,
-//! observed by the detector alone ([`SubjectRecord::is_untracked`]): the
-//! next look finds the person by overlap, or by the walk since the leap,
-//! and restarts the tracker on them. Things are exempt. What a hand holds
-//! moves as fast as the hand, and a small box may be clear of itself
-//! from one frame to the next.
-//!
 //! # Capacity
 //!
 //! [`StoreConfig::max_subjects`] is the number of *slots*: subjects the
@@ -256,10 +240,7 @@ impl SubjectStore {
     /// its tracker is running, the box is valid, the confidence reaches
     /// `track_min_confidence` and `pts` is not older than the subject's
     /// current box. Anything else is ignored: tracks never create or revive a
-    /// subject. Emits one [`StoreEvent::Updated`] per moved subject. A
-    /// report that is a leap ([`SubjectRecord::leaps_to`]) moves nothing:
-    /// the subject's tracker counts as not running from then on, and one
-    /// [`StoreEvent::NeedsTrackerStop`] asks the engine to stop it.
+    /// subject. Emits one [`StoreEvent::Updated`] per moved subject.
     pub fn ingest_tracks(&mut self, pts: Duration, obs: &[TrackObservation]) -> Vec<StoreEvent> {
         let mut events = Vec::new();
         let min = self.config.track_min_confidence;
@@ -273,13 +254,6 @@ impl SubjectStore {
                 continue;
             };
             if !rec.is_tracking() || !rec.tracker_running || pts < rec.motion.box_pts {
-                continue;
-            }
-            if rec.leaps_to(&bbox, pts) {
-                // The tracker has let go of the person and holds something
-                // else: it is believed no longer (module docs, "Two clocks").
-                rec.tracker_running = false;
-                events.push(StoreEvent::NeedsTrackerStop { id: ob.id });
                 continue;
             }
             rec.move_to(bbox, pts);
@@ -566,6 +540,9 @@ impl SubjectStore {
         let Some(rec) = self.subjects.remove(&id) else {
             return;
         };
+        for other in self.subjects.values_mut() {
+            other.apart.remove(&id);
+        }
         if rec.tracker_running {
             events.push(StoreEvent::NeedsTrackerStop { id });
         }

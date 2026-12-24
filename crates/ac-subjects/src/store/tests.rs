@@ -56,6 +56,24 @@ fn tracks_move_the_box_between_detections() {
     assert_eq!(s.record(id).unwrap().last_seen, t(0.1));
 }
 
+/// A confident report is believed wherever it is, a leap across the
+/// picture too. The store cannot tell a tracker that jumped to a
+/// look-alike from a camera that panned, which takes a far, small person
+/// many of their widths in one frame: the tracker judges its own jumps
+/// (`ac-vision`, "Old news"), and the detector's next look puts right
+/// what it got wrong ([`crate::associate`], phase 2).
+#[test]
+fn a_far_report_is_believed_like_a_near_one() {
+    let (mut s, id) = one();
+    let far = person(0.8, 0.2);
+    let ev = s.ingest_tracks(t(0.1), &[track(id, far)]);
+    assert_eq!(ev, vec![StoreEvent::Updated { id }]);
+    let rec = s.record(id).unwrap();
+    assert_eq!(rec.subject.bbox, far);
+    assert!(rec.tracker_running && rec.is_tracking());
+    assert_eq!(rec.last_seen, t(0.1));
+}
+
 #[test]
 fn unusable_tracks_are_ignored() {
     let (mut s, id) = one();
