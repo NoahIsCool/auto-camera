@@ -328,6 +328,20 @@ impl SubjectRecord {
         self.is_untracked() && pts > self.last_seen
     }
 
+    /// True when a detection batch computed on the frame at `pts` did not
+    /// find the subject where its fast tracker has it: the tracker runs,
+    /// and the frame is later than the last box the detector or the
+    /// operator gave the subject (its anchor). The tracker may be on the
+    /// subject, or have stayed behind on the backdrop
+    /// ([`crate::associate`], re-identification).
+    ///
+    /// Meaningful once the batch's matching has run, like
+    /// [`Self::missed_at`]: a detection applied to the subject is its
+    /// anchor from then on.
+    pub fn unfound_at(&self, pts: Duration) -> bool {
+        self.is_tracking() && self.tracker_running && pts > self.motion.anchor_pts
+    }
+
     /// True when eviction and displacement must skip the subject: it is
     /// protected, pinned or hidden. (Expiry spares only the protected and
     /// the pinned: see [`crate::store`], "Capacity".)
@@ -448,10 +462,16 @@ mod tests {
     #[test]
     fn a_batch_misses_only_a_subject_nothing_else_observes() {
         let mut r = record(Rect::new(0.1, 0.4, 0.1, 0.2));
-        // Its tracker runs: no batch misses it.
+        // Its tracker runs: no batch misses it. One about a frame later
+        // than its anchor has not found it, though; one about that frame
+        // or an older one says nothing.
         assert!(!r.is_untracked() && !r.missed_at(at(1.0)));
+        assert!(r.unfound_at(at(1.0)) && !r.unfound_at(Duration::ZERO));
+        r.motion.anchor_pts = at(2.0);
+        assert!(!r.unfound_at(at(1.0)) && !r.unfound_at(at(2.0)) && r.unfound_at(at(2.5)));
+        r.motion.anchor_pts = Duration::ZERO;
         r.tracker_running = false;
-        assert!(r.is_untracked());
+        assert!(r.is_untracked() && !r.unfound_at(at(1.0)));
         // Without one, a batch later than its last look does; one about
         // that frame or an older one does not.
         assert!(r.missed_at(at(1.0)) && !r.missed_at(Duration::ZERO));
@@ -462,6 +482,8 @@ mod tests {
         // nothing to miss.
         r.subject.state = TrackState::Lost;
         assert!(!r.is_untracked() && !r.missed_at(at(9.0)));
+        r.tracker_running = true;
+        assert!(!r.unfound_at(at(9.0)));
     }
 
     #[test]

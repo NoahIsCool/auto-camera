@@ -58,6 +58,13 @@
 //! finds its kind near by, it moves there
 //! ([`crate::associate`], re-identification): nothing else follows it.
 //!
+//! A tracker that reports is believed about where its subject is, but
+//! not against the detector. It follows a patch of the picture, and
+//! stays as sure of itself when the entity has left that patch. So a
+//! pass that finds nothing in the tracker's box and the subject's kind
+//! within a box width of it moves the subject there, and restarts the
+//! tracker on it (re-identification, "A tracker that stayed behind").
+//!
 //! # Capacity
 //!
 //! [`StoreConfig::max_subjects`] is the number of *slots*: subjects the

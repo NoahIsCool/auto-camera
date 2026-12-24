@@ -205,14 +205,25 @@ fn a_narrow_subject_with_a_tracker_is_found_a_few_pixels_aside() {
 /// Such a subject is where the detector last put it or where its tracker
 /// has it, as in matching, and a box a few pixels from either is its
 /// own.
+///
+/// So it is for a subject whose shots the operator hid, and there the
+/// place alone says so: a subject that a look did not find where its
+/// tracker has it goes with a box of its prompt within a width
+/// ([`crate::associate::reidentify`]), but a hidden one is left alone.
 #[test]
 fn a_narrow_subject_is_found_beside_where_the_detector_or_its_tracker_has_it() {
     // The tracker has slid six pixels to the right, and the look finds
     // the microphone eight pixels left of where the last one put it; or
     // the tracker has carried it twenty pixels to the right, and the look
     // finds it eight pixels further on.
-    for (tracker, found) in [(6.0, -8.0), (20.0, 28.0)] {
+    for (tracker, found, hidden) in [
+        (6.0, -8.0, false),
+        (20.0, 28.0, false),
+        (6.0, -8.0, true),
+        (20.0, 28.0, true),
+    ] {
         let mut s = two_tracked();
+        s.set_hidden(SubjectId(1), hidden).unwrap();
         let dets = [tracked(0.0), far()];
         second_with(&mut s, 5.0, &dets, first_at(tracked(tracker).bbox));
         let (rec, found) = (s.record(SubjectId(1)).unwrap(), tracked(found));
@@ -220,8 +231,8 @@ fn a_narrow_subject_is_found_beside_where_the_detector_or_its_tracker_has_it() {
         // One of the two places explains the box, and the other does not.
         assert!(beside(&here, &found.bbox).is_some() != beside(&anchor, &found.bbox).is_some());
         let ev = second(&mut s, 6.0, &[found.clone(), far()]);
-        assert_eq!(changes(&ev), (vec![], vec![]), "{tracker}");
-        assert!(s.bystanders.is_empty(), "{tracker}");
+        assert_eq!(changes(&ev), (vec![], vec![]), "{tracker} {hidden}");
+        assert!(s.bystanders.is_empty(), "{tracker} {hidden}");
         let rec = s.record(SubjectId(1)).unwrap();
         assert_eq!((rec.subject.bbox, rec.last_detected), (found.bbox, t(6.0)));
     }
@@ -252,29 +263,33 @@ fn of_two_boxes_a_narrow_subject_takes_the_one_nearest_to_either_place() {
 
 /// The same through another prompt that the subject answers. "A stand"
 /// finds the microphone's box too, and on one look it alone finds it,
-/// eight pixels aside.
+/// eight pixels aside. A subject whose shots the operator hid is found
+/// so as well, and for it nothing but its place makes the box its own.
 #[test]
 fn a_narrow_subject_is_found_a_few_pixels_aside_by_another_of_its_prompts() {
-    let mut s = capped(2);
-    let stand = |dx: f64| Detection {
-        query: q("stand"),
-        score: 0.50,
-        ..tracked(dx)
-    };
-    for look in 0..5 {
-        let all = [tracked(0.0), stand(0.0), far()];
-        second(&mut s, f64::from(look), &all);
+    for hidden in [false, true] {
+        let mut s = capped(2);
+        let stand = |dx: f64| Detection {
+            query: q("stand"),
+            score: 0.50,
+            ..tracked(dx)
+        };
+        for look in 0..5 {
+            let all = [tracked(0.0), stand(0.0), far()];
+            second(&mut s, f64::from(look), &all);
+        }
+        assert_eq!(s.len(), 2);
+        assert!(s.record(SubjectId(1)).unwrap().answers(&q("stand")));
+        s.set_hidden(SubjectId(1), hidden).unwrap();
+        let ev = second(&mut s, 5.0, &[stand(8.0), far()]);
+        assert_eq!(changes(&ev), (vec![], vec![]), "{hidden}");
+        assert!(s.bystanders.is_empty(), "{hidden}");
+        let rec = s.record(SubjectId(1)).unwrap();
+        assert_eq!(
+            (rec.subject.bbox, rec.last_detected),
+            (stand(8.0).bbox, t(5.0))
+        );
     }
-    assert_eq!(s.len(), 2);
-    assert!(s.record(SubjectId(1)).unwrap().answers(&q("stand")));
-    let ev = second(&mut s, 5.0, &[stand(8.0), far()]);
-    assert_eq!(changes(&ev), (vec![], vec![]));
-    assert!(s.bystanders.is_empty());
-    let rec = s.record(SubjectId(1)).unwrap();
-    assert_eq!(
-        (rec.subject.bbox, rec.last_detected),
-        (stand(8.0).bbox, t(5.0))
-    );
 }
 
 /// A lost subject on a narrow thing is found again by a box a few pixels

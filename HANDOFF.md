@@ -80,7 +80,7 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, in six rounds, all in `ac-subjects` (the reasons are in the
+Changed since, in seven rounds, all in `ac-subjects` (the reasons are in the
 module docs of `associate`, `associate/admit`, `associate/reidentify`,
 `associate/bystanders`, `associate/places`, `associate/given_up` and
 `scores`).
@@ -361,7 +361,7 @@ were displacements). What the events showed:
   "a person" too, so by prompt and size that box was what may be the lost
   subject's own thing.
 
-The sixth round (the head of the branch) is about that last one:
+The sixth round (`254a13c`) is about that last one:
 
 - **A subject that was followed keeps its slot, whatever turns up.** A
   subject was *followed* when the silence of its fast tracker lost it
@@ -396,7 +396,7 @@ they had:
 The 246 static stages are as in the fifth round to the last digit, and
 the stages of its review (performers hidden for up to twenty seconds,
 walk-ons by the wings) within 0.01 subjects a minute, row by row. The Mac
-has not run this round.
+was still running this round when the seventh was written.
 
 What it costs: a followed thing that does turn up out of reach within
 those four seconds (a guitar carried across the stage behind somebody's
@@ -408,6 +408,149 @@ store has"). And a performer hidden for longer than the four seconds
 still comes back to a new number whenever something waited for a slot. A
 longer wait for followed subjects would keep more of them and make
 newcomers take the slots of subjects that are there instead. Not tried.
+
+The Mac measured the fifth round on 2026-12-24 (2,715 tests passed there
+on `0bbc292`, and the 205 of the detector feature; a look 0.20 s, with
+Look closer 0.6 s, none too old). Subjects created and retired in the
+looped minute, twelve slots unless said:
+
+| Run | `894522f` | `0bbc292` |
+| --- | --- | --- |
+| Sermon, Look closer on | 14 and 2, 19 and 7, 16 and 4, 21 and 9, 15 and 3 | 24 and 12, 17 and 5, 20 and 8, 18 and 6, 19 and 7, 20 and 8 |
+| Band, Look closer on | 15 and 3, 19 and 7, 15 and 3, 19 and 7, 16 and 4 | 20 and 8, 21 and 9, 20 and 8, 18 and 6, 20 and 8, 17 and 5 |
+| Sermon, Look closer off | 27 and 15 | 25 and 13, 17 and 5, 22 and 10 |
+| Band, Look closer off | 13 and 1 | 13 and 1, 16 and 4, 13 and 1 |
+| Sermon, 16 slots | 30 and 14 | 26 and 10 |
+
+On the looped minute the fifth round is no calmer than the third. (macOS's
+own services loaded the Mac during a third of these runs, which moves the
+frames the looks fall on.) To take the loop's jump out, each clip was
+also played forwards and then backwards for five minutes, one run per
+build. Subjects retired:
+
+| | `e2c2df7` | `5f73b90` | `0bbc292` |
+| --- | --- | --- | --- |
+| Sermon, in five minutes | 218 | 30 | 28 |
+| Sermon, a minute (minutes 2 to 5) | 42.8 | 6.3 | 6.5 |
+| Band, in five minutes | 84 | 21 | 20 |
+| Band, a minute (minutes 2 to 5) | 16.3 | 3.5 | 4.0 |
+| Subjects on the hand-held microphone | 65 | 14 | 11 |
+| Looks that left it without one, of 291 | 138 | 84 | 73 |
+
+- Every retirement was an eviction or a displacement, about half each:
+  the store was full throughout.
+- The three seconds after each turn of the clip hold no more retirements
+  than any other three. So about six subjects replaced a minute on the
+  sermon and four on the band is what the fourth and fifth rounds leave,
+  where the first run had 43 and 16.
+- The fifth round's memory of given-up places never came into play on
+  the sermon. On the band one place came to owe, a thin upright box at
+  the left edge that "a guitar" finds on a third of the looks: 66
+  detections of it were held back, and it had no subject for the last
+  2.7 minutes, after three in the first three.
+- Of the sermon's 16 evictions six took a slot that was kept for a lost
+  subject: each time a microphone's, given to another microphone a
+  quarter to four tenths of the frame away at the same height. What "may
+  be its own thing" asks for is the prompt and the size, not the
+  distance. On the band, none of ten.
+- **One cause for two of the faults**, from prints of every look: a
+  tracker that reports a box its thing has left. The speaker turned at
+  the end of a walk, and the tracker kept the piece of stage where they
+  had turned. The next look found the speaker two thirds of a box width
+  on (a fifth of an overlap, which matches nothing), and because a
+  tracker held the subject, nothing took it along. The speaker's box was
+  left over, and with the look after it took another subject's slot: one
+  speaker, two subjects, three to five new numbers a minute. The
+  microphone in their hand is four pixels wide at the tracker's working
+  size, just enough to start on. The tracker slid onto the hand within a
+  second and followed that, three to five hundredths of the frame below
+  the microphone, and the microphone's own box was left over for four
+  looks at a time.
+
+The seventh round (the head of the branch) is that cause:
+
+- **What the detector finds right beside a tracker's box takes the
+  subject along.** A subject whose tracker runs, and which a look did not
+  find where the tracker has it, goes with a box of its prompt, level
+  and size that the look found within one box width of there, measured
+  on the frame the look is about. The tracker is started again on that
+  box. One width and no more, because a tracker that reports saw its
+  subject a moment ago. The detector knows what a thing is; the tracker
+  knows where a patch of the picture went.
+- **A tracker that has fallen silent gives the walk it gives once its
+  subject is lost**: one width and three for every second of silence,
+  from its last box. Someone who walks on while the looks come faster
+  than once a second, and whom the tracker never gets hold of, so keeps
+  one subject. Before, every look until the second was over made a new
+  one.
+- Subjects on air and pinned ones go along within the same one width,
+  silent or not. Theirs is the shot that matters most when a tracker
+  stays behind.
+- As before: never to something that already stood there without a
+  subject when the detector last found this one, never a hidden subject,
+  and a result about a frame no later than the last box the detector or
+  the operator gave the subject moves nothing.
+
+Measured on simulated stages only (trackers that stick to the backdrop
+or slide off a narrow thing, 60 runs of five minutes each), subjects
+replaced a minute:
+
+| Stage | Sixth round | Seventh round |
+| --- | --- | --- |
+| A speaker pacing at one box width a second among thirteen things for twelve slots; the tracker sticks once in twenty seconds | 3.6 | 0.07 |
+| The same, sticking once in seven seconds | 6.8 | 0.15 |
+| The same two, at two widths a second | 4.5 and 9.4 | 3.4 and 7.5 |
+| A microphone in the speaker's hand whose tracker slides off it every three seconds | 13.7 | none |
+| The same, and the speaker's tracker sticks once in twenty seconds | 19.3 | 5.3 |
+
+In the first row the speaker has a new number 0.24 times a minute
+instead of 2.0 (0.2 is one number for the whole run), and in the fourth
+the microphone has a subject on 97 % of the looks instead of 88 %. Of
+the 246 static stages 241 retire as many subjects as in the sixth round
+and five, all with paired microphones, 0.01 to 0.05 a minute fewer. The
+stages with hidden performers and walk-ons are within 0.02 subjects a
+minute, as many performers come back to the subject they had (within a
+tenth of a percent), and they wait 0.01 to 0.04 looks less for it.
+
+What it costs is the other reading of the same look. When a look misses
+a performer whom the tracker holds rightly, and finds something of their
+prompt, level and size within a width of them that no look had found
+before, their subject goes to that thing. If the next look does not find
+the thing again, the subject comes straight back; if it does, the
+performer gets a new number. On a stage built to show it (four
+performers, a box of their prompt beside one of them for a look or two
+every ten seconds, one look in ten missing each performer) a performer
+came to one more number every twelve to twenty minutes; with every look
+finding the performers, to none. And a brisk walker is not helped: at
+two widths a second they are more than a width from the box their
+tracker kept by the next look.
+
+The engine's own demo studio (coloured blocks that slide through each
+other every few seconds, real tracker, a detector that finds every
+block on every look) is the one place where the whole chain runs in the
+cloud. Five minutes of it per build: with three blocks 27 subject
+numbers are made instead of 39, with five 31 instead of 53; the blocks
+are covered as often (77 % and 69 %, the crossings cost the rest in
+both); the director may suggest a shot of as many blocks (1.44 and
+1.45 on average) and has a sixth fewer shots on offer whose subject is
+on no block, its box overlapping none by half (1.16 and 1.40: see "the
+shot of nothing" below). Three tests of the
+director in `core/tests/operator.rs` failed with this round all the
+same: they skipped a suggestion at one moment of that demo and needed a
+second good shot at that tick, which the sixth round's subjects
+happened to offer. The ten tests of that file now play a studio whose
+subjects stand still (`Rig::standing_still`), with no assertion changed;
+they pass with and without the round.
+
+Asked of the Mac with this round: how often the rule takes a subject
+along, and each time whether a later look found the subject's kind back
+at the old box (a wrong move); how often a box lies one to four widths
+from a tracked subject its look missed (what a wider reach would
+catch); the speaker's numbers a minute and the microphone's looks
+without a subject, next to the table above. Two rules to try if the
+numbers ask for them: a move that is taken back when the next look finds
+the subject's kind at the old place, and, for a subject whose tracker
+reports, the walk since the detector last found it instead of one width.
 
 Known and left as they are, each written down under "Limits" in
 `associate/reidentify.rs`, `associate/bystanders.rs`,
@@ -437,9 +580,14 @@ Known and left as they are, each written down under "Limits" in
   try if the Mac shows this: a box that continues a thing standing by,
   while a subject of its prompt that this look missed is within a walk
   of it, takes nobody's slot on that look.
-- Someone whom a look or two missed while their tracker held its box,
-  and who is then found beside that box, takes the slot of the weakest
-  subject of their prompt instead of their own.
+- Someone whose tracker stayed behind, and whom the next look finds more
+  than a box width from its box (a brisk walk), still takes the slot of
+  the weakest subject of their prompt instead of their own. The old
+  subject frames nothing until the engine stops believing its tracker,
+  three seconds after the detector last found it.
+- A look that misses a performer whose tracker holds them rightly, and
+  first finds something of their kind within a box width of them, moves
+  their subject there (the seventh round, "What it costs").
 - Two prompts that find the same narrow thing a few pixels apart make
   two subjects: prompts become aliases by overlap.
 - When one look leaves more than 128 things without a subject, the ones
@@ -457,26 +605,50 @@ Known and left as they are, each written down under "Limits" in
 - With `reidentify_s` set to 0 a subject that one look admitted is retired
   by the next pass that misses it, as before the second round.
 
-Next, if the Mac shows the microphone in the speaker's hand still without
-a subject for long stretches (after `c2ee0c8` it had none on 26 of 58
-passes, after `894522f` on 13 to 26): when it moves further than the
-gates follow, its subject stays
-on nothing until the store gives it up, which takes
-`lost_after_untracked` (three seconds; about six in a studio, where it
-follows the detector's cadence). Until then the microphone gets a slot
-only with a look that outscores another microphone's subject. A rule to
-try: an untracked subject that the detector has not found since what may
-be its own thing turned up, steady, gives that thing its slot at once.
+Next, the microphone in the speaker's hand, if the Mac shows it still
+without a subject for long stretches after the seventh round (after
+`c2ee0c8` it had none on 26 of 58 passes, after `894522f` on 13 to 26,
+after `0bbc292` on 73 of 291). When a tracker starts on it, the tracker
+slides onto the hand: the seventh round. When none starts and it moves
+further than the gates follow, its subject stays on nothing until the
+store gives it up, which takes `lost_after_untracked` (three seconds;
+about six in a studio, where it follows the detector's cadence). Until
+then the microphone gets a slot only with a look that outscores another
+microphone's subject. A rule to try: an untracked subject that the
+detector has not found since what may be its own thing turned up,
+steady, gives that thing its slot at once. And the six kept slots that
+went from one microphone to another far away (above) ask for a limit on
+how far "what may be its own thing" can be.
+
+After that, the shot of nothing. A tracker stuck on the backdrop is very
+steady, so its subject's shots settle, and the director may suggest one
+(in Auto mode, take it) until the engine stops believing the tracker,
+three seconds after the detector last found the subject, and the store
+loses it a second later. The seventh round sends such a subject after
+its performer when a look finds them within a width; further off it
+lasts those four seconds. In the demo studio such a shot is on offer
+more often than not (the 1.16 above). Not measured on footage. A rule to
+try: a subject that the newest look did not find where its tracker has
+it is not suggested or taken, or counts for less, until a look finds it
+again. Its cost is a good shot dropping out of the suggestions for one
+look whenever the detector misses a performer.
 
 Checked in the cloud: every rule switched off or bent in turn fails a
-test (314 single changes; two more change nothing that can be seen:
+test (339 single changes; four more change nothing the app can show:
 running the places phase after the shadow check instead of before it,
-and what `followed` says before a subject was ever lost),
+what `followed` says before a subject was ever lost, and two ways of
+reckoning the seventh round's reach that differ only when two looks are
+applied with no frame's tracks between them, which the engine's order of
+calls never does). Two of the earlier changes slipped through once the
+seventh round was in, because it does the places rule's job for a narrow
+subject in plain view; `associate/tests/places.rs` now also plays both
+with a subject whose shots are hidden, which only its place finds.
 600 random sequences of looks keep the rules that must hold whatever the
 detector says (`associate/tests/random.rs`), the reviews' scenarios are
 tests (`associate/tests/flicker.rs`, `associate/tests/places.rs` and
-`associate/tests/given_up.rs`), and the measured stage is rebuilt in
-`associate/tests/crowded.rs`. The reviews' simulated stages themselves
+`associate/tests/given_up.rs`), the two faults the Mac's prints showed
+are played in `associate/tests/stayed_behind.rs`, and the measured stage
+is rebuilt in `associate/tests/crowded.rs`. The reviews' simulated stages themselves
 are scratch harnesses and not in the repository. They are kept with
 their logs, and how to run them, in the project's files, which cloud
 threads see at `/mnt/project-files/research/subject-store-sims/`. **The run on

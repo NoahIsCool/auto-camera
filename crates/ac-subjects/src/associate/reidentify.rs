@@ -29,9 +29,10 @@
 //! * **Adrift.** Nothing holds the subject where its entity is. Either it
 //!   is lost, and at the detection's PTS has been for at most
 //!   `reidentify_within` (someone who left a while ago is not whoever
-//!   comes on next), or it has no fast tracker and this batch, newer than
-//!   its last look, did not find it where it was ("Too small to follow",
-//!   below).
+//!   comes on next), or this batch did not find it where it was: it has
+//!   no fast tracker ("Too small to follow", below), or its tracker
+//!   reports a box that the detector found nothing in ("A tracker that
+//!   stayed behind").
 //! * **Not hidden.** A hidden subject is left alone. A wrong answer there
 //!   would hide a performer from the operator, which costs far more than
 //!   hiding a stagehand twice.
@@ -62,7 +63,10 @@
 //!   that limit a speaker who walks off on one side could hand their
 //!   subject to whoever walks on from the other side a few seconds later.
 //!   A box narrower than the narrowest bearer ([`BEARER_WIDTH`]) is
-//!   measured in that width instead of its own. A subject that is on air
+//!   measured in that width instead of its own. A subject whose tracker
+//!   reports was seen a moment ago, so it gets the one width and no
+//!   walk, measured from where the tracker has it on the detection's
+//!   frame ("A tracker that stayed behind"). A subject that is on air
 //!   or pinned gets the one width at once and no more: a wrong answer
 //!   there moves the program shot, or the operator's pin, onto another
 //!   person in front of the audience, so only a detection right beside
@@ -110,6 +114,75 @@
 //! one; they are set for a stage seen whole, and in a closer shot they
 //! are merely stricter than they need be.
 //!
+//! # A tracker that stayed behind
+//!
+//! A fast tracker follows a patch of the picture, and is as sure of
+//! itself when that patch is no longer the subject's entity. On a real
+//! stage a speaker turned at the end of a walk, and the tracker kept the
+//! piece of stage where they had turned and went on reporting it. The
+//! detector found the speaker on every look: two thirds of a box width
+//! further on with the first, which overlaps the tracker's box by a
+//! fifth and matches nothing, and a width further with each look after.
+//! A tracker held the subject, so it was not adrift, and the speaker's
+//! box was left over. With the second look it was a thing the store
+//! knew, and took the slot of the weakest subject of its prompt: a
+//! second subject on one speaker. The first framed an empty stage until
+//! the engine stopped passing its tracker's boxes on, three seconds
+//! after the detector had last found it, and was lost a second later.
+//! The speaker had three to five numbers a minute, and each cost
+//! somebody else a subject. The microphone in the speaker's hand was
+//! four pixels wide at the tracker's working size. Its tracker slid onto
+//! the hand within a second of every start and followed that, a few
+//! hundredths of the frame below the microphone, and the microphone was
+//! left over, look after look, with its subject right beside it.
+//!
+//! So a subject whose tracker runs is adrift too at a batch that did not
+//! find it, when the batch is about a later frame than the last box the
+//! detector (or the operator) gave it ([`SubjectRecord::unfound_at`]).
+//! Between the two, the detector is the one that knows what a thing is:
+//! matching already restarts a tracker on a detection that overlaps its
+//! box only a little ([`super`]), and this is the same step a little
+//! further out. How far is the whole question. The detector misses a
+//! real thing now and then, and a look that misses a performer whom the
+//! tracker holds rightly must not hand their subject to whatever else it
+//! found. A tracker that reports has seen its subject a moment ago, so
+//! no time has passed in which the entity could have walked: the
+//! detection must lie within the one width that is given at once, of
+//! where the tracker had the subject on the detection's frame
+//! ([`SubjectRecord::predicted`]: the result is some frames old, and the
+//! tracker may have followed something that moves), at its level and of
+//! its size. That is the box of something whose tracker let go of it a
+//! moment ago, or of the thing itself, boxed a little to one side. A
+//! tracker that has fallen silent, though not yet for `lost_after`, saw
+//! the subject that long ago, and the silence counts as time walked from
+//! its last box, as it does once the subject is lost: whoever walks on
+//! from the wings, and whom the tracker never gets hold of, is taken
+//! along by the next look whether or not that second has passed.
+//!
+//! What it costs is the other reading of the same look. When the
+//! detector misses a subject that its tracker holds rightly, and on that
+//! very look finds something of its prompt, level and size within a
+//! width of it that it had not found before (what stood there before is
+//! a bystander, and barred), the subject goes to that thing. If the
+//! thing is gone with the next look, that look finds the subject's own
+//! entity a width from the box and takes the subject back; if it stays,
+//! the subject stays with it, and the entity gets a new one. Before,
+//! such a box became a subject of its own where there was room, and
+//! waited where there was none.
+//!
+//! Measured on simulated stages, a speaker who paces the stage at one
+//! box width a second among thirteen things for twelve slots, with a
+//! tracker that sticks once in twenty seconds on average: 3.6 subjects
+//! made and retired a minute before, 0.07 now, and the speaker has 0.24
+//! numbers a minute where they had 2.0 (one number in five minutes is
+//! 0.2). With a microphone in their hand whose tracker slides off it
+//! about every three seconds: 13.7 a minute before, none now. And the
+//! cost, on a stage built to show it: four performers, each of whom one
+//! look in ten misses, and every ten seconds a box of their prompt and
+//! size beside one of them for a look or two. A performer came to a new
+//! number 0.05 to 0.08 times a minute, where none did before; with every
+//! look finding the performers, none does now either.
+//!
 //! # Units
 //!
 //! Coordinates are normalized per axis: a box's `x` and `w` are fractions
@@ -145,6 +218,16 @@
 //!   once a second. Behind a detector that needs three seconds or more
 //!   between passes, a brisk walker is out of reach and still leaves a
 //!   lost subject per pass.
+//! * A tracker that stays behind is caught up with only within a width.
+//!   Someone who walks on briskly is more than that from the box their
+//!   tracker kept by the next look, is left over, and has a second
+//!   subject a look later, as before; the first frames nothing until
+//!   the engine stops believing its tracker. On the simulated stage
+//!   above, at two widths a second, a quarter fewer subjects are
+//!   replaced than before, not all.
+//! * A look that misses a subject whose tracker holds it rightly, and
+//!   first finds something of its kind within a width of it, moves the
+//!   subject there ("A tracker that stayed behind").
 //! * A thing too small to follow that moves further between two passes
 //!   than the gates allow (a hand-held microphone whose bearer strides
 //!   across a close shot) is still admitted again. The old box stays
@@ -161,10 +244,11 @@
 //!
 //! # Invariants
 //!
-//! * Only a subject adrift is re-identified. A tracking subject whose
-//!   tracker runs has a live box; a detection that does not overlap it is
-//!   someone else, and never takes it over. Nor does one take over a
-//!   subject without a tracker that the same batch found where it was.
+//! * Only a subject adrift is re-identified: never one that the same
+//!   batch found, with a tracker or without, and never one whose box the
+//!   detector or the operator set on the batch's frame or a later one.
+//! * A subject whose tracker reports is taken along only by a detection
+//!   within one width of where the tracker has it.
 //! * A detection that continues a bystander which the detector had found
 //!   by the time it last found the subject never re-identifies it.
 //! * A detection re-identifies at most one subject and a subject is
@@ -286,23 +370,28 @@ impl SubjectStore {
     /// True when `rec` may be re-identified by a detection made at `pts`:
     /// it is neither hidden nor an orphan, and nothing holds it where its
     /// entity is. Either it is lost, and has been for at most
-    /// `reidentify_within`, or the batch missed it and it has no fast
-    /// tracker ([`SubjectRecord::missed_at`]). A subject the batch found
-    /// is neither: finding it recovers it, and is its newest look.
+    /// `reidentify_within`, or the batch did not find it: it has no fast
+    /// tracker ([`SubjectRecord::missed_at`]), or one that the detector
+    /// did not bear out ([`SubjectRecord::unfound_at`]). A subject the
+    /// batch found is none of these: finding it recovers it, and is its
+    /// newest look.
     fn adrift(&self, rec: &SubjectRecord, pts: Duration) -> bool {
         let within = self.config.reidentify_within;
         let recently_lost = rec
             .lost_since
             .is_some_and(|since| pts.saturating_sub(since) <= within);
-        !rec.hidden && !rec.orphaned && (recently_lost || rec.missed_at(pts))
+        let not_found = rec.missed_at(pts) || rec.unfound_at(pts);
+        !rec.hidden && !rec.orphaned && (recently_lost || not_found)
     }
 }
 
-/// The sideways travel from the subject adrift `rec` to `det`, in widths
-/// of the wider of the two boxes or of the narrowest bearer, whichever is
-/// more, when the pair passes the gates of the module docs on what the
-/// boxes cover and where they are (extent, level, width, walk); `None`
-/// when it does not.
+/// The sideways travel from the subject adrift `rec` to `det`, found on
+/// the frame at `pts`, in widths of the wider of the two boxes or of the
+/// narrowest bearer, whichever is more, when the pair passes the gates of
+/// the module docs on what the boxes cover and where they are (extent,
+/// level, width, walk); `None` when it does not. It is measured from
+/// where the subject was on that frame, if a tracker has reported it
+/// since, and else from the last box it had.
 fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
     if rec.subject.extent != det.extent {
         return None;
@@ -313,7 +402,15 @@ fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
     } else {
         pts.saturating_sub(rec.last_seen).as_secs_f64()
     };
-    walked(&rec.subject.bbox, &det.bbox, credit)
+    // A box newer than the detection's frame is a tracker's, and says
+    // where the subject was on that frame. From an older one the entity
+    // has walked on, which the credit covers: no guess at where to.
+    let was = if pts < rec.motion.box_pts {
+        rec.predicted(pts)
+    } else {
+        rec.subject.bbox
+    };
+    walked(&was, &det.bbox, credit)
 }
 
 /// The sideways travel from the box `was` to the box `now` of a thing of

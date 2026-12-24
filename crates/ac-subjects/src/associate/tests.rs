@@ -5,7 +5,8 @@
 //! of a subject two prompts find a newcomer must beat in [`own_score`].
 //! Whose slot it is at capacity is in [`slots`], [`kept`] (a lost
 //! subject's) and [`steady`] (another prompt's); things too small for the
-//! fast tracker in [`held`], what stands by without a subject in
+//! fast tracker in [`held`], a tracker that kept a box its thing has left
+//! in [`stayed_behind`], what stands by without a subject in
 //! [`bystanders`], things the detector finds only now and then in
 //! [`flicker`], a whole measured stage in [`crowded`], and the rules
 //! that must hold whatever the detector says in [`random`].
@@ -30,6 +31,7 @@ mod random;
 mod same_pass;
 mod set_aside;
 mod slots;
+mod stayed_behind;
 mod steady;
 
 /// A store with room for `max` subjects.
@@ -609,16 +611,22 @@ fn admission_favours_queries_with_fewer_subjects() {
 #[test]
 fn at_capacity_the_longest_lost_unretained_subject_is_evicted() {
     let mut s = capped(3);
+    // Three people found by three looks 0.3 s apart, each three widths
+    // from the one before: further than anyone walks in that time, so
+    // each is new. No tracker ever reports.
     s.ingest_detections(t(0.0), &[det("person", person(0.1, 0.5))]);
-    s.ingest_detections(t(1.0), &[det("person", person(0.4, 0.5))]);
-    s.ingest_detections(t(2.0), &[det("person", person(0.7, 0.5))]);
+    s.ingest_detections(t(0.3), &[det("person", person(0.4, 0.5))]);
+    s.ingest_detections(t(0.6), &[det("person", person(0.7, 0.5))]);
     let (a, b, c) = (SubjectId(1), SubjectId(2), SubjectId(3));
-    // a was lost at 1 s and b at 2 s; c is still tracking.
-    s.tick(t(2.9));
+    assert_eq!(ids(&s), vec![a, b, c]);
+    // a was lost at 1 s and b at 1.3 s; c is still tracking.
+    s.tick(t(1.5));
+    assert_eq!(s.record(a).unwrap().lost_since, Some(t(1.0)));
+    assert_eq!(s.record(b).unwrap().lost_since, Some(t(1.3)));
     assert_eq!(s.records().filter(|r| !r.is_tracking()).count(), 2);
     // The longest-lost subject is protected, so the next one goes.
     s.set_protected(&HashSet::from([a]));
-    let ev = s.ingest_detections(t(2.95), &[det("person", person(0.9, 0.2))]);
+    let ev = s.ingest_detections(t(1.55), &[det("person", person(0.9, 0.2))]);
     assert_eq!(
         ev[0],
         StoreEvent::Retired {
@@ -742,18 +750,23 @@ fn a_performer_walking_onto_a_full_empty_stage_is_admitted() {
 #[test]
 fn a_newcomer_must_beat_a_subject_by_the_margin() {
     let mut s = low_floor(2);
-    s.ingest_detections(
-        t(0.0),
-        &[
-            scored("person", person(0.1, 0.5), 0.30),
-            scored("person", person(0.4, 0.5), 0.30),
-        ],
-    );
-    let barely = scored("person", person(0.8, 0.5), 0.34);
-    let ev = s.ingest_detections(t(0.5), &[barely]);
-    assert!(ev.is_empty(), "within the margin: {ev:?}");
-    let clearly = scored("person", person(0.8, 0.5), 0.36);
-    let ev = s.ingest_detections(t(1.0), &[clearly]);
+    let held = [
+        scored("person", person(0.1, 0.5), 0.30),
+        scored("person", person(0.4, 0.5), 0.30),
+    ];
+    s.ingest_detections(t(0.0), &held);
+    // Every look finds the two again, and someone else beside them.
+    let with = |score: f32| {
+        let mut pass = held.to_vec();
+        pass.push(scored("person", person(0.8, 0.5), score));
+        pass
+    };
+    let found = [1, 2].map(|id| StoreEvent::Updated { id: SubjectId(id) });
+    for now in [0.5, 1.0] {
+        let ev = s.ingest_detections(t(now), &with(0.34));
+        assert_eq!(ev, found, "within the margin: {ev:?}");
+    }
+    let ev = s.ingest_detections(t(1.5), &with(0.36));
     assert_eq!(retired_for(&ev, RetireReason::Displaced).len(), 1);
     assert_eq!(created(&ev).len(), 1);
     // With a margin of 1 nothing is ever displaced on score.

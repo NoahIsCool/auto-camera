@@ -62,13 +62,15 @@
 //!    that misses the kit.
 //! 7. **Re-identification.** A detection still unmatched may be a subject
 //!    whose entity moved on while nothing held it: the fast tracker lost
-//!    it, or the entity is too small for a tracker and this pass did not
-//!    find it where it was. It re-identifies such a subject of its query
-//!    that is at the same level, of comparable size and within a walk of
-//!    it, and that subject continues there as if matched. A detection
-//!    that continues something which already stood there without a
-//!    subject never does. The gates and their reasons are in the
-//!    `reidentify` submodule.
+//!    it, or this pass did not find it where it was, and it has no
+//!    tracker (the entity is too small for one) or a tracker that stayed
+//!    behind and reports a box with nothing in it. It re-identifies such
+//!    a subject of its query that is at the same level, of comparable
+//!    size and within a walk of it (within one width, when a tracker
+//!    reports the subject), and that subject continues there as if
+//!    matched. A detection that continues something which already stood
+//!    there without a subject never does. The gates and their reasons
+//!    are in the `reidentify` submodule.
 //! 8. **One look is not a subject.** A subject that only its admitting
 //!    look ever saw ([`crate::record`], "Confirmed"), that has no fast
 //!    tracker to hold it since, and that this batch (a later one) neither

@@ -2,7 +2,6 @@
 //! taken for a subject that moved, and the memory of such things is
 //! bounded.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use ac_core::{Point, Rect, SubjectId, TrackState};
@@ -493,19 +492,22 @@ fn one_detection_continues_one_bystander() {
 }
 
 /// Two slots, two performers, both with trackers. The singer (subject 1)
-/// walks `step` to the right; the tracker stays behind on the backdrop
-/// and keeps reporting, as a drifted template tracker does, until the
-/// engine stops believing it at t = 1.9 s. Two passes meanwhile find the
-/// singer where they now stand, and leave them over: the store is full
-/// and they beat no one. Returns the store at t = 2.9 s, the singer's
-/// subject lost, and what every pass finds.
-fn tracker_stayed_behind(step: f64) -> (SubjectStore, Vec<Detection>) {
+/// walks two box widths to the right, further than a detection takes
+/// along a subject whose tracker reports
+/// ([`crate::associate::reidentify`], "A tracker that stayed behind");
+/// the tracker stays behind on the backdrop and keeps reporting, as a
+/// drifted template tracker does, until the engine stops believing it at
+/// t = 1.9 s. Two passes meanwhile find the singer where they now stand,
+/// and leave them over: the store is full and they beat no one. Returns
+/// the store at t = 2.9 s, the singer's subject lost, and what every
+/// pass finds.
+fn tracker_stayed_behind() -> (SubjectStore, Vec<Detection>) {
     let mut s = low_floor(2);
     let other = body("person", person(0.9, 0.5), 0.5);
     let first = [body("person", person(0.3, 0.5), 0.5), other.clone()];
     let ev = s.ingest_detections(t(0.0), &first);
     assert_eq!(created(&ev), vec![SubjectId(1), SubjectId(2)]);
-    let moved = vec![body("person", person(0.3 + step, 0.5), 0.5), other];
+    let moved = vec![body("person", person(0.5, 0.5), 0.5), other];
     let both = [
         track(SubjectId(1), person(0.3, 0.5)),
         track(SubjectId(2), person(0.9, 0.5)),
@@ -526,11 +528,11 @@ fn tracker_stayed_behind(step: f64) -> (SubjectStore, Vec<Detection>) {
 
 /// The fast tracker says where a subject's box is, not that the detector
 /// still finds something in it. Measured by the tracker's last word, the
-/// singer, left over a step away, had stood by while their own subject
-/// was "seen", and was never let back to it.
+/// singer, left over two steps away, had stood by while their own
+/// subject was "seen", and was never let back to it.
 #[test]
 fn someone_left_over_since_the_detector_last_found_the_subject_may_be_it() {
-    let (mut s, pass) = tracker_stayed_behind(0.2);
+    let (mut s, pass) = tracker_stayed_behind();
     assert_eq!(s.bystanders.len(), 1);
     let (singer, standing) = (s.record(SubjectId(1)).unwrap(), &s.bystanders[0]);
     // Left over after the detector's last look at the subject, though
@@ -542,23 +544,6 @@ fn someone_left_over_since_the_detector_last_found_the_subject_may_be_it() {
     assert!((cx(&s, SubjectId(1)) - 0.5).abs() < 1e-9);
     // Found again, they stand by no longer.
     assert!(s.bystanders.is_empty(), "{:?}", s.bystanders);
-}
-
-#[test]
-fn on_air_or_pinned_the_subject_comes_back_to_them_one_step_aside() {
-    for on_air in [true, false] {
-        // 0.8 of a box width: too far to overlap, and "right beside" for
-        // a subject on air or pinned.
-        let (mut s, pass) = tracker_stayed_behind(0.08);
-        if on_air {
-            s.set_protected(&HashSet::from([SubjectId(1)]));
-        } else {
-            s.set_pinned(SubjectId(1), true).unwrap();
-        }
-        let ev = s.ingest_detections(t(3.0), &pass);
-        assert_eq!(recovered(&ev), vec![SubjectId(1)], "{on_air}: {ev:?}");
-        assert!((cx(&s, SubjectId(1)) - 0.38).abs() < 1e-9);
-    }
 }
 
 /// A microphone on a stand is ten pixels wide in a picture of 1280. Six

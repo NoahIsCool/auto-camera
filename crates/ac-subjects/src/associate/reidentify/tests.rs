@@ -78,6 +78,45 @@ fn without_reidentification_a_walk_on_is_a_new_subject_on_every_pass() {
     assert_eq!(ids(&s), vec![SubjectId(7)]);
 }
 
+/// A brisk walk-on (three box widths a second) in front of a detector
+/// that looks every 400 ms and answers 200 ms late: every answer comes
+/// before the tracker, which never gets hold of the walker, has been
+/// silent for the second after which its subject is lost.
+#[test]
+fn a_walk_on_keeps_one_id_when_looks_come_faster_than_a_tracker_is_given_up() {
+    let mut s = store();
+    let sliver = Rect::new(0.0, 0.35, 0.05, 0.3);
+    let ev = s.ingest_detections(t(0.0), &[person_det("person", sliver)]);
+    assert_eq!(created(&ev), vec![SubjectId(1)]);
+    let mut log = Vec::new();
+    for now in (100..=3_000_u64).step_by(100) {
+        if now % 400 == 200 && now > 400 {
+            let frame = now - 200;
+            let at = person(0.025 + 0.3 * frame as f64 / 1000.0, 0.5);
+            let ev = s.ingest_detections(ms(frame), &[person_det("person", at)]);
+            // Silent for 0.4 s on that frame, the subject is within
+            // 1 + 3 x 0.4 = 2.2 widths of its last box, and the walker
+            // is 1.2 widths on: no overlap, and theirs. Until a silent
+            // tracker's subject was adrift before it was lost, each of
+            // these boxes was a new subject.
+            let restart = StoreEvent::NeedsTrackerStart {
+                id: SubjectId(1),
+                bbox: at,
+                pts: ms(frame),
+            };
+            let found = StoreEvent::Updated { id: SubjectId(1) };
+            assert_eq!(ev, vec![found, restart], "frame {frame}");
+            log.extend(ev);
+        }
+        log.extend(s.tick(ms(now)));
+    }
+    // Seven looks, one subject, never lost.
+    assert_eq!(log.len(), 14, "{log:?}");
+    assert_eq!(ids(&s), vec![SubjectId(1)]);
+    assert!((cx(&s, SubjectId(1)) - 0.865).abs() < 1e-9);
+    assert!(s.record(SubjectId(1)).unwrap().is_tracking());
+}
+
 #[test]
 fn two_people_far_apart_are_not_merged() {
     // A is lost at the left; a second later the detector finds someone six
@@ -131,9 +170,10 @@ fn a_subject_lost_too_long_ago_is_not_revived() {
 }
 
 #[test]
-fn a_subject_something_vouches_for_is_never_taken_over() {
+fn a_subject_something_vouches_for_is_not_taken_over() {
     // The tracker holds subject 1 where it is; a box 1.5 widths away is
-    // somebody else.
+    // somebody else. (Within one width it is the subject, whose tracker
+    // stayed behind: `super::super::tests::stayed_behind`.)
     let mut s = store();
     s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);
     let id = SubjectId(1);
@@ -143,8 +183,9 @@ fn a_subject_something_vouches_for_is_never_taken_over() {
     assert_eq!(created(&ev), vec![SubjectId(2)]);
     assert!((cx(&s, id) - 0.3).abs() < 1e-9);
     // Nor is one without a tracker that the same batch found where it
-    // was: only the detector observes it, and the detector has just said
-    // where it is. The order of the two boxes does not matter.
+    // was, however near the other box: only the detector observes it,
+    // and the detector has just said where it is. The order of the two
+    // boxes does not matter.
     for other_first in [true, false] {
         let mut s = store();
         s.ingest_detections(t(0.0), &[det("person", person(0.3, 0.5))]);

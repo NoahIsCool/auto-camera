@@ -10,10 +10,19 @@ use ac_director::{Handover, Reason, Takeover};
 
 use super::*;
 
-/// A studio of three subjects whose director runs in `mode` with the music
-/// profile (2.5 s minimum dwell), `takeover`, a 2 s pause and a 5 s skip
-/// window, after 12 s: in Auto mode it has put the wide on air at once and
-/// taken a subject shot at the wide's maximum dwell (10 s).
+/// A studio of three subjects that stand still, whose director runs in
+/// `mode` with the music profile (2.5 s minimum dwell), `takeover`, a 2 s
+/// pause and a 5 s skip window, after 12 s: every subject shot has settled
+/// and is one the director may suggest, and in Auto mode it has put the
+/// wide on air at once, taken a subject shot as the wide's minimum dwell
+/// ended and another at that shot's maximum dwell (8 s).
+///
+/// The subjects stand still because these tests ask what the director and
+/// the operator do to each other when the director has another shot to go
+/// to. The moving pattern's subjects slide through each other, and which of
+/// their shots are steady enough to suggest on one tick is an accident of
+/// the subject rules: three of these tests found none there when those
+/// rules changed.
 fn directed(mode: DirectorMode, takeover: Takeover) -> Rig {
     let mut c = config(3);
     c.director.mode = mode;
@@ -21,7 +30,7 @@ fn directed(mode: DirectorMode, takeover: Takeover) -> Rig {
     c.director.takeover = takeover;
     c.director.pause_s = 2.0;
     c.director.skip_s = 5.0;
-    let mut rig = Rig::new(c);
+    let mut rig = Rig::new(c).standing_still();
     rig.run_secs(12.0);
     rig
 }
