@@ -12,6 +12,7 @@ use ac_core::Point;
 use super::*;
 
 mod catch_up;
+mod old_news;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -46,6 +47,9 @@ struct Square {
     cy: f64,
     side: f64,
     seed: u64,
+    /// How much of another texture is mixed into the seed's, `0..=1`: a
+    /// subject that no longer looks as it did when it was started.
+    fade: f64,
 }
 
 impl Square {
@@ -70,8 +74,11 @@ impl Square {
             (x - self.cx) / self.side + 0.5,
             (y - self.cy) / self.side + 0.5,
         );
-        ((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v))
-            .then(|| value_noise(u * 6.0, v * 6.0, self.seed))
+        ((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)).then(|| {
+            let own = value_noise(u * 6.0, v * 6.0, self.seed);
+            let other = value_noise(u * 6.0, v * 6.0, self.seed + 1000);
+            own + self.fade * (other - own)
+        })
     }
 }
 
@@ -91,9 +98,21 @@ fn render_from(
     background: Background,
     squares: &[Square],
 ) -> VideoFrame {
-    let mut data = Vec::with_capacity((W * H * 4) as usize);
-    for y in 0..H {
-        for x in 0..W {
+    render_sized(source, seq, (W, H), background, squares)
+}
+
+/// A frame of `width x height` pixels: the top-left part of the scene, at
+/// the same pixel positions whatever the size.
+fn render_sized(
+    source: SourceId,
+    seq: u64,
+    (width, height): (u32, u32),
+    background: Background,
+    squares: &[Square],
+) -> VideoFrame {
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
             let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
             let bg = match background {
                 Background::Flat => 0.4,
@@ -108,7 +127,8 @@ fn render_from(
             data.extend_from_slice(&[g, g, g, 255]);
         }
     }
-    VideoFrame::new(source, seq, FRAME_DT * seq as u32, W, H, Arc::from(data)).unwrap()
+    let pts = FRAME_DT * seq as u32;
+    VideoFrame::new(source, seq, pts, width, height, Arc::from(data)).unwrap()
 }
 
 fn square(cx: f64, cy: f64, side: f64) -> Square {
@@ -117,6 +137,7 @@ fn square(cx: f64, cy: f64, side: f64) -> Square {
         cy,
         side,
         seed: 7,
+        fade: 0.0,
     }
 }
 

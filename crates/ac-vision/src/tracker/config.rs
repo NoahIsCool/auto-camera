@@ -43,7 +43,10 @@ pub struct TemplateTrackerConfig {
     pub scale_penalty: f32,
     /// Smallest peak NCC that moves the box.
     pub accept_score: f32,
-    /// Smallest gap between the peak and the strongest separate peak.
+    /// Smallest gap between the subject's fit and a separate peak that is
+    /// its rival, and the most by which a place may fit better than it did
+    /// on the frame the subject was last known on and still be old news
+    /// (the tracker's module docs, "Trust").
     pub ambiguity_margin: f32,
     /// Highest confidence reported for an ambiguous match.
     pub ambiguous_confidence: f32,
