@@ -23,10 +23,10 @@ Design decisions live in [`docs/adr/`](adr/); the runtime architecture
 | `ac-switcher` | Preview/program, cut/auto/T-bar transitions, the take queued during one |
 | `ac-compositor` | CPU program compositor |
 | `ac-output` | One ffmpeg encode to RTMP and fragmented MP4; `caffeinate` while live |
-| `ac-eval` | Evaluation-set label files (versioned JSON schema, validator with field paths, MOT import), the per-tick trace schema (`TraceRecord`) the engine emits, and the framing, motion, tracking and switching scorers that measure a trace against the labels, judged by a TOML thresholds file into a JSON report |
+| `ac-eval` | Evaluation-set label files (versioned JSON schema, validator with field paths, MOT import), the per-tick trace schema (`TraceRecord`) the engine emits, and the framing, motion, tracking and switching scorers that measure a trace against the labels, judged by a TOML thresholds file into a JSON report; and, for footage without labels, the consistency scorer: a trace counted against the detection log of its own run, and the report compared with a baseline |
 | `ac-engine` | The runtime that wires them together (ADR 0002), the studio config and its readiness check |
 | `apps/auto-camera` | Operator window, headless runner, `--check` and `--list-audio-devices` |
-| `apps/eval-runner` | The engine stepped over a clip on simulated time, with live or replayed detections, writing the trace |
+| `apps/eval-runner` | The engine stepped over a clip on simulated time, with live or replayed detections, writing the trace; and `eval-score`, which scores a trace against its detection log ([Scoring a replay](headless.md#scoring-a-replay)) |
 
 ## Develop
 

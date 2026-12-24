@@ -141,3 +141,38 @@ recording, when it has a keyframe at least every 15 s. A `start_s` below
 0 or a `duration_s` not above 0 is a config error, as a bad `max_width`
 is: no retry of the file would mend it, so the load and `--check` refuse
 it rather than leave the source offline.
+
+## Scoring a replay
+
+Stage footage has no label file. `eval-score`, the runner's second binary,
+scores a run from its trace and the detection log it recorded: each pass
+is taken as the truth of its frame, and the trace is counted against it.
+It prints a table, writes the report with `--out` (never over a file that
+exists) and, with `--baseline`, compares it with an earlier report:
+
+```sh
+cargo run -p eval-runner --bin eval-score -- --trace /tmp/replay.jsonl \
+  --passes /tmp/passes.jsonl --out /tmp/report.json --baseline baseline.json
+```
+
+| Count | What it counts |
+| --- | --- |
+| `uncovered` | detections with no tracking subject of their prompt on them (IoU 0.3; for narrow boxes such as microphones, near) |
+| `doubled` | subjects too many: plainly on a detection (IoU 0.5) that another subject already has |
+| `on_nothing` | tracking subjects with no detection near them at a look, nor at the look before; also as episodes and the longest one |
+| `jumps` | ticks on which a tracking subject's box moved by more than half its size |
+| `new_numbers` | subject ids beyond the first on a thing the detector found at three or more looks running (`chains`) |
+| `created`, `retired`, `lost` | subject ids that appeared, went, and went from tracking to lost; `retired_late` after the first minute |
+
+The exit status is 0 without a baseline or when nothing is worse; 1 when
+one of these counts is worse, the input differs (`ticks`, `looks`,
+`detections`, `chains`), or a source or prompt is in one report only; 2
+when a file cannot be used, with the file and the line in the message. A
+replay is exact, so nothing may differ unless `--tolerance uncovered=2`
+(any count's name) allows it. Passes are matched to frames by PTS: score a
+run against the log that same run wrote (`--record-detections` works on a
+replay too). The counts take the detector's word, so a thing it misses or
+makes up counts against the build, a walk-on is uncovered until admitted,
+and people who stand in each other's boxes break the chains `new_numbers`
+needs. What each count assumes and where it misleads is in the docs of
+`ac_eval::consistency`.

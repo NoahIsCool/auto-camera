@@ -26,6 +26,12 @@
 //!   sources, and [`report`]: the verdict per metric, as JSON.
 //! * [`containment`] and [`jerk`], the first two metrics, over a bare crop
 //!   path and subject boxes sampled at a fixed frame interval.
+//! * [`consistency`]: for footage that has no labels, a trace measured
+//!   against the detection log of its own run, with the detector's boxes
+//!   at each look taken as the truth of that moment: things nobody
+//!   covers, subjects too many or on nothing, boxes that jump, things
+//!   that change their number. Its report is compared with the report of
+//!   an earlier run over the same input, count by count.
 //!
 //! Everything here is a function of its arguments: files are parsed from
 //! strings, and reading them, hashing videos and running the engine over
@@ -38,6 +44,7 @@
 
 use ac_core::Rect;
 
+pub mod consistency;
 pub mod labels;
 pub mod mot;
 pub mod report;

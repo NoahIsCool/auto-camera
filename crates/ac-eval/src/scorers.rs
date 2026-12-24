@@ -95,7 +95,7 @@ use crate::report::{Coverage, Report};
 use crate::thresholds::Thresholds;
 use crate::trace::{ShotTrace, TraceRecord};
 
-mod assign;
+pub(crate) mod assign;
 pub mod framing;
 mod join;
 pub mod motion;

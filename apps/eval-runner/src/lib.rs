@@ -21,6 +21,12 @@
 //! them gives the same trace without the model, every time; that is how
 //! CI scores framing without running inference.
 //!
+//! The package has a second binary, `eval-score` ([`score`]), which takes
+//! a run's trace and the detection log it recorded and counts, with no
+//! labels, the faults an operator would have seen
+//! (`ac_eval::consistency`), against a baseline report when given one. It
+//! reads two files and steps nothing.
+//!
 //! # Invariants
 //!
 //! * Equal config, inputs and detections give byte-equal traces, and the
@@ -35,8 +41,10 @@ pub mod cli;
 pub mod detectors;
 pub mod inputs;
 pub mod run;
+pub mod score;
 
 pub use cli::Cli;
 pub use detectors::Detections;
 pub use inputs::Input;
 pub use run::{RunError, RunOptions, RunReport, Runner, SourceReport};
+pub use score::ScoreCli;
