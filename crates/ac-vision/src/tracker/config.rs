@@ -5,11 +5,6 @@
 //! distances are pixels at the pyramid level a subject is matched on, which
 //! keeps them independent of both source resolution and subject size.
 //!
-//! `same_picture` and `settle_s` shape what a subject remembers of where it
-//! was ([`place`](super::place)): how alike a place must be to itself on a
-//! frame the subject remembers to show the same picture, and how old the
-//! remembered frame is.
-//!
 //! `history_s` and `catch_up_steps` shape the catch-up of a subject that is
 //! started on an old frame (see the tracker's module docs). The memory costs
 //! one byte per working pixel per remembered frame (6 MB for 2.5 s of
@@ -26,8 +21,6 @@ const MAX_HISTORY_S: f64 = 10.0;
 /// ([`TemplateTrackerConfig::covering`]): the answer waits for the caller's
 /// next tick, and the frame it describes must still be remembered then.
 const HISTORY_MARGIN_S: f64 = 0.5;
-/// Longest wait accepted before a trusted frame is remembered, in seconds.
-const MAX_SETTLE_S: f64 = 10.0;
 /// Most catch-up steps accepted.
 const MAX_CATCH_UP_STEPS: u32 = 64;
 
@@ -52,20 +45,11 @@ pub struct TemplateTrackerConfig {
     pub accept_score: f32,
     /// Smallest gap between the subject's fit and a separate peak that is
     /// its rival, and the most by which a place may fit better than it did
-    /// on a frame that had the subject somewhere else and still be old
-    /// news (the tracker's module docs, "Trust").
+    /// on the frame the subject was last known on and still be old news
+    /// (the tracker's module docs, "Trust").
     pub ambiguity_margin: f32,
     /// Highest confidence reported for an ambiguous match.
     pub ambiguous_confidence: f32,
-    /// Smallest correlation of a place with itself on a frame the subject
-    /// remembers at which it shows the same picture as then (the tracker's
-    /// module docs, "Trust").
-    pub same_picture: f32,
-    /// Seconds a frame on which a trusted match moved the box stands in
-    /// waiting before it becomes the remembered one, which is therefore
-    /// between one and two times this old. `0` remembers the frame of the
-    /// trusted match before the last.
-    pub settle_s: f64,
     /// Smallest confidence at which the template learns the new appearance.
     pub update_score: f32,
     /// Weight of the new appearance in a template update.
@@ -107,8 +91,6 @@ impl Default for TemplateTrackerConfig {
             accept_score: 0.5,
             ambiguity_margin: 0.05,
             ambiguous_confidence: 0.3,
-            same_picture: 0.9,
-            settle_s: 1.0,
             update_score: 0.8,
             learning_rate: 0.1,
             velocity_smoothing: 0.5,
@@ -141,7 +123,7 @@ impl TemplateTrackerConfig {
     pub fn validate(&self) -> Result<(), VisionError> {
         let unit = |v: f32| (0.0..=1.0).contains(&v);
         let unit64 = |v: f64| (0.0..=1.0).contains(&v);
-        let checks: [(bool, &str); 18] = [
+        let checks: [(bool, &str); 16] = [
             (self.work_width >= 16, "work_width must be at least 16"),
             (
                 (4..=128).contains(&self.template_size),
@@ -170,11 +152,6 @@ impl TemplateTrackerConfig {
             (
                 unit(self.ambiguity_margin) && unit(self.ambiguous_confidence),
                 "ambiguity settings must be in 0..=1",
-            ),
-            (unit(self.same_picture), "same_picture must be in 0..=1"),
-            (
-                (0.0..=MAX_SETTLE_S).contains(&self.settle_s),
-                "settle_s must be in 0..=10",
             ),
             (
                 unit(self.update_score) && unit(self.learning_rate),

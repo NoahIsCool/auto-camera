@@ -114,57 +114,6 @@ impl Level {
         self.integrals
             .get_or_init(|| Integral::pair(self.img.width, self.img.height, &self.img.data))
     }
-
-    /// How much one place shows the same picture on this level and on
-    /// `then`: the Pearson correlation of the `w x h` window with its
-    /// top-left corner at `(x, y)` on the two, `1` for the same picture
-    /// under any change of brightness and contrast.
-    ///
-    /// The window is clipped to the image. `None` when the levels differ in
-    /// size or less than `min_visible` of the window lies inside; `0` when
-    /// either side is flat there. It reads the pixels and needs no integral
-    /// images.
-    pub fn same_window(
-        &self,
-        then: &Level,
-        (x, y): (isize, isize),
-        (w, h): (usize, usize),
-        min_visible: f64,
-    ) -> Option<f32> {
-        let (iw, ih) = (self.img.width, self.img.height);
-        if (then.img.width, then.img.height) != (iw, ih) {
-            return None;
-        }
-        let (x0, y0) = (x.max(0) as usize, y.max(0) as usize);
-        let x1 = (x + w as isize).clamp(0, iw as isize) as usize;
-        let y1 = (y + h as isize).clamp(0, ih as isize) as usize;
-        if x1 <= x0 || y1 <= y0 {
-            return None;
-        }
-        let n = ((x1 - x0) * (y1 - y0)) as f64;
-        if n < min_visible * (w * h) as f64 {
-            return None;
-        }
-        let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        for row in y0..y1 {
-            let a = &self.img.data[row * iw + x0..row * iw + x1];
-            let b = &then.img.data[row * iw + x0..row * iw + x1];
-            for (&p, &q) in a.iter().zip(b) {
-                let (p, q) = (p as f64, q as f64);
-                sa += p;
-                sb += q;
-                saa += p * p;
-                sbb += q * q;
-                sab += p * q;
-            }
-        }
-        let (var_a, var_b) = (saa - sa * sa / n, sbb - sb * sb / n);
-        if var_a <= MIN_VARIANCE * n || var_b <= MIN_VARIANCE * n {
-            return Some(0.0);
-        }
-        let r = (sab - sa * sb / n) / (var_a * var_b).sqrt();
-        Some(r.clamp(-1.0, 1.0) as f32)
-    }
 }
 
 /// A mean pyramid built by repeated 2x2 averaging.

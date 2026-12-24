@@ -1,6 +1,6 @@
 //! Tests for the correlation primitives on small synthetic images: the
-//! integral images, the pyramid, placement and patch scores, the peaks of a
-//! score map, and one window compared on two frames.
+//! integral images, the pyramid, placement and patch scores, and the peaks
+//! of a score map.
 
 use super::*;
 
@@ -214,82 +214,4 @@ fn empty_map_has_no_peak() {
     let map = ScoreMap::compute(&level, &t, 100, 100, 2, 1.0);
     assert!(map.best().is_none());
     assert_eq!(map.get(5, 0), f32::NEG_INFINITY);
-}
-
-/// `img` with every pixel `v` replaced by `f(v)`, as a level.
-fn relit(img: &GrayImage, f: impl Fn(f32) -> f32) -> Level {
-    let data = img.data.iter().map(|&v| f(v)).collect();
-    Level::new(GrayImage::new(img.width, img.height, data))
-}
-
-#[test]
-fn a_window_shows_the_same_picture_under_any_light() {
-    let img = noise(40, 30, 5);
-    let now = Level::new(img.clone());
-    let same = |then: &Level| now.same_window(then, (10, 8), (12, 10), 1.0).unwrap();
-    assert!((same(&now) - 1.0).abs() < 1e-6);
-    // Darker and with less contrast it is the same picture; its negative
-    // is the opposite one, and another texture is none in particular.
-    assert!((same(&relit(&img, |v| 0.1 + 0.4 * v)) - 1.0).abs() < 1e-5);
-    assert!((same(&relit(&img, |v| 1.0 - v)) + 1.0).abs() < 1e-5);
-    assert!(same(&Level::new(noise(40, 30, 6))).abs() < 0.3);
-}
-
-#[test]
-fn only_the_window_is_compared() {
-    let img = noise(40, 30, 5);
-    let now = Level::new(img.clone());
-    // The window is columns 10..22 of rows 8..18.
-    let painted = |x: usize, y: usize| {
-        let mut then = img.clone();
-        (y..y + 5).for_each(|r| then.data[r * 40 + x..r * 40 + x + 6].fill(0.9));
-        now.same_window(&Level::new(then), (10, 8), (12, 10), 1.0)
-            .unwrap()
-    };
-    // Paint beside it, above it and below it: the same picture.
-    for (x, y) in [(4, 8), (22, 8), (10, 3), (10, 18)] {
-        assert!((painted(x, y) - 1.0).abs() < 1e-6, "({x}, {y})");
-    }
-    // A quarter of the window painted over: not the same picture.
-    for (x, y) in [(10, 8), (16, 13)] {
-        assert!(painted(x, y) < 0.9, "({x}, {y})");
-    }
-}
-
-#[test]
-fn a_flat_window_is_no_picture() {
-    let now = Level::new(noise(20, 20, 4));
-    let flat = Level::new(GrayImage::new(20, 20, vec![0.5; 400]));
-    assert_eq!(now.same_window(&flat, (4, 4), (8, 8), 1.0), Some(0.0));
-    assert_eq!(flat.same_window(&now, (4, 4), (8, 8), 1.0), Some(0.0));
-    assert_eq!(flat.same_window(&flat, (4, 4), (8, 8), 1.0), Some(0.0));
-}
-
-#[test]
-fn a_window_over_the_border_is_compared_where_it_is_visible() {
-    let img = noise(40, 30, 11);
-    let now = Level::new(img.clone());
-    let then = relit(&img, |v| 0.5 * v);
-    // 6 of 10 columns inside, on the left; a quarter inside, in the
-    // bottom-right corner.
-    let s = now.same_window(&then, (-4, 5), (10, 10), 0.5).unwrap();
-    assert!((s - 1.0).abs() < 1e-5, "{s}");
-    assert_eq!(now.same_window(&then, (-4, 5), (10, 10), 0.7), None);
-    let s = now.same_window(&then, (35, 25), (10, 10), 0.25).unwrap();
-    assert!((s - 1.0).abs() < 1e-5, "{s}");
-    assert_eq!(now.same_window(&then, (35, 25), (10, 10), 0.26), None);
-    // Nothing inside, on each side.
-    for at in [(-10, 5), (40, 5), (5, -10), (5, 30)] {
-        assert_eq!(now.same_window(&then, at, (10, 10), 0.0), None, "{at:?}");
-    }
-}
-
-#[test]
-fn frames_of_different_sizes_have_no_window_in_common() {
-    let now = Level::new(noise(40, 30, 5));
-    for (w, h) in [(40, 28), (42, 30), (20, 60)] {
-        let then = Level::new(noise(w, h, 5));
-        assert_eq!(now.same_window(&then, (10, 8), (12, 10), 1.0), None);
-        assert_eq!(then.same_window(&now, (2, 2), (6, 6), 1.0), None);
-    }
 }

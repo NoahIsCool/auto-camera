@@ -13,7 +13,6 @@ use super::*;
 
 mod catch_up;
 mod old_news;
-mod still_there;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -609,30 +608,6 @@ fn config_validation_rejects_out_of_range_values() {
         },
         TemplateTrackerConfig {
             min_box_px: 1.0,
-            ..Default::default()
-        },
-        TemplateTrackerConfig {
-            ambiguity_margin: 1.5,
-            ..Default::default()
-        },
-        TemplateTrackerConfig {
-            same_picture: 1.5,
-            ..Default::default()
-        },
-        TemplateTrackerConfig {
-            same_picture: f32::NAN,
-            ..Default::default()
-        },
-        TemplateTrackerConfig {
-            settle_s: -0.1,
-            ..Default::default()
-        },
-        TemplateTrackerConfig {
-            settle_s: 10.5,
-            ..Default::default()
-        },
-        TemplateTrackerConfig {
-            settle_s: f64::NAN,
             ..Default::default()
         },
     ];
