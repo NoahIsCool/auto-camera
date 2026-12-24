@@ -39,13 +39,22 @@ fn a_cut_box_nobody_measured_is_not_drawn_at_the_zoom_ceiling() {
     for size in [ShotSize::Medium, ShotSize::MediumClose] {
         let p = preset(size);
         assert!(compose_person(&b, tiny, &p, HD, HD).limited_by_zoom);
+        // Nothing measured, nothing remembered: the head assumed for a box
+        // the bottom of the picture cuts, crown to waist at most, which is
+        // tighter than the fill rule and still within the ceiling.
         let c = person_crop(b, &p, HD, HD);
-        assert_eq!(c, compose(&b, &p, HD, HD), "{size:?}: the fill rule");
+        let assumed = assumed::compose_assumed(&b, 3.0, &p, HD, HD);
+        assert_eq!(c, assumed, "{size:?}: the assumed head");
+        assert!(c.width < compose(&b, &p, HD, HD).width, "{size:?}");
         assert!(!c.limited_by_zoom, "{size:?}");
     }
     let medium = person_crop(b, &preset(ShotSize::Medium), HD, HD);
     let mcu = person_crop(b, &preset(ShotSize::MediumClose), HD, HD);
     assert!(medium.width > 1.2 * mcu.width, "two different shots");
+    // The close-up is a third one, and reachable too (3.6x).
+    let close = person_crop(b, &preset(ShotSize::Close), HD, HD);
+    assert!(!close.limited_by_zoom, "{}", close.zoom_fit);
+    assert!(mcu.width > 1.2 * close.width, "three different shots");
 }
 
 #[test]

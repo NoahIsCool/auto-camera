@@ -1,11 +1,12 @@
 //! Tests for the per-shot framing controller: dead zone, springs, loss,
 //! head memory and the zoom-limit verdict here, the edges of the picture in
-//! [`edges`].
+//! [`edges`], a person the bottom of the picture cuts in [`bottom_cut`].
 
 use ac_core::ShotSize;
 
 use super::*;
 
+mod bottom_cut;
 mod edges;
 
 /// 16:9, in and out.
@@ -355,9 +356,19 @@ fn a_person_the_frame_always_cuts_is_not_held_at_the_zoom_ceiling() {
             assert!(!f.step(Some(target), dt).limited_by_zoom, "{size:?}");
         }
         assert_eq!(f.head_height(), None, "{size:?}: nothing measured");
-        let fill = crate::compose(&knee_up(1), &p, A, A);
+        // Nothing measured, so the shot rests on the head assumed for a box
+        // the bottom of the picture cuts (crown to waist at most): tighter
+        // than the fill rule's whole visible body, and within the ceiling.
+        assert_eq!(f.assumed_heads(), Some(3.0), "{size:?}");
+        let assumed = crate::person::assumed::compose_assumed(&knee_up(1), 3.0, &p, A, A);
+        assert_eq!(initial, assumed, "{size:?}");
         let width = f.current().width;
-        assert!((width / fill.width - 1.0).abs() < 0.08, "{size:?}: {width}");
+        assert!(
+            (width / assumed.width - 1.0).abs() < 0.08,
+            "{size:?}: {width}"
+        );
+        let fill = crate::compose(&knee_up(1), &p, A, A);
+        assert!(width < 0.9 * fill.width, "{size:?}: {width}");
     }
 }
 

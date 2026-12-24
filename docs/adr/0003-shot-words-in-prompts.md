@@ -235,6 +235,46 @@ its box ending above the band, still measures a head too small, and a
 memory made by one such box stands while only truncated boxes follow. Both
 wait for a head source.
 
+Update (2026-12-24): a person the bottom of the picture cuts is never seen
+whole, so nothing is measured or remembered, and the fill rule framed the
+whole visible body at every size. On the speaker of the Mac run of
+2026-10-24, cut at about the knees in a box 0.35 of the frame high, the
+Close was 0.38 of the frame high with the head 8% down, and the Medium 0.58
+high with the head 40% down. Draft pull request #6 answered this with an
+assumed head. That rule is now here, on the bands and the memory of
+2026-12-22 instead of the draft's own.
+
+- A person box that reaches into the bottom 3% band, with nothing measured
+  or remembered, is read as showing `V` head heights from the crown down:
+  3 (crown to waist) when it is tall enough in pixels to stand, and
+  `clamp(1.875 * pixel aspect, 1.6, 3)` when it is squat. Close, Medium
+  close and Medium are cut from the crown on the head `b.h / V`, never
+  below the box. On that speaker: Close at the 4x ceiling (marked
+  limited), Medium close 0.285 and Medium 0.38 of the frame high, the crown
+  at each preset's headroom. Full keeps the fill rule: its cut line, the
+  feet, is outside the picture.
+- The order is measured, remembered, assumed, fill rule. A lectern, and a
+  whole person whose feet reach into the band, are framed as before.
+- The shot's memory averages `V` over the boxes that can be guessed (cut by
+  the bottom band, crown clear of the top band, clear of 1% at either
+  side) with the weights of the head: a first box counts for no more than
+  any other, and a second with the arms out moves an old count an eighth
+  of the way. The stored count frames every box of the shot that the
+  bottom cuts, so a walk to the side of the picture or a crown bobbing at
+  its top keeps one rule.
+- The draft tested the bottom edge at 1% and widened it to 3% only after a
+  first box at the edge, so the box of the 2026-12-22 update, ending 1.5%
+  short, passed as a whole body from a shot's first frame; and it seeded
+  `V` from the first box under the 5 s half-life alone. Neither is carried
+  over.
+
+What remains: the assumed head is bounded, not right. A person cut at the
+knees shows more than crown to waist, so their shots come out looser than
+their sizes, never tighter; a chest-up box in profile, narrower than its
+shoulders, comes out tighter. The constants are inferred and have not been
+seen on footage. And a remembered head still comes first: the memory made
+by one box ending above the band (above) sizes the cut boxes that follow.
+
 An object prompt keeps the fill rule even when people-first matching
 answers it with the person holding the object: "guitar close-up" frames the
 guitarist's whole box with the fill rule, as before this change, rather
@@ -339,3 +379,8 @@ query, notices included.
    OWLv2 takes the person threshold and a longer phrase ("worship leader",
    "bass player") the object threshold; either may be better served by a
    role with a benchmarked phrase.
+10. The assumed head for a person the bottom of the picture cuts (update of
+    2026-12-24): reading such a box as crown to waist, 3 head heights, and
+    a squat one as fewer by its pixel aspect (times 1.875, down to 1.6);
+    the 1% side margin; Full keeping the fill rule; and a remembered head
+    always coming first. None of these numbers has been seen on footage.
