@@ -3,6 +3,7 @@
 use super::*;
 
 mod sidecar;
+mod tiles;
 
 /// The smallest valid config.
 const MINIMAL: &str = r#"
@@ -40,6 +41,31 @@ fn minimal_config_fills_every_default() {
     assert_eq!(c.tracker, TemplateTrackerConfig::default());
     assert_eq!(c.framing, FramerConfig::default());
     assert_eq!(c.frame_period(), Duration::from_secs_f64(1.0 / 30.0));
+}
+
+#[test]
+fn the_tracker_remembers_as_far_back_as_the_oldest_answer_applied() {
+    // By default answers up to 3 s old are applied, so 3.5 s are kept.
+    let c = minimal();
+    assert_eq!(c.tracker.history_s, 2.5, "the tracker's own default");
+    assert_eq!(c.tracker_config().history_s, 3.5);
+    let quick = format!("{MINIMAL}\n[discovery]\nmax_result_age_s = 1.0\n");
+    let c = StudioConfig::parse(&quick, false).unwrap();
+    assert_eq!(c.tracker_config(), TemplateTrackerConfig::default());
+    // A slow detector whose answers are applied up to 5 s late.
+    let slow = format!("{MINIMAL}\n[discovery]\nmax_result_age_s = 5.0\n");
+    let c = StudioConfig::parse(&slow, false).unwrap();
+    assert_eq!(c.tracker.history_s, 2.5, "the file's value is kept as set");
+    assert_eq!(c.tracker_config().history_s, 5.5);
+    // Switched off stays off, and the keys are ordinary tracker keys.
+    let off = format!("{slow}\n[tracker]\nhistory_s = 0\ncatch_up_steps = 6\n");
+    let c = StudioConfig::parse(&off, false).unwrap();
+    c.validate().unwrap();
+    assert_eq!(c.tracker_config().history_s, 0.0);
+    assert_eq!(c.tracker_config().catch_up_steps, 6);
+    let bad = format!("{MINIMAL}\n[tracker]\nhistory_s = 11\n");
+    let problems = StudioConfig::parse(&bad, false).unwrap().validate();
+    assert!(problems.unwrap_err().to_string().contains("history_s"));
 }
 
 #[test]
@@ -172,6 +198,63 @@ fn the_store_floor_admits_person_scored_detections() {
 }
 
 #[test]
+fn a_subject_without_a_tracker_outlasts_the_detectors_cadence() {
+    let window = |c: &StudioConfig| c.store_config().unwrap().lost_after_untracked;
+    // Asked every second, results up to three seconds old: the gap between
+    // two results can reach six seconds, above the three of both the
+    // store's default and `max_undetected_s`.
+    let store_default = ac_subjects::StoreConfig::default().lost_after_untracked;
+    assert_eq!(minimal().discovery.max_undetected(), store_default);
+    assert_eq!(window(&minimal()), Duration::from_secs(6));
+    // A slower or later detector widens it.
+    let mut c = minimal();
+    c.discovery.rate_hz = 0.25;
+    assert_eq!(window(&c), Duration::from_secs(7));
+    c.discovery.max_result_age_s = 5.0;
+    assert_eq!(window(&c), Duration::from_secs(10));
+    // So does the operator's own measure of "undetected", which is what
+    // covers sources taking turns on one detector.
+    let mut c = minimal();
+    c.discovery.max_undetected_s = 12.0;
+    assert_eq!(window(&c), Duration::from_secs(12));
+    // Fast settings never narrow it below the store's default.
+    c.discovery.rate_hz = 10.0;
+    c.discovery.max_result_age_s = 0.5;
+    c.discovery.max_undetected_s = 0.5;
+    assert_eq!(window(&c), store_default);
+    // `lost_after_s` is a floor too.
+    c.subjects.lost_after_s = 20.0;
+    assert_eq!(window(&c), Duration::from_secs(20));
+    c.validate().unwrap();
+}
+
+#[test]
+fn a_bad_discovery_table_is_reported_not_panicked_on() {
+    for (rate, age) in [(0.0, 2.0), (-1.0, 2.0), (f64::NAN, 2.0), (1.0, f64::NAN)] {
+        let mut c = minimal();
+        c.discovery.rate_hz = rate;
+        c.discovery.max_result_age_s = age;
+        // The store config is still built: the problem is discovery's.
+        c.store_config().unwrap();
+        let problems = c.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("discovery.")),
+            "{rate} {age}: {problems:?}"
+        );
+    }
+    for undetected in [-1.0, f64::NAN, f64::INFINITY] {
+        let mut c = minimal();
+        c.discovery.max_undetected_s = undetected;
+        c.store_config().unwrap();
+        let problems = c.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("max_undetected_s")),
+            "{undetected}: {problems:?}"
+        );
+    }
+}
+
+#[test]
 fn json_configs_parse_too() {
     let json = r#"{"sources": [{"id": "a", "kind": "synthetic", "width": 64, "height": 36, "fps": 25}],
                    "detector": {"kind": "synthetic"}}"#;
@@ -244,6 +327,7 @@ fn invalid_values_are_rejected_with_a_message() {
                     use_coreml: None,
                     people_first: None,
                     person_threshold: Some(1.5),
+                    tiles: None,
                 }
             }),
         ),
@@ -418,13 +502,13 @@ name = "Speaker"
 prompt = "speaker upper body"
 
 [[queries]]
-name = "Organ"
-prompt = "the organist"
+name = "Puppets"
+prompt = "the puppeteer"
 
 [lexicon]
 roles = [{ word = "worship leader", phrase = "a person singing" }]
 shots = [{ phrase = "cowboy", sizes = ["medium"] }, { phrase = "upper body", sizes = ["medium"] }]
-person_words = ["organist"]
+person_words = ["puppeteer"]
 "#,
     );
     c.validate().unwrap();

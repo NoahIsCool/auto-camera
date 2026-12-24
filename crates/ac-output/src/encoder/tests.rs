@@ -1,8 +1,12 @@
 //! Unit tests for the encoder paths that fail before or without ffmpeg
-//! (the real encodes live in `tests/ffmpeg.rs` and `tests/lifecycle.rs`).
+//! (the real encodes live in `tests/ffmpeg.rs` and `tests/lifecycle.rs`),
+//! and, in `hung_drive`, for an encoder whose recording's drive does not
+//! answer, which needs the crate's own seam for the size function.
 
 use super::*;
-use std::path::PathBuf;
+
+#[cfg(unix)]
+mod hung_drive;
 
 /// A config whose ffmpeg cannot exist, for paths that fail before spawn.
 fn config() -> OutputConfig {
@@ -41,29 +45,29 @@ fn start_reports_missing_ffmpeg() {
 }
 
 #[test]
-fn start_refuses_missing_directory_or_existing_file() {
+fn a_start_that_fails_before_ffmpeg_runs_touches_no_file_or_folder() {
+    // ffmpeg is missing: the recording's folder is not made and an
+    // existing file is neither touched nor given a sibling.
+    let folder = std::env::temp_dir().join(format!("ac-output-unmade-{}", std::process::id()));
     let missing = OutputConfig {
-        record_path: Some(PathBuf::from("/nonexistent-ac-output-dir/program.mp4")),
+        record_path: Some(folder.join("program.mp4")),
         ..config()
     };
     let err = ProgramEncoder::start(missing).unwrap_err();
-    assert!(
-        matches!(&err, OutputError::InvalidConfig(m) if m.contains("does not exist")),
-        "{err:?}"
-    );
-    let existing = std::env::temp_dir().join(format!("ac-output-exists-{}", std::process::id()));
+    assert!(matches!(err, OutputError::FfmpegNotFound(_)), "{err:?}");
+    assert!(!folder.exists());
+    let existing =
+        std::env::temp_dir().join(format!("ac-output-exists-{}.mp4", std::process::id()));
     std::fs::write(&existing, b"keep me").unwrap();
     let err = ProgramEncoder::start(OutputConfig {
         record_path: Some(existing.clone()),
         ..config()
     })
     .unwrap_err();
+    assert!(matches!(err, OutputError::FfmpegNotFound(_)), "{err:?}");
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+    assert!(!record_path::numbered(&existing, 2).exists());
     std::fs::remove_file(&existing).unwrap();
-    assert!(
-        matches!(&err, OutputError::InvalidConfig(m) if m.contains("refusing to overwrite")),
-        "{err:?}"
-    );
 }
 
 #[test]
@@ -73,15 +77,6 @@ fn a_missing_ffmpeg_cannot_encode() {
         &config().ffmpeg,
         EncoderChoice::VideoToolbox
     ));
-}
-
-#[test]
-fn relative_record_path_in_current_directory_is_allowed() {
-    let c = OutputConfig {
-        record_path: Some(PathBuf::from("ac-output-relative-never-written.mp4")),
-        ..config()
-    };
-    check_record_path(&c).unwrap();
 }
 
 #[test]

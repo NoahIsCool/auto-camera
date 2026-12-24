@@ -220,6 +220,10 @@ pub struct EngineCore {
     /// One detector process serves every source, one pass at a time (the
     /// sidecar): the studio keeps one request in flight in all.
     shared_detector: bool,
+    /// The detector's passes also look at tiles
+    /// ([`DetectorSettings::looks_at_tiles`](crate::config::DetectorSettings::looks_at_tiles)),
+    /// for the snapshot.
+    detector_tiles: bool,
     /// Framing tuning for new shots.
     framing: FramerConfig,
     /// Monitor and tile rendering.
@@ -306,7 +310,7 @@ impl EngineCore {
                 vision: SourceVision::new(
                     id.clone(),
                     store,
-                    config.tracker.clone(),
+                    config.tracker_config(),
                     config.discovery.max_undetected(),
                 )?,
                 id,
@@ -351,6 +355,7 @@ impl EngineCore {
             prompts: PromptReader::of(config),
             discovery: config.discovery,
             shared_detector: config.detector.is_shared(),
+            detector_tiles: config.detector.looks_at_tiles(),
             framing: config.framing,
             monitors: config.monitors,
             catalog: Catalog::new(),

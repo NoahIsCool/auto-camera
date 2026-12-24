@@ -237,7 +237,9 @@ pub enum PassOutcome {
     TimedOut,
 }
 
-/// Discovery counters of one source, and whether its detector is ready.
+/// Discovery counters of one source, whether its detector is ready, how
+/// long the source has gone without an applied result, and the limits its
+/// passes are held to.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DiscoveryStats {
     /// The detector is still loading (a CoreML compile can take minutes):
@@ -264,6 +266,23 @@ pub struct DiscoveryStats {
     pub last_error: Option<String>,
     /// How the newest request ended; `None` before the first did.
     pub last_outcome: Option<PassOutcome>,
+    /// Master-clock time since which the source has wanted detection
+    /// results and none was applied: the tick on which its passes became
+    /// wanted (its detector ready and its first request ended, at least
+    /// one prompt, the source delivering), or the later tick that applied
+    /// the newest result. `None` while no passes are wanted. A start time
+    /// rather than a count, so a reader that samples snapshots (the
+    /// detector alarm, [`crate::alarms`]) sees how long detection has gone
+    /// without a result without seeing every tick.
+    pub waiting_since: Option<Duration>,
+    /// The shortest time between two requests (`1 / discovery.rate_hz`),
+    /// as configured; zero before the first tick and without a detector.
+    pub interval: Duration,
+    /// The oldest a result's frame may be for the result to be applied
+    /// (`discovery.max_result_age_s`), as configured: a pass that takes
+    /// longer than this has its result dropped as stale. Zero before the
+    /// first tick and without a detector.
+    pub max_result_age: Duration,
 }
 
 /// One source's health.
@@ -329,8 +348,25 @@ pub enum OutputState {
     Stopping,
     /// Finished cleanly; the stats are final.
     Finished,
-    /// Failed to start or exited with an error.
+    /// Failed to start or exited with an error. While
+    /// [`OutputView::restart`] is set the engine starts it again by
+    /// itself.
     Failed(String),
+}
+
+/// The automatic restart of an output that stopped by itself in the
+/// middle of a show (see [`crate::output::restart`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRestart {
+    /// Which restart this is since the output last ran well: 1 for the
+    /// first.
+    pub attempt: u32,
+    /// Why the output stopped last: ffmpeg's last error, or why the last
+    /// restart could not start. The stream key is redacted.
+    pub error: String,
+    /// Engine time until the encoder is started again; `None` once that
+    /// start is under way and while the restarted encoder runs.
+    pub retry_in: Option<Duration>,
 }
 
 /// Whether the machine is held awake for the output session (macOS
@@ -347,7 +383,9 @@ pub enum KeepAwakeState {
     /// for the whole run.
     HeldByCaller,
     /// The session is live but not held awake, and why: another platform,
-    /// or `caffeinate` could not start or ended early.
+    /// or `caffeinate` could not start or did not last. Where there is a
+    /// `caffeinate`, the hold is taken again while the session is live, so
+    /// this then turns back to [`KeepAwakeState::Held`].
     NotHeld(String),
 }
 
@@ -358,8 +396,28 @@ pub struct OutputView {
     pub state: OutputState,
     /// RTMP URL with the stream key redacted.
     pub rtmp_url: Option<String>,
-    /// Recording path.
+    /// The recording: the path asked for while the session starts, and
+    /// from then on the file really recorded to, which is a numbered
+    /// sibling (`show-2.mp4`) when the name asked for existed already.
     pub record_path: Option<PathBuf>,
+    /// Why the recording stopped while the stream goes on, in the
+    /// operator's words ("the disk is full"): ffmpeg gave the file up and
+    /// writes it no more this session, so [`Self::record_path`] holds only
+    /// what was recorded until then. `None` while the recording is written
+    /// and for a session that does not record; kept after the session ends,
+    /// until the next start.
+    pub recording_failed: Option<String>,
+    /// The automatic restart under way: set when an output that had been
+    /// running stops by itself, while the engine waits to start it again
+    /// (`state` is `Failed`), starts it (`Starting`) and until the
+    /// restarted encoder has run for
+    /// [`RECOVERED_AFTER`](crate::output::restart::RECOVERED_AFTER)
+    /// (`Running`). `None` otherwise: also for a start that fails at once,
+    /// which is not retried, after the operator's Stop, which cancels a
+    /// restart that waits or is being started, and in the last snapshot
+    /// of an engine whose thread died ([`EngineSnapshot::fatal`]), where
+    /// nobody is left to restart it.
+    pub restart: Option<OutputRestart>,
     /// Encoder statistics (final once finished).
     pub stats: Option<EncoderStats>,
     /// Program audio pacing, when the output carries audio.
@@ -376,6 +434,26 @@ pub struct OutputView {
     pub frames_pushed: u64,
     /// Whether the machine is held awake for the session.
     pub keep_awake: KeepAwakeState,
+}
+
+impl OutputView {
+    /// True while the output's session is the operator's to lose: it is
+    /// starting or running, or it stopped by itself and the engine is
+    /// about to start it again ([`Self::restart_pending`]). A finishing
+    /// output (`Stopping`) is already ending. This says nothing of the
+    /// engine: in the last snapshot of one that has stopped, nothing is
+    /// live whatever the state reads ([`EngineSnapshot::running`]).
+    pub fn live(&self) -> bool {
+        matches!(self.state, OutputState::Starting | OutputState::Running) || self.restart_pending()
+    }
+
+    /// True while the output is down but not over: the encoder died in
+    /// the middle of a show and the engine waits to start it again. The
+    /// session is still the operator's, so nothing may treat the output
+    /// as idle.
+    pub fn restart_pending(&self) -> bool {
+        matches!(self.state, OutputState::Failed(_)) && self.restart.is_some()
+    }
 }
 
 /// Master-clock timing.
@@ -403,7 +481,10 @@ pub struct EngineSnapshot {
     pub running: bool,
     /// Why the engine stopped, when it did not stop on request: the engine
     /// thread panicked (the message says where). Sources were stopped and
-    /// the encoder finished on the way out, but nothing is on air.
+    /// the encoder finished on the way out, but nothing is on air, and
+    /// nothing will be: the snapshot that carries this is the last, so its
+    /// output announces no restart ([`OutputView::restart`] is `None`) and
+    /// holds nothing awake.
     pub fatal: Option<String>,
     /// Shots in display order.
     pub shots: Vec<ShotView>,
@@ -444,6 +525,13 @@ pub struct EngineSnapshot {
     /// sidecar), so a source's request can wait behind another source's
     /// pass or a restart of that process.
     pub shared_detector: bool,
+    /// The detector's passes also look at magnified tiles of a wide
+    /// picture (OWLv2 with `detector.tiles` on, which the Settings switch
+    /// "Look closer for small or far-away subjects" turns off), about
+    /// three looks instead of one. The detector alarms read it: with it
+    /// set, that switch is the first thing they tell the operator to try
+    /// against a slow detector ([`crate::alarms`]).
+    pub detector_tiles: bool,
     /// The detector sidecar's host, when the detector is one: what it is
     /// doing (with the reason it is down), its process, what its hello
     /// named, and its counters since the engine started, restarts among

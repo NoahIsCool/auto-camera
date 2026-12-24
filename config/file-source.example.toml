@@ -115,7 +115,7 @@ prompt = "drummer wide"
 # roles = [{ word = "worship leader", phrase = "a person singing", needs = "action" }]
 # shots = [{ phrase = "cowboy", sizes = ["medium"] },
 #          { phrase = "upper body", sizes = ["medium"] }]
-# person_words = ["organist"]
+# person_words = ["puppeteer"]
 
 [detector]
 kind = "owl"
@@ -124,20 +124,33 @@ kind = "owl"
 model = "../models/owlv2-split-onnx/detector.onnx"
 text_encoder = "../models/owlv2-split-onnx/text_encoder.onnx"
 tokenizer = "../models/owlv2-split-onnx/tokenizer.json"
-# Detections are whole people: each pass also looks for "a person" and for
-# the object each prompt names ("a guitar", "a lectern"), and a prompt picks
-# the people holding its object (crates/ac-vision/README.md, "Prompts").
+# People first: each pass also looks for "a person" and for
+# the object each prompt names ("a guitar", "a lectern"), and a prompt about
+# people picks the people holding its object (crates/ac-vision/README.md,
+# "Prompts"). A prompt about a thing ("a guitar", "the lectern") frames the
+# thing itself, with or without anyone at it.
 # Objects need this score. Prompts that only describe people ("a person",
 # "a woman", "a person speaking") use person_threshold (0.15) instead, and
 # the subject store's floor follows it unless [subjects] min_score is set.
 score_threshold = 0.3
-# CoreML on Apple Silicon (the default): about 0.2 s per pass after a
-# compile of a few minutes on first use, cached next to the model.
+# CoreML on Apple Silicon (the default): about 0.2 s per look at the picture
+# after a compile of a few minutes on first use, cached next to the model.
 use_coreml = true
+# Look closer. The model sees the whole picture squeezed into a square, where
+# someone far from the camera or a small object is only a few dots. With
+# "auto" (also when this line is missing) a pass looks at the whole picture
+# and then at enlarged, overlapping parts of a wide one, and finds them
+# (crates/ac-vision/README.md, "Tiles"). That is three looks per pass for a
+# 16:9 picture instead of one, so a pass takes about three times as long.
+# "off" looks at the whole picture only. Settings… in the window has the
+# same switch.
+tiles = "auto"
 
 [discovery]
-# OWLv2 base takes about 0.2 s per frame on CoreML and 2 s on an Apple CPU;
-# the tracker fills the gaps.
+# OWLv2 base takes about 0.2 s per look on CoreML and 2 s on an Apple CPU, and
+# a pass is three looks with tiles = "auto" above; the tracker fills the gaps.
+# A pass that takes longer than max_result_age_s is dropped as stale, which
+# three looks on a CPU do: turn tiles off there.
 rate_hz = 1.0
 max_result_age_s = 3.0
 

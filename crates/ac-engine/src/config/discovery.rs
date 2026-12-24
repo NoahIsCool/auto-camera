@@ -19,12 +19,20 @@ pub struct DiscoverySettings {
     /// Detector runs per second per source, at most.
     pub rate_hz: f64,
     /// Results computed on a frame older than this (relative to the newest
-    /// frame of the source) are dropped, in seconds.
+    /// frame of the source) are dropped, in seconds. An answer is one pass
+    /// old when it arrives, and a pass is up to three looks of the model
+    /// (`detector.tiles`), so the default leaves room for a second and a
+    /// half per pass; the tracker brings a subject from the answer's frame
+    /// to the present (`tracker.history_s` is kept long enough for this).
     pub max_result_age_s: f64,
     /// A request without an answer after this long is abandoned, in seconds.
     pub timeout_s: f64,
     /// A subject the detector has not seen for this long (relative to the
     /// newest detection) is no longer kept alive by its tracker, in seconds.
+    /// Where a source's passes are further apart than this allows for
+    /// (sources taking turns on one model), a subject is kept until three
+    /// passes in a row have missed it, for at most four times this long
+    /// ([`SourceVision`](crate::vision::SourceVision)).
     pub max_undetected_s: f64,
 }
 
@@ -32,7 +40,7 @@ impl Default for DiscoverySettings {
     fn default() -> Self {
         Self {
             rate_hz: 1.0,
-            max_result_age_s: 2.0,
+            max_result_age_s: 3.0,
             timeout_s: 10.0,
             max_undetected_s: 3.0,
         }

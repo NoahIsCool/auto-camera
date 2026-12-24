@@ -5,11 +5,21 @@
 //! returned events. After every step the model checks that:
 //!
 //! * every created id is new and larger than all earlier ones;
-//! * no protected subject is ever retired, and pinned or hidden subjects are
-//!   never expired or evicted;
-//! * the store never exceeds its capacity;
+//! * no protected subject is ever retired, pinned subjects are never
+//!   expired, evicted or displaced, hidden subjects are never evicted or
+//!   displaced, the bound on set-aside subjects retires only subjects
+//!   that were set aside, and only a subject seen once, without a tracker
+//!   and not retained, is retired as unconfirmed;
+//! * one look takes nobody's slot: a detection batch displaces a subject,
+//!   or evicts a lost one that is still expected back, only for a thing
+//!   an earlier batch had seen, whose subject is confirmed from the start;
+//! * the store never exceeds its capacity: a detection batch never takes
+//!   the slots in use above `max_subjects` (nor above what the operator
+//!   left them at), at most `max_subjects` subjects are set aside after a
+//!   batch or a tick, and never more than twice `max_subjects` are live;
 //! * tracker start/stop events follow the protocol and agree with the
-//!   records (a tracker runs exactly while its subject is tracking);
+//!   records (a tracker runs only while its subject is tracking, and
+//!   whenever it is unless its last start was reported as failed);
 //! * the live set and display order match the events;
 //!
 //! and finally that replaying the same calls yields the same events.
@@ -68,6 +78,8 @@ enum Op {
     Reacquire(u32, u8, u8),
     /// Remove a query.
     RemoveQuery(usize),
+    /// The engine could not start a subject's tracker.
+    TrackerFailed(u32),
 }
 
 /// A box on a coarse grid so that random boxes often overlap.
@@ -92,6 +104,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (1u32..12, any::<bool>()).prop_map(|(id, on)| Op::Hide(id, on)),
         1 => (1u32..12, 0u8..12, 0u8..5).prop_map(|(id, c, j)| Op::Reacquire(id, c, j)),
         1 => (0..QUERIES.len()).prop_map(Op::RemoveQuery),
+        2 => (1u32..12).prop_map(Op::TrackerFailed),
     ]
 }
 
@@ -106,6 +119,8 @@ struct Model {
     live: BTreeSet<SubjectId>,
     /// Ids whose tracker runs.
     running: BTreeSet<SubjectId>,
+    /// Tracking ids whose last tracker start was reported as failed.
+    failed: BTreeSet<SubjectId>,
     /// Current protected set.
     protected: HashSet<SubjectId>,
 }
@@ -169,14 +184,26 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
             .reacquire(SubjectId(*id), cell(*c, *j), ms(model.now))
             .unwrap_or_default(),
         Op::RemoveQuery(q) => store.remove_query(&QueryId(QUERIES[*q].into())),
+        Op::TrackerFailed(id) => {
+            let id = SubjectId(*id);
+            store.tracker_failed(id);
+            // The store emits nothing: no tracker runs that could be
+            // stopped. An id that is not live is ignored.
+            if model.running.remove(&id) {
+                model.failed.insert(id);
+            }
+            Vec::new()
+        }
     }
 }
 
-/// Checks `events` against the model and the store, updating the model.
+/// Checks the `events` that `op` returned against the model and the store
+/// (`before` is the store as it was before `op`), updating the model.
 fn check(
     store: &SubjectStore,
     model: &mut Model,
     before: &SubjectStore,
+    op: &Op,
     events: &[StoreEvent],
 ) -> Result<(), TestCaseError> {
     for event in events {
@@ -190,18 +217,58 @@ fn check(
             }
             StoreEvent::Retired { reason, .. } => {
                 prop_assert!(!model.protected.contains(&id), "protected {id:?} retired");
-                if matches!(reason, RetireReason::Expired | RetireReason::Evicted) {
-                    let rec = before.record(id).expect("retired subject was live");
-                    prop_assert!(
-                        !rec.subject.pinned && !rec.hidden,
-                        "retained {id:?} retired"
-                    );
+                let rec = before.record(id).expect("retired subject was live");
+                match reason {
+                    // A hidden subject that stayed lost expires like any other.
+                    RetireReason::Expired => {
+                        prop_assert!(!rec.subject.pinned, "pinned {id:?} expired");
+                        prop_assert!(rec.confirmed, "{id:?}, seen once, was waited for");
+                    }
+                    RetireReason::Evicted => {
+                        prop_assert!(
+                            !rec.subject.pinned && !rec.hidden,
+                            "retained {id:?} retired"
+                        );
+                        // Lost before the batch, or by it for want of a
+                        // second look.
+                        prop_assert!(
+                            !rec.is_tracking() || (rec.is_untracked() && !rec.confirmed),
+                            "{id:?} was not lost"
+                        );
+                    }
+                    RetireReason::Displaced => {
+                        prop_assert!(
+                            !rec.subject.pinned && !rec.hidden,
+                            "retained {id:?} retired"
+                        );
+                    }
+                    RetireReason::HiddenOverflow => {
+                        prop_assert!(rec.is_set_aside(), "{id:?} was not set aside");
+                    }
+                    RetireReason::Unconfirmed => {
+                        prop_assert!(
+                            !rec.subject.pinned && !rec.hidden,
+                            "retained {id:?} retired"
+                        );
+                        prop_assert!(!rec.confirmed, "{id:?} was seen twice");
+                        prop_assert!(
+                            matches!(op, Op::Tick { .. }),
+                            "{id:?} was not given its time"
+                        );
+                    }
+                    RetireReason::QueryRemoved => {}
                 }
                 prop_assert!(!model.running.contains(&id), "tracker left running");
                 prop_assert!(model.live.remove(&id));
+                model.failed.remove(&id);
+            }
+            StoreEvent::Lost { .. } => {
+                prop_assert!(model.live.contains(&id), "event for dead {id:?}");
+                model.failed.remove(&id);
             }
             StoreEvent::NeedsTrackerStart { .. } => {
                 model.running.insert(id);
+                model.failed.remove(&id);
             }
             StoreEvent::NeedsTrackerStop { .. } => {
                 prop_assert!(model.running.remove(&id), "stop without start");
@@ -209,7 +276,47 @@ fn check(
             _ => prop_assert!(model.live.contains(&id), "event for dead {id:?}"),
         }
     }
-    prop_assert!(store.len() <= store.config().max_subjects);
+    let cap = store.config().max_subjects;
+    prop_assert!(store.len() <= 2 * cap, "{} live", store.len());
+    if matches!(op, Op::Detect { .. } | Op::Tick { .. }) {
+        let aside = store.records().filter(|r| r.is_set_aside()).count();
+        prop_assert!(aside <= cap, "{aside} set aside");
+    }
+    if let Op::Detect { lag_ms, .. } = op {
+        // Admission fills free slots and replaces; it never adds beyond.
+        let allowed = cap.max(before.slots_used());
+        prop_assert!(
+            store.slots_used() <= allowed,
+            "{} slots",
+            store.slots_used()
+        );
+        // One look takes nobody's slot: for every subject the batch
+        // displaced, and every lost one it evicted while that was still
+        // expected back, it admitted one for a thing seen before.
+        let pts = Duration::from_millis(model.now.saturating_sub(*lag_ms));
+        let grace = store.config().reidentify_within;
+        let kept = |id: SubjectId| {
+            let rec = before.record(id).expect("retired subject was live");
+            let expected = |since: Duration| pts.saturating_sub(since) < grace;
+            rec.confirmed && rec.lost_since.is_some_and(expected)
+        };
+        let taken = events.iter().filter(|e| match **e {
+            StoreEvent::Retired { id, reason } => match reason {
+                RetireReason::Displaced => true,
+                RetireReason::Evicted => kept(id),
+                _ => false,
+            },
+            _ => false,
+        });
+        let seen_before = events.iter().filter(|e| {
+            let confirmed = |id| store.record(id).is_some_and(|r| r.confirmed);
+            matches!(**e, StoreEvent::Created { id, .. } if confirmed(id))
+        });
+        prop_assert!(
+            taken.count() <= seen_before.count(),
+            "a slot was taken by one look: {events:?}"
+        );
+    }
     let ids: Vec<SubjectId> = store.subjects().map(|s| s.id).collect();
     prop_assert!(ids.windows(2).all(|w| w[0] < w[1]), "display order");
     prop_assert_eq!(
@@ -217,8 +324,9 @@ fn check(
         model.live.clone()
     );
     for rec in store.records() {
+        let failed = model.failed.contains(&rec.id());
         prop_assert_eq!(rec.tracker_running, model.running.contains(&rec.id()));
-        prop_assert_eq!(rec.tracker_running, rec.is_tracking());
+        prop_assert_eq!(rec.is_tracking(), rec.tracker_running || failed);
     }
     Ok(())
 }
@@ -243,7 +351,7 @@ proptest! {
         for op in &ops {
             let before = store.clone();
             let events = apply(&mut store, &mut model, op);
-            check(&store, &mut model, &before, &events)?;
+            check(&store, &mut model, &before, op, &events)?;
             log.push(events);
         }
         let mut replay = fresh();

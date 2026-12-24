@@ -237,3 +237,27 @@ fn the_readiness_check_accepts_a_show_file() {
     assert_eq!(found.warnings().count(), 1, "the studio file's schema key");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_file_with_a_broken_stream_address_is_named_without_its_key() {
+    let dir = temp_dir("secret");
+    let path = dir.join("studio.toml");
+    let broken = format!("{STUDIO}\n[output]\nrtmp_url = \"rtmp://live.example.com/app/sk-4242\n");
+    std::fs::write(&path, broken).unwrap();
+    let show = dir.join("sunday.show.toml");
+    std::fs::write(&show, show_over("studio.toml")).unwrap();
+    for file in [&path, &show] {
+        let shown = match StudioConfig::load_with_warnings(file) {
+            Err(e @ ConfigError::Parse { .. }) => format!("{e} {e:?}"),
+            other => panic!("{other:?}"),
+        };
+        assert!(shown.contains("studio.toml"), "{shown}");
+        assert!(shown.contains("line 20"), "{shown}");
+        assert!(!shown.contains("sk-4242"), "{shown}");
+        assert!(!shown.contains("live.example"), "{shown}");
+        let found = readiness::check_file(file, &AllThere);
+        let listed = format!("{:?}", found.findings);
+        assert!(!listed.contains("sk-4242"), "{listed}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

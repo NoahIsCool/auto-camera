@@ -452,6 +452,23 @@ pub fn output_state(state: &OutputState) -> String {
     }
 }
 
+/// The output's state for the Output panel: the lifecycle word, or, for an
+/// output that stopped by itself and is being started again, when the next
+/// try comes. The reason it stopped is the alarm's to give.
+pub fn output_status(out: &ac_engine::OutputView) -> String {
+    match (&out.state, &out.restart) {
+        (OutputState::Failed(_), Some(restart)) => match restart.retry_in {
+            Some(wait) => format!(
+                "stopped · starting again in {} s (try {})",
+                wait.as_secs_f64().ceil(),
+                restart.attempt
+            ),
+            None => format!("starting again… (try {})", restart.attempt),
+        },
+        (state, _) => output_state(state),
+    }
+}
+
 /// Encoder statistics, one fact per line.
 pub fn encoder_lines(stats: &EncoderStats) -> Vec<String> {
     let p = &stats.progress;

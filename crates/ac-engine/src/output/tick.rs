@@ -37,7 +37,8 @@ impl OutputController {
     /// pacer; see [`AudioPacer::plan`]). `skipped` ticks were skipped just
     /// before this one; the encoder is owed a repeated frame for each, and
     /// they count as pushed, so the encoded timeline and the audio target
-    /// stay on the master clock.
+    /// stay on the master clock. They also count as engine time for a
+    /// restart that waits (see `restart`), encoder or not.
     pub fn push(
         &mut self,
         frame: &VideoFrame,
@@ -45,6 +46,7 @@ impl OutputController {
         behind: Duration,
         skipped: u64,
     ) {
+        self.ticks += skipped;
         let Some(encoder) = &self.encoder else {
             return;
         };
@@ -74,6 +76,8 @@ impl OutputController {
             state: self.state.clone(),
             rtmp_url: self.rtmp_url.as_deref().map(ac_output::config::redact_url),
             record_path: self.record_path.clone(),
+            recording_failed: self.recording_failed.clone(),
+            restart: self.restart_view(),
             stats: self
                 .encoder
                 .as_ref()

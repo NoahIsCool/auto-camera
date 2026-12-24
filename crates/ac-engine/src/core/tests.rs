@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ac_core::{Preset, QueryId, Rect, ShotId, ShotSize, SourceId, SubjectId, TrackState};
+use ac_core::{Extent, Preset, QueryId, Rect, ShotId, ShotSize, SourceId, SubjectId, TrackState};
 use ac_director::{ContentProfile, DirectorMode};
 use ac_media::{SourceInfo, SourceState, VideoFrame};
 use ac_sources::{SourceConfig, SyntheticPattern};
@@ -30,6 +30,7 @@ mod shared;
 mod switching;
 mod trace;
 mod vision;
+mod waiting;
 
 /// Source and output width.
 const W: u32 = 320;
@@ -134,6 +135,29 @@ impl Rig {
     fn with_detector(mut self, d: impl Detector + 'static) -> Self {
         self.detector = Box::new(d);
         self
+    }
+
+    /// Stops the picture on its first frame, where the subjects stand
+    /// apart, and has the detector find them where they stand in it. The
+    /// pattern's subjects otherwise slide through each other every few
+    /// seconds, which no tracker follows; here every subject keeps its
+    /// tracker and its number, and every shot settles and stays steady.
+    fn standing_still(mut self) -> Self {
+        let still = self.pattern.frame(&cam(), 0);
+        let truth = self.pattern.ground_truth(still.pts);
+        self.still = Some(still);
+        let found = move |_: &VideoFrame, queries: &[PromptQuery]| {
+            let all = queries.iter().flat_map(|q| {
+                truth.iter().map(|g| Detection {
+                    query: q.id.clone(),
+                    bbox: g.bbox,
+                    score: 0.9,
+                    extent: Extent::Object,
+                })
+            });
+            Ok(all.collect())
+        };
+        self.with_detector(ScriptedDetector::from_fn("still-ground-truth", found))
     }
 
     /// The frame the source delivers now.

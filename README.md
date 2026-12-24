@@ -6,6 +6,10 @@ source, every subject gets smoothly framed virtual shots, and an operator
 (A/B) setup. Program goes out as an RTMP stream and a local MP4 recording from
 one encode.
 
+To set up a Mac and run a show, read
+[`docs/install-mac.md`](docs/install-mac.md): it is the short guide, and
+everything in it is done in the window. This README is the reference.
+
 Status: rebuild in progress. The full pipeline runs end to end on synthetic
 and file sources: discovery, tracking, framing, switching, the director,
 compositing and output, driven by a native operator window or headless.
@@ -18,18 +22,58 @@ Design decisions live in [`docs/adr/`](docs/adr/); the runtime architecture
 On a Mac set up with `scripts/install-mac.sh`, from the repository root:
 
 ```sh
-# 1. Make your studio once: a video file, or your cameras.
-cp config/file-source.example.toml config/show.toml   # then set `path` to your video
-# cp config/capture.example.toml config/show.toml     # cameras: see "Cameras and capture devices"
-
-# 2. Check it, then run it.
-cargo run --release -p auto-camera --features onnx,coreaudio -- --check
 cargo run --release -p auto-camera --features onnx,coreaudio
 ```
 
 With no `--config`, the app opens `config/show.toml` (not in git: each
-machine has its own). If it is missing, the app says how to make one and
-stops; it never falls back to the demo. The first run after a build spends
+machine has its own), wherever it is started from: in the working folder
+when the studio or the example configs are there, else in the checkout
+the app was built in, which it then makes its working folder (and says so
+on stderr and in the log), so the Finder, the Dock and a terminal in any
+folder all open the same studio. The installer also writes
+`Auto Camera.command` into the checkout, a launcher to double-click. If
+the studio is missing, the window opens on the source
+picker: choose a video file (Choose…, a typed path, or drop it on the
+window) or tick the cameras macOS lists, and Open studio writes
+`config/show.toml` from `config/file-source.example.toml` and starts.
+
+You never need to edit that file: everything an operator chooses is in the
+window's header, and what **Save show** saved (the prompts, the director's
+mode, the transition) is back the next time the app starts.
+
+- **Sources…** opens the same picker later, to switch to another file or
+  set of cameras.
+- **Settings…** sets where program sound comes from (the video's own
+  sound, a soundboard or microphone picked from the audio inputs macOS
+  lists, an audio file, or none), the detector (none, OWLv2 or SAM 3.1; one
+  this machine cannot run is greyed with the reason) and the output
+  (picture size, frame rate, video bitrate, encoder, and the stream address
+  and recording file, which are then remembered).
+
+Both write the studio file that is open (`config/show.toml`, or the one
+given with `--config`), changing only what they are about and keeping the
+rest of it, comments included. Applying restarts the studio, so both are
+off while the output is live; the prompts you added, the director's mode,
+the transition and what you typed in the Output panel are carried over the
+restart. The window says "Restarting the studio…" and does not answer for
+the few seconds that takes (cameras and the detector are opened again). If
+the changed studio does not start, the file is put back and the
+studio runs on as it was. The demo studio (`--demo`) is not changed from
+the window. When a new studio is made on a machine without the detector's
+model files, its detector is left off: the window says so once, and the
+Prompts panel says "No detector is running" until one is turned on in
+Settings….
+
+A studio that does not open never leaves you without a window. When the
+studio file cannot be read as a studio, or the studio cannot start on this
+machine (a detector whose files are gone), the window opens on a card that
+says why and offers the ways out that fit: **Sources…** and **Settings…**
+on that file, **Start a fresh studio** (a new one in its place; the file
+you had is kept beside it, as `show.kept.toml`, never deleted), or **Try
+again**. A headless run and `--check` say what is wrong and stop.
+
+`--check` lists anything missing; a headless run without the file says how
+to make one and stops. Nothing ever falls back to the demo. The first run after a build spends
 2 to 3 minutes on the detector's CoreML compile ("preparing detector").
 
 In the window: type prompts such as `a person speaking` or `speaker upper
@@ -57,12 +101,14 @@ cargo run -p auto-camera -- --demo           # operator window on the demo studi
 
 The window is always dark and set in Inter, laid out after broadcast
 switchers (vMix, ATEM Software Control, OBS) and sized for an operator
-sitting back from the screen. A header bar carries Save show and the tally
-lamps: the director's mode, ON AIR
+sitting back from the screen. A header bar carries Sources…, Settings…,
+Save show and the tally lamps: the director's mode, ON AIR
 (red while the stream is connected, amber while it connects, reconnects,
 stalls or is down) and REC, each with the time the output has run, and
 the studio clock; if the engine stops, a red banner says nothing is going
-out. Below it are the preview (green) and program (red) monitors, each
+out, and if it stops responding (the picture freezes while everything
+still looks live), a red banner across the top says so within two seconds,
+until it answers again. Below it are the preview (green) and program (red) monitors, each
 framed in its tally colour with the shot name laid over the picture, with
 the transition (Cut, Mix,
 Dip and its rate), CUT and AUTO (lit red while a transition runs) and a
@@ -91,21 +137,44 @@ source frame rates, tick timing and dropped frames.
 Above it, the status bar lists alarms (spec M14), one row each, for as long
 as their cause lasts: the program black for 2 s while the output runs, the
 program on a subject lost for half a second, the program's source sending
-no new frame for over half a second, encoder drops, a failed output, the
-stream reconnecting, stalled (the ingest takes no packets) or down, a
+no new frame for over half a second, encoder drops, a failed output (and
+one whose encoder stopped in the middle of a show, which the engine starts
+again by itself after 1 s, doubling to 30 s: the alarm then counts down
+and gives the attempt and the last error), the stream reconnecting,
+stalled (the ingest takes no packets) or down, a recording that stopped
+while the stream goes on (the disk is full, the drive is gone), a
 recording without audio (no audio track, or no source audio for 2 s), and
 program audio unheard (it connected, or came back, at another rate than
 the output was started with: restart the output). Most clear only once
 their cause has been gone for a while (a second for the picture and
 audio, five for drops and for a stream taking packets again),
 so they do not flicker; a failed output clears when the output starts
-again, and a stream that is down when the session ends. Acknowledge dims an alarm and removes its button,
+again (one the engine started again, once that has held for half a
+minute), and a stream that is down or a recording that stopped when the
+session ends. Acknowledge dims an alarm and removes its button,
 but it stays listed until its cause clears; one that comes back is new.
 With `start_on_wide = true` in the `[switcher]` table the first source's
 wide is on program from the start (it shows black until the source
 delivers), so a studio restarted after a crash goes out on a clean wide
 instead of black. Scoring a trace of such a run (`ac-eval`) counts that
 black as the start-up wait, not as a loss on program.
+
+Two more rows watch the detector, for each source that looks for prompts.
+*Detector not delivering*: no detection result has been applied for five
+seconds (longer when a source's looks are spaced further apart: a low
+`discovery.rate_hz`, or several sources taking turns on one detector), so
+nobody new is found, though the people already framed are still followed
+and the window otherwise looks healthy. The row says why in plain words (a
+look takes longer than its result stays usable, the detector fails, its
+process is starting again, or it does not answer) and what to do about it.
+*Detector slow* is a warning in the same list: results are still applied,
+but a look has taken at least three quarters of the time a result stays
+usable (`discovery.max_result_age_s`) for five seconds, so new people are
+found late. Neither is raised while the detector is preparing (a first run
+compiles the model for two to three minutes; one still preparing after
+ten is reported), for a source without prompts or off the air, or for a
+detector's first look, which a model answers slowly; both clear after
+five seconds of results, or of fast looks.
 
 | Input | Action |
 |---|---|
@@ -122,7 +191,18 @@ number being edited, or a control reached with `Tab`), and the status bar
 then says "shortcuts paused"; they are also ignored on key repeat and with
 Ctrl, Alt or Cmd held. While the output is starting or running, closing the
 window or clicking Stop asks first, so a stray click cannot end the show; a
-termination signal (Ctrl-C, `SIGTERM`) still quits without asking.
+termination signal (Ctrl-C, `SIGTERM`) still quits without asking. On the
+Mac, Cmd-Q and Cmd-W are the window's close button (Ctrl-Q elsewhere), so
+they ask too. The app puts no menu of its own in the Mac's menu bar (its
+Quit would end the app without asking), so there is no Hide; what macOS
+itself ends the app for (Quit in the Dock's menu, logging out, shutting
+down) does not ask either, but ends the stream and finishes the recording
+as any other way out does. Quitting
+finishes the recording first: ffmpeg has 8 s to end by itself and is
+stopped after that, and the app waits no longer than 12 s for the output
+in all, also when ffmpeg is stuck (say on a recording drive that stopped
+answering). The recording is a fragmented MP4, so what was written plays
+either way.
 
 A running transition does not block the controls. A shot staged during
 one waits for its end and then lands on preview (the preview caption says
@@ -202,7 +282,13 @@ the same as), `subjects` lists the subjects at the end with the queries
 they answer, and for a stream `output.stream` says how its connection
 stood while the output last ran (`state`, `attempt`, `stalled`,
 `bitrate_kbps`, which is `null` on an ffmpeg older than 6.0) and how often
-it was lost and opened again (`outages`, `reconnects`):
+it was lost and opened again (`outages`, `reconnects`). An output that
+stops by itself in the middle of a run is started again by the engine, as
+in the window, and the run goes on: `output.restarts` counts those
+restarts and `output.restart_error` says why the newest was needed (each
+restart records to the next free file name, and the output's other counts
+are the last session's). The run fails only when the output failed for
+good, or is still down when its time is up:
 
 ```json
 {
@@ -216,7 +302,7 @@ it was lost and opened again (`outages`, `reconnects`):
   "program": { "last": "stage/wide", "changes": 1, "log": [[0.23, "stage/wide"]] },
   "director": { "mode": "suggest", "profile": "talk", "takes": 0, "reason": "best available shot" },
   "timing": { "budget_ms": 33.33, "avg_ms": 6.52, "max_ms": 19.44, "late_ticks": 0, "skipped_ticks": 0 },
-  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0 }
+  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0, "restarts": 0 }
 }
 ```
 
@@ -225,7 +311,9 @@ what the newest applied detector pass of each source found for it, and on
 which frame. The exit status is 0 on success, 1 when the engine, the output
 or the trace failed or a source never delivered a picture during the run
 (`ok` is false and `error` says why), 2 for usage and configuration errors.
-Recordings are never overwritten: an existing `--record` path is an error.
+Recordings are never overwritten: when the `--record` path exists, the
+recording goes to the next free name beside it (`demo-2.mp4`), and its
+folder is made if it is missing.
 
 ### Per-tick trace
 
@@ -247,13 +335,17 @@ drew it), and the program, preview and running transition. The schema is
 `ac_eval::TraceRecord`; its docs show a full record. The line count equals
 the summary's `ticks`, which the summary's `trace` repeats (`records`, with
 `missing` for ticks a writer that fell over half a minute behind had to
-drop). The file must not exist, as for `--record`; a run whose engine does
+drop). The file must not exist (unlike `--record`'s); a run whose engine does
 not start (a setup no retry mends, such as a detector sidecar whose program
 is missing) removes its empty trace, so the same command works once the
 cause is fixed. A source that cannot be opened does not stop the engine (it
 starts offline and is retried, see "Studio configuration"), so a run with a
 missing file ticks and, like every run that ticked, keeps its trace: move
-or remove it before running the same command again.
+or remove it before running the same command again. Quitting never waits
+on a trace: an engine that hangs is given up after half a minute, and its
+trace (and detection log) is closed a few seconds later with every line
+written before the hang; the app says that the file was cut short and
+exits with status 1.
 
 ### Recorded detections and the eval runner
 
@@ -319,7 +411,12 @@ run ends, and `-w` ends it if the app dies. Other platforms have no
 `caffeinate`; the app says so on stderr and in its log and runs on, as it
 does when `caffeinate` cannot start or ends early (the window when an
 output session turns out not to be held, a headless run at its start or
-its end). The engine's output view (`keep_awake`) says whether a live
+its end). A `caffeinate` that ends in the middle of an output session in
+the window is replaced at once, so the Mac does not fall asleep later in
+the show; one that does not last five seconds, or cannot start, is tried
+again after a second, then after twice as long each time up to thirty,
+until the session ends. A headless run's own `caffeinate` is not
+replaced. The engine's output view (`keep_awake`) says whether a live
 session is held, by the engine's own `caffeinate` or by the headless
 run's, and if not, why. This does not stop App Nap from throttling a
 minimized window: that takes `LSAppNapIsDisabled` in an app bundle's
@@ -344,12 +441,15 @@ with, and of that ffmpeg when capture sources list and capture their
 cameras with it), the detector's model files (and
 that an OWL detector is in the build), the sidecar's program, its venv (a
 python link that points nowhere, a base Python that is gone) and the paths
-in its command, and that `output.record_path` does not exist yet, in a
-folder that takes new files. Whether a camera is connected is not checked,
+in its command, and that the folder of `output.record_path` takes new
+files, or is missing where starting the output can make it (a recording
+that is already there is kept: the next one goes beside it). Whether a
+camera is connected is not checked,
 since it can be plugged in later. It opens no camera, source or model,
 starts no sidecar and contacts no RTMP server: it runs nothing but the
 ffmpeg tools' `-version`, and writes nothing but an empty probe file in the
-recording folder, removed at once. Each finding starts a line of its own
+recording folder (while that is missing, in the nearest folder above it),
+removed at once. Each finding starts a line of its own
 (a longer message, such as a parse error's excerpt of the file, goes on
 indented under it):
 
@@ -362,8 +462,8 @@ Checking config/sam3-sidecar.example.toml
   problem  detector.command[0]: config/../models/sam3/.venv/bin/python does not exist; make the sidecar's venv as its README says
   ok       detector.command[1]: config/../sidecars/sam3-mlx/server.py is readable
   problem  detector.command[5]: config/../models/sam31-mlx does not exist
-  problem  output.record_path: folder recordings (from the working folder) does not exist (starting the output does not create it)
-4 problems found; fix them and check again.
+  ok       output.record_path: folder recordings (from the working folder) does not exist yet; starting the output makes it
+3 problems found; fix them and check again.
 ```
 
 The exit status is 0 when nothing was found that would stop the studio
@@ -411,7 +511,16 @@ half-reads a newer file. Every section but `sources` is optional, unknown
 keys are errors, and relative paths are resolved against the config file's
 directory, except `output.ffmpeg` and `output.record_path`, which, like a
 path typed at Start Output, are taken from the working folder (a bare
-`ffmpeg` from `PATH`). A studio fed by a local video
+`ffmpeg` from `PATH`); for a launch without `--config` that is the app's
+own folder, whichever folder it was started from. A recording path may
+start with `~` for the home
+folder (`~/Movies/show.mp4`); its folder is made when the output starts,
+and a recording that is already there is kept (the new one becomes
+`show-2.mp4`). Beside a stream, the recording's drive may stop answering
+for up to half a minute without the stream noticing (the recording
+catches up, with nothing missing, when the drive answers again); a
+longer stall holds the stream up as well, and a drive that fails ends the
+recording with an alarm while the stream goes on. A studio fed by a local video
 file ([`config/file-source.example.toml`](config/file-source.example.toml)):
 
 ```toml
@@ -577,8 +686,12 @@ every input (`audio_inputs`: `id`, `name`, `program`, `correction_ppm`,
 On the Mac the board is an input of `kind = "device"`: its USB audio
 interface is a CoreAudio device, and so is anything else with a CoreAudio
 driver (a Dante Virtual Soundcard, an AVB or MADI interface). It is named
-by its CoreAudio UID, which stays the same when it is replugged and which
-`--list-audio-devices` prints for every input device, ready to paste:
+by its CoreAudio UID, which stays the same when it is replugged. In the
+window, **Settings…**, Sound lists the input devices with their channels
+and rate and writes this entry for the one you pick, with the two channels
+that make left and right, so the UID is never typed. For a studio file
+written by hand, `--list-audio-devices` prints it for every input device,
+ready to paste:
 
 ```sh
 cargo run --release -p auto-camera --features coreaudio -- --list-audio-devices
@@ -590,7 +703,8 @@ cargo run --release -p auto-camera --features coreaudio -- --list-audio-devices
     uid = "BuiltInMicrophoneDevice"
   SQ: 32 input channels at 48000 Hz
     uid = "AppleUSBAudioEngine:Allen&Heath:SQ:1A2B3C:1"
-Copy a device's uid line into its [[audio_inputs]] entry, with kind = "device".
+The window's Settings... lists these devices and stores the one you pick.
+For a studio file written by hand, copy a device's uid line into its [[audio_inputs]] entry, with kind = "device".
 ```
 
 ```toml
@@ -757,6 +871,16 @@ only (`0600`), synced, then renamed over the target, so a failed save
 leaves the previous show as it was. The status bar says where the show
 went, or why it did not.
 
+A saved show comes back by itself. A launch that names nothing (no
+`--config`, no `--demo`, no `--save-show`) opens your studio with the show
+last saved for it laid over it, as `--config` on that show file would,
+says so once in the status bar, and saves back to the same file; a show
+is opened only for the studio file it names. A saved show that no longer
+opens (one a newer build wrote, or one that does not fit the studio any
+more) never keeps the studio from opening: it is left out, the window says
+so, and the reason is in the log. A headless run and `--check` read the
+studio file alone, unless `--config` names a show.
+
 ## Prompts
 
 A prompt says who or what to frame, and may also say what shots to make
@@ -796,10 +920,13 @@ operator's text, only what the parser makes of it:
 - **Basis.** A subject whose head noun is a person or role word is framed
   as a person: on a whole-person box, shots are cut at body lines measured
   in head heights from the crown (Close at the shoulders, Medium at the
-  waist), with the head estimated from body proportions. Anything else
-  ("guitar close-up") scales its box, as before, even when people-first
-  matching answers it with the whole player: until the guitar's own box is
-  attached, that "Close" is the player's full length and is not marked.
+  waist), with the head estimated from body proportions. The built-in
+  person words cover the people of a service, a concert, a talk or a play
+  (host, MC, minister, bride, violinist, dancer, panelist and so on, with
+  their plurals); add any other with `person_words` below. Anything else
+  ("guitar close-up") is a thing and scales its own box. So is a group:
+  "choir", "band" and "audience" are one box around many people, framed
+  whole.
 - **Presets.** A query's explicit `presets` always win over its shot words;
   with neither it gets medium and close. `literal = true` sends the prompt
   as typed. Prompts without shot or role words keep their detector phrase
@@ -816,7 +943,7 @@ operator's text, only what the parser makes of it:
   person singing", needs = "action" }]` (`needs`, `action` or `object`, is
   optional; an action draws the notice unless the detector sees actions),
   `shots = [{ phrase = "upper body", sizes = ["medium"] }]`,
-  `person_words = ["organist"]`.
+  `person_words = ["puppeteer"]`.
 
 ## The ONNX detector
 
@@ -833,9 +960,10 @@ The `ort` crate downloads ONNX Runtime at build time, or links a local one
 library). Exporting the model, the expected files and CoreML on
 Apple Silicon are described in [`crates/ac-vision/README.md`](crates/ac-vision/README.md).
 Without the feature, a config with `kind = "owl"` fails at start with a
-message saying so. Detections are whole people: a prompt picks the people
-holding the object it names, so "a person playing guitar" frames guitarists,
-not guitars (see "Prompts" in the crate README).
+message saying so. A prompt about people picks the people holding the object
+it names, so "a person playing guitar" frames guitarists, not guitars; a
+prompt about a thing ("a guitar", "the lectern") frames the thing, with or
+without anyone at it (see "Prompts" in the crate README).
 
 ## The SAM 3.1 sidecar
 
@@ -879,17 +1007,21 @@ cargo run -p auto-camera -- --config config/sam3-sidecar.example.toml
   waits for it (for at least `startup_timeout_s`), but not for a restart.
   A sidecar that fails to start (a wrong `--model` is
   reported in milliseconds, a cold load can miss `startup_timeout_s`), or
-  that crashes or misses a deadline later, is restarted after a backoff of
-  1 s, doubling up to 30 s; meanwhile its passes fail with the reason,
-  shown in amber in the window. Quitting, by closing the window or with
+  that crashes or hangs later (no answer to a pass for 30 s), is restarted
+  after a backoff of 1 s, doubling up to 30 s; meanwhile its passes fail
+  with the reason, shown in amber in the window. A pass that only misses
+  `request_timeout_s` fails by itself: the sidecar is left to finish it
+  (passes are skipped meanwhile) rather than restarted and made to load
+  its model again. Quitting, by closing the window or with
   Ctrl-C, closes its stdin, waits up to 2 s, then kills and reaps it, and
   the sidecar exits by itself if the app dies: no process is left behind.
 - Sources take turns once the sidecar is ready: one frame is with it at a
   time, and the source that waited longest goes next with its newest frame. Answers are
-  then about one pass old whatever the number of sources, so the 2 s
+  then about one pass old whatever the number of sources, so the 3 s
   `max_result_age_s` default fits; each source gets a pass about every
-  N × the pass time, and `max_undetected_s` should cover about three of
-  those intervals.
+  N × the pass time, and a subject the model misses is kept until three
+  of those passes in a row have missed it (or for `max_undetected_s`, if
+  that is longer; never for more than four times `max_undetected_s`).
 - Measured at 672 px: 0.48 s per pass for 1 prompt, 0.64 s for 3, 1.05 s
   for 9. "a person speaking" found the speaker in 10 of 20 labelled frames
   at a 0.5 threshold and 14 of 20 at 0.3. The subject store's floor follows

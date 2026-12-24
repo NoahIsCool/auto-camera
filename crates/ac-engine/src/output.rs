@@ -11,12 +11,34 @@
 //! ```text
 //! Idle/Finished/Failed --start--> Starting --ok--> Running --stop--> Stopping --> Finished
 //!                                    |  \--error--> Failed     \--ffmpeg died--> Failed
-//!                                    \--stop--> (stops as soon as it has started)
+//!                                    \--stop--> Stopping --> Finished (once the start reports)
+//!
+//! Failed, after running a while or in a recovery --wait--> Starting (a restart; see `restart`)
+//!                                                 \--stop--> Finished
 //! ```
 //!
-//! Every helper thread is joined by [`OutputController::shutdown`], which
-//! also finishes a running encoder synchronously, so no ffmpeg process or
-//! thread outlives the engine.
+//! The operator's Stop wins over whatever is under way. A session they
+//! stop while it starts, by their own Start or by a restart, is `Stopping`
+//! until its start reports and `Finished` then, whatever the start came
+//! to: an encoder that is up is finished at once, and a start that failed
+//! has failed nobody, since they had ended the session already. It is not
+//! `Failed`, raises no alarm and is never started again.
+//!
+//! An encoder that stops by itself in the middle of a show is started
+//! again, with a backoff, for as long as the operator wants the output
+//! (`restart`): the session is `Failed` while the restart waits, and the
+//! view carries the attempt and the last error beside it
+//! ([`OutputView::restart`](crate::snapshot::OutputView::restart)). A
+//! dead ffmpeg is acted on one poll after it is first seen dead, so that
+//! the log reader has kept its last words, which are the reason shown.
+//!
+//! [`OutputController::shutdown`] has a running encoder finished and waits
+//! for every helper thread, so no ffmpeg process or thread outlives the
+//! engine; only a helper that is stuck beyond the shutdown's limit
+//! ([`SHUTDOWN_LIMIT`]) is left behind, so that quitting cannot hang
+//! (`finish`). The engine shuts the output down before every other part,
+//! so that this time is the recording's whatever else hangs
+//! ([`crate::runtime`]).
 //!
 //! Each start opens a new *session*, numbered, and every helper result
 //! carries the number of the session it belongs to. A result for an older
@@ -31,16 +53,33 @@
 //! count, so the encoded timeline stays on the master clock. Program audio,
 //! when configured, is paced against that frame count by an [`AudioPacer`].
 //!
+//! A recording path is taken as the operator wrote it: a leading `~` is
+//! the home folder ([`paths`]), expanded when the start is accepted. A
+//! recording never overwrites a file and an existing one never stops a
+//! start: the encoder takes the next free name beside it (`show-2.mp4`;
+//! see [`ac_output::record_path`]) and makes the folder if it is missing,
+//! on the helper thread, so the engine thread never asks the file system.
+//! The view names the path asked for (expanded) while the session starts
+//! and the file really recorded to from then on.
+//!
+//! A session that records and streams can lose its recording and go on:
+//! ffmpeg gives the file up when a write fails (the disk is full, the drive
+//! is gone) and keeps streaming. The poll reads that from the encoder and
+//! keeps the reason for the view
+//! ([`OutputView::recording_failed`](crate::snapshot::OutputView::recording_failed)),
+//! from which the alarms tell the operator.
+//!
 //! While a session is live (from its start until it is finished or failed)
 //! the controller also holds the machine awake (macOS `caffeinate`), when
 //! the engine asked it to ([`OutputController::with_keep_awake`]); the hold
-//! is released after the encoder has finished, and it never affects the
-//! output.
+//! is released after the encoder has finished, a hold that is lost on the
+//! way is taken again, and none of it ever affects the output.
 //!
 //! The controller's methods are split by their part in a session: the state
-//! machine above (start, stop, poll) here, pushing the program and reading
-//! the view in `tick`, finishing encoders (in the background, at shutdown
-//! and on drop) in `finish`, and the keep-awake hold in `awake`.
+//! machine above (start, stop, poll) here, starting a stopped encoder
+//! again in `restart`, pushing the program and reading the view in `tick`,
+//! finishing encoders (in the background, at shutdown and on drop) in
+//! `finish`, and the keep-awake hold in `awake`.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -56,9 +95,13 @@ use crate::snapshot::OutputState;
 
 mod awake;
 mod finish;
+pub mod paths;
+pub mod restart;
 mod tick;
 
 use awake::SessionAwake;
+pub use finish::SHUTDOWN_LIMIT;
+use restart::{Recovery, Wanted};
 
 /// Audio may lag video by this much before silence is inserted.
 pub(crate) const AUDIO_SLACK: Duration = Duration::from_millis(100);
@@ -73,6 +116,9 @@ enum Event {
         session: u64,
         /// The start result.
         result: Result<ProgramEncoder, OutputError>,
+        /// Why a restart left the recording out and only streams
+        /// ([`restart::start_again`]); `None` for a start as asked.
+        recording_lost: Option<String>,
     },
     /// `ProgramEncoder::finish` returned; an earlier failure of the session
     /// is kept.
@@ -90,6 +136,9 @@ enum Event {
 pub struct OutputController {
     /// Encoder and default destinations.
     settings: OutputSettings,
+    /// The home folder a leading `~` in a recording path stands for
+    /// ([`paths`]); `None` when it is not known.
+    home: Option<PathBuf>,
     /// Lifecycle of the current session.
     state: OutputState,
     /// Number of the current session (0 before the first start).
@@ -109,10 +158,29 @@ pub struct OutputController {
     rtmp_url: Option<String>,
     /// Recording path of the current session.
     record_path: Option<PathBuf>,
+    /// Why ffmpeg gave the session's recording up while it streams on
+    /// ([`ProgramEncoder::recording_failure`]), kept from the first poll
+    /// that finds it until the next start.
+    recording_failed: Option<String>,
     /// Stats of the newest finished (or failed) session.
     last_stats: Option<EncoderStats>,
     /// Stop as soon as the starting encoder is up.
     stop_after_start: bool,
+    /// The operator's Stop came while the session was starting. They
+    /// ended it, so a start that then fails is not the session's failure:
+    /// the session is `Finished` (see [`OutputController::stop`]).
+    start_cancelled: bool,
+    /// Engine ticks so far: one per poll, plus those the engine skipped.
+    /// The clock of the restart waits (see `restart`).
+    ticks: u64,
+    /// The tick at which the current encoder was up.
+    running_since: u64,
+    /// The running encoder's ffmpeg was seen dead by the previous poll.
+    seen_dead: bool,
+    /// What the operator asked for, from their Start until their Stop.
+    wanted: Option<Wanted>,
+    /// The restarts under way since the output last ran well.
+    recovery: Option<Recovery>,
     /// Helper results.
     events: Receiver<Event>,
     /// Sender cloned into helpers.
@@ -134,11 +202,15 @@ impl std::fmt::Debug for OutputController {
 
 impl OutputController {
     /// An idle controller that leaves keeping the machine awake to its
-    /// caller (see [`OutputController::with_keep_awake`]).
+    /// caller (see [`OutputController::with_keep_awake`]). A leading `~`
+    /// in a recording path is the home folder of this process's
+    /// environment (see [`OutputController::with_home`]).
     pub fn new(settings: OutputSettings) -> Self {
         let (sender, events) = channel();
+        let awake = SessionAwake::new(Caffeinate::Off, AwakeMode::System, settings.fps);
         Self {
             settings,
+            home: paths::home_from_env(),
             state: OutputState::Idle,
             session: 0,
             encoder: None,
@@ -148,13 +220,28 @@ impl OutputController {
             frames_pushed: 0,
             rtmp_url: None,
             record_path: None,
+            recording_failed: None,
             last_stats: None,
             stop_after_start: false,
+            start_cancelled: false,
+            ticks: 0,
+            running_since: 0,
+            seen_dead: false,
+            wanted: None,
+            recovery: None,
             events,
             sender,
             helpers: Vec::new(),
-            awake: SessionAwake::new(Caffeinate::Off, AwakeMode::System),
+            awake,
         }
+    }
+
+    /// The same controller with `home` as the folder a leading `~` in a
+    /// recording path stands for, instead of the environment's (`None`:
+    /// no home folder is known, and such a path is refused).
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
     }
 
     /// The lifecycle state.
@@ -187,22 +274,64 @@ impl OutputController {
                 "no destination: give an RTMP URL or a recording path".into(),
             ));
         }
-        if let Some(p) = &record_path
-            && p.exists()
-        {
-            return Err(CommandError::Output(format!(
-                "{} already exists; recordings are never overwritten",
-                p.display()
-            )));
-        }
-        let config = self
-            .settings
-            .to_output_config(rtmp_url.clone(), record_path.clone(), audio);
-        config
+        let record_path = record_path
+            .map(|p| paths::expand_home(&p, self.home.as_deref()))
+            .transpose()
+            .map_err(CommandError::Output)?;
+        let wanted = Wanted {
+            rtmp_url,
+            record_path,
+            audio,
+        };
+        self.config_for(&wanted)
             .validate()
             .map_err(|e| CommandError::Output(e.to_string()))?;
-        self.audio = audio;
-        self.pacer = audio.map(|a| {
+        self.launch(&wanted, false).map_err(CommandError::Output)?;
+        // A restart that waited is replaced by this start.
+        self.wanted = Some(wanted);
+        self.recovery = None;
+        self.awake.hold(self.ticks);
+        Ok(CommandReply::OutputStarting)
+    }
+
+    /// The encoder's configuration for `wanted`.
+    fn config_for(&self, wanted: &Wanted) -> ac_output::OutputConfig {
+        self.settings.to_output_config(
+            wanted.rtmp_url.clone(),
+            wanted.record_path.clone(),
+            wanted.audio,
+        )
+    }
+
+    /// Opens a new session for `wanted` and starts its encoder on a helper
+    /// thread: the operator's own start, or (`again`) a restart, which
+    /// keeps the program meter and may go on without a recording that can
+    /// no longer be made ([`restart::start_again`]). Fails, changing
+    /// nothing, when the helper thread cannot be spawned.
+    fn launch(&mut self, wanted: &Wanted, again: bool) -> Result<(), String> {
+        let config = self.config_for(wanted);
+        let tx = self.sender.clone();
+        let session = self.session + 1;
+        let helper = std::thread::Builder::new()
+            .name("ac-output-start".into())
+            .spawn(move || {
+                let (result, recording_lost) = if again {
+                    restart::start_again(config)
+                } else {
+                    (ProgramEncoder::start(config), None)
+                };
+                let _ = tx.send(Event::Started {
+                    session,
+                    result,
+                    recording_lost,
+                });
+            })
+            .map_err(|e| e.to_string())?;
+        self.helpers.push(helper);
+        self.session = session;
+        self.state = OutputState::Starting;
+        self.audio = wanted.audio;
+        self.pacer = wanted.audio.map(|a| {
             AudioPacer::new(
                 a.sample_rate,
                 a.channels,
@@ -211,54 +340,76 @@ impl OutputController {
                 AUDIO_MAX_LEAD,
             )
         });
-        // The format passed `validate` (8 to 192 kHz, 1 to 8 channels),
-        // which is within what the meter takes.
-        self.meter =
-            audio.and_then(|a| ac_audio::LoudnessMeter::new(a.sample_rate, a.channels).ok());
-        let tx = self.sender.clone();
-        let session = self.session + 1;
-        let helper = std::thread::Builder::new()
-            .name("ac-output-start".into())
-            .spawn(move || {
-                let result = ProgramEncoder::start(config);
-                let _ = tx.send(Event::Started { session, result });
-            })
-            .map_err(|e| CommandError::Output(e.to_string()))?;
-        self.helpers.push(helper);
-        self.session = session;
-        self.state = OutputState::Starting;
-        self.rtmp_url = rtmp_url;
-        self.record_path = record_path;
+        if !again {
+            // The format passed `validate` (8 to 192 kHz, 1 to 8
+            // channels), which is within what the meter takes.
+            self.meter = wanted
+                .audio
+                .and_then(|a| ac_audio::LoudnessMeter::new(a.sample_rate, a.channels).ok());
+        }
+        self.rtmp_url = wanted.rtmp_url.clone();
+        self.record_path = wanted.record_path.clone();
+        self.recording_failed = None;
         self.frames_pushed = 0;
         self.stop_after_start = false;
-        self.awake.hold();
-        Ok(CommandReply::OutputStarting)
+        self.start_cancelled = false;
+        self.seen_dead = false;
+        Ok(())
     }
 
-    /// Finishes the session.
+    /// The operator's Stop: ends the session, whatever is under way, and
+    /// nothing is started again after it. A running encoder is finished.
+    /// A session that is still starting (their own start or a restart)
+    /// ends when its start reports: an encoder that came up is finished
+    /// at once, and a start that failed is not a failure any more, so
+    /// the session is `Finished` either way. A restart that waits is
+    /// cancelled, and the output is `Finished` at once.
     pub fn stop(&mut self) -> Result<CommandReply, CommandError> {
         match self.state {
             OutputState::Running => {
-                self.finish_in_background();
                 self.state = OutputState::Stopping;
-                Ok(CommandReply::OutputStopping)
+                self.finish_in_background();
             }
             OutputState::Starting => {
                 self.stop_after_start = true;
+                self.start_cancelled = true;
                 self.state = OutputState::Stopping;
-                Ok(CommandReply::OutputStopping)
             }
-            OutputState::Stopping => Err(CommandError::OutputBusy("stopping")),
-            _ => Err(CommandError::OutputIdle),
+            OutputState::Stopping => return Err(CommandError::OutputBusy("stopping")),
+            OutputState::Failed(_) if self.restart_waits() => {
+                self.state = OutputState::Finished;
+            }
+            _ => return Err(CommandError::OutputIdle),
         }
+        self.cancel_restart();
+        Ok(CommandReply::OutputStopping)
     }
 
-    /// Collects helper results, notices a dead ffmpeg and releases the
-    /// keep-awake hold of a session that is over.
+    /// Once per engine tick: collects helper results, notices a dead
+    /// ffmpeg, launches a restart that is due and looks after the
+    /// keep-awake hold (released once the session is over).
     pub fn poll(&mut self) {
+        self.ticks += 1;
+        self.take_events();
+        if let Some(enc) = &self.encoder
+            && self.recording_failed.is_none()
+        {
+            self.recording_failed = enc.recording_failure();
+        }
+        self.watch_encoder();
+        self.poll_restart();
+        self.helpers.retain(|h| !h.is_finished());
+        self.awake.check(self.live(), self.ticks);
+    }
+
+    /// Applies the results the helpers have sent so far: an encoder that
+    /// started (or why it did not), and the end of one that was finished.
+    fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Started { session, result } if session != self.session => {
+                Event::Started {
+                    session, result, ..
+                } if session != self.session => {
                     // Cannot happen (a start is refused until the previous
                     // one resolved), but an encoder nobody owns is never
                     // adopted: dropping it kills and reaps its ffmpeg.
@@ -266,32 +417,44 @@ impl OutputController {
                 }
                 Event::Started {
                     result: Ok(encoder),
+                    recording_lost,
                     ..
                 } => {
+                    // The file really recorded to: the name asked for, or
+                    // a numbered sibling when that one existed.
+                    self.record_path = encoder.config().record_path.clone();
+                    self.recording_failed = recording_lost;
                     self.encoder = Some(encoder);
+                    self.running_since = self.ticks;
                     if self.stop_after_start {
-                        self.finish_in_background();
                         self.state = OutputState::Stopping;
+                        self.finish_in_background();
                     } else {
                         self.state = OutputState::Running;
                     }
                 }
-                Event::Started { result: Err(e), .. } => {
-                    self.state = OutputState::Failed(e.to_string());
+                // The operator stopped the session while it was starting:
+                // there is no encoder to finish, and a start nobody wants
+                // any more has failed nobody. Their Stop stands.
+                Event::Started { result: Err(_), .. } if self.start_cancelled => {
+                    self.state = OutputState::Finished;
                 }
+                Event::Started { result: Err(e), .. } => self.session_failed(&e.to_string()),
                 Event::Finished {
                     session,
                     result,
                     before,
                 } => {
-                    let current = session == self.session;
-                    let failed = matches!(self.state, OutputState::Failed(_));
                     let (stats, error) = match result {
                         Ok(stats) => (stats, None),
                         Err(e) => (*before, Some(e.to_string())),
                     };
                     self.last_stats = Some(stats);
-                    if current && !failed {
+                    // Only a session that is stopping waits for its
+                    // finish: one that failed keeps its reason, and one
+                    // the operator ended while its restart waited stays
+                    // finished.
+                    if session == self.session && self.state == OutputState::Stopping {
                         self.state = match error {
                             None => OutputState::Finished,
                             Some(e) => OutputState::Failed(e),
@@ -300,172 +463,33 @@ impl OutputController {
                 }
             }
         }
-        if self.state == OutputState::Running
-            && let Some(enc) = &self.encoder
-        {
-            let stats = enc.stats();
-            if !stats.ffmpeg_alive {
-                let why = stats
-                    .last_error
-                    .clone()
-                    .unwrap_or_else(|| "ffmpeg exited".into());
-                self.state = OutputState::Failed(why);
-                self.finish_in_background();
-            }
+    }
+
+    /// Notices that the running encoder's ffmpeg has exited by itself:
+    /// the session failed, and its encoder is finished (reaped) in the
+    /// background. It is acted on one poll after it is first seen, so the
+    /// reason is the encoder's last error whenever ffmpeg wrote one: its
+    /// last error line, or why its only recording could not be written.
+    fn watch_encoder(&mut self) {
+        if self.state != OutputState::Running {
+            return;
         }
-        self.helpers.retain(|h| !h.is_finished());
-        self.awake.check(self.live());
+        let Some(stats) = self.encoder.as_ref().map(ProgramEncoder::stats) else {
+            return;
+        };
+        if stats.ffmpeg_alive {
+            return;
+        }
+        if !std::mem::replace(&mut self.seen_dead, true) {
+            return;
+        }
+        let why = stats.last_error.as_deref().unwrap_or("ffmpeg exited");
+        self.session_failed(why);
+        // What the view shows until the finish reports the final ones.
+        self.last_stats = Some(stats);
+        self.finish_in_background();
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Settings with an ffmpeg that does not exist.
-    fn settings() -> OutputSettings {
-        OutputSettings {
-            width: 64,
-            height: 36,
-            ffmpeg: "/nonexistent/ffmpeg-for-ac-engine-tests".into(),
-            ..OutputSettings::default()
-        }
-    }
-
-    /// Polls `c` until `done` holds for its state, for at most 20 s.
-    fn wait_for(c: &mut OutputController, done: impl Fn(&OutputState) -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !done(c.state()) && std::time::Instant::now() < deadline {
-            c.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn start_needs_a_destination() {
-        let mut c = OutputController::new(settings());
-        assert!(matches!(
-            c.start(None, None, None),
-            Err(CommandError::Output(_))
-        ));
-        assert!(matches!(
-            c.start(Some("  ".into()), None, None),
-            Err(CommandError::Output(_))
-        ));
-        assert_eq!(c.state(), &OutputState::Idle);
-        assert_eq!(c.stop(), Err(CommandError::OutputIdle));
-    }
-
-    #[test]
-    fn existing_recordings_are_never_overwritten() {
-        let mut c = OutputController::new(settings());
-        let existing = std::env::current_exe().unwrap();
-        assert!(matches!(
-            c.start(None, Some(existing), None),
-            Err(CommandError::Output(m)) if m.contains("never overwritten")
-        ));
-    }
-
-    #[test]
-    fn invalid_settings_are_reported() {
-        let mut s = settings();
-        s.width = 63;
-        let mut c = OutputController::new(s);
-        let path = std::env::temp_dir().join("ac-engine-never-written.mp4");
-        assert!(matches!(
-            c.start(None, Some(path), None),
-            Err(CommandError::Output(_))
-        ));
-    }
-
-    #[test]
-    fn a_missing_ffmpeg_fails_the_session_without_blocking() {
-        let mut c = OutputController::new(settings());
-        let path = std::env::temp_dir().join(format!("ac-engine-out-{}.mp4", std::process::id()));
-        assert_eq!(
-            c.start(None, Some(path.clone()), None),
-            Ok(CommandReply::OutputStarting)
-        );
-        assert_eq!(
-            c.start(None, Some(path.clone()), None),
-            Err(CommandError::OutputBusy("starting"))
-        );
-        wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
-        assert!(matches!(c.state(), OutputState::Failed(_)));
-        let view = c.view();
-        assert_eq!(view.record_path.as_deref(), Some(path.as_path()));
-        assert!(!path.exists());
-        assert!(c.shutdown() <= 1);
-    }
-
-    /// Final stats of a session that wrote `frames` frames.
-    pub(super) fn stats(frames: u64) -> EncoderStats {
-        EncoderStats {
-            encoder: ac_output::EncoderChoice::Libx264,
-            frames_in: frames,
-            frames_dropped: 0,
-            frames_repeated: 0,
-            frames_written: frames,
-            audio_samples_in: 0,
-            audio_samples_dropped: 0,
-            audio_silence_samples: 0,
-            audio_samples_written: 0,
-            audio_connected: false,
-            ffmpeg_alive: false,
-            exit_code: Some(0),
-            last_error: None,
-            progress: Default::default(),
-            stream: None,
-        }
-    }
-
-    #[test]
-    fn a_late_finish_of_an_old_session_leaves_the_new_one_alone() {
-        let mut c = OutputController::new(settings());
-        // Session 1 died and its finish is still pending while the operator
-        // already started session 2.
-        c.session = 2;
-        c.state = OutputState::Starting;
-        let send = |c: &OutputController, session, result| {
-            c.sender
-                .send(Event::Finished {
-                    session,
-                    result,
-                    before: Box::new(stats(7)),
-                })
-                .unwrap();
-        };
-        send(&c, 1, Ok(stats(42)));
-        c.poll();
-        assert_eq!(c.state(), &OutputState::Starting);
-        assert_eq!(c.view().stats.map(|s| s.frames_written), Some(42));
-        // The new session can still be cancelled.
-        assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
-        send(&c, 1, Err(OutputError::Stopped));
-        c.poll();
-        assert_eq!(c.state(), &OutputState::Stopping);
-        // Its own finish does count.
-        send(&c, 2, Ok(stats(9)));
-        c.poll();
-        assert_eq!(c.state(), &OutputState::Finished);
-        assert_eq!(c.view().stats.map(|s| s.frames_written), Some(9));
-    }
-
-    #[test]
-    fn stopping_while_starting_is_accepted() {
-        let mut c = OutputController::new(settings());
-        let path = std::env::temp_dir().join(format!("ac-engine-out2-{}.mp4", std::process::id()));
-        c.start(
-            Some("rtmp://example.invalid/live/secret".into()),
-            Some(path),
-            None,
-        )
-        .unwrap();
-        assert_eq!(c.stop(), Ok(CommandReply::OutputStopping));
-        assert_eq!(c.stop(), Err(CommandError::OutputBusy("stopping")));
-        let view = c.view();
-        assert!(!view.rtmp_url.unwrap().contains("secret"));
-        wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
-        c.shutdown();
-    }
-}
+pub(crate) mod tests;

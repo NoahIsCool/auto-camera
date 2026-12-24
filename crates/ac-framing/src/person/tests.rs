@@ -1,11 +1,15 @@
 //! Tests for person-basis composition, built around the worked example of
 //! the model-picker design (section 4.5): a whole person half the frame
-//! high, 16:9 in and out.
+//! high, 16:9 in and out. The edge bands that make a box look cut by the
+//! frame are in [`bands`], the weights of the head memory in [`memory`].
 
 use ac_core::{Extent, Preset, Rect, ShotSize};
 
 use super::*;
 use crate::compose::{SubjectGeometry, compose_subject};
+
+mod bands;
+mod memory;
 
 /// 16:9.
 const HD: f64 = 16.0 / 9.0;
@@ -125,8 +129,9 @@ fn the_zoom_ceiling_limits_close_shots_of_a_distant_person() {
         let r = c.rect(HD, HD);
         assert!(((b.y - r.y) / r.h - p.headroom).abs() < 1e-9, "{size:?}");
     }
-    // A closer person (twice as tall) gets a reachable Medium.
-    let near = Rect::new(0.4, 0.02, 0.2, 0.96);
+    // A closer person (nearly twice as tall, feet above the bottom band)
+    // gets a reachable Medium.
+    let near = Rect::new(0.4, 0.02, 0.2, 0.94);
     assert!(!looks_truncated(&near, HD));
     let medium = person_crop(near, &preset(ShotSize::Medium), HD, HD);
     assert!(!medium.limited_by_zoom, "{}", medium.width);
@@ -342,8 +347,10 @@ fn the_memory_seeds_smooths_and_only_rises_on_truncated_boxes() {
     let mut raised = m;
     let up = raised.observe(&cut_off, HD, 5.0, 5.0).unwrap();
     assert!((up - (head + 0.7 / HEADS_PER_BODY) / 2.0).abs() < 1e-12);
-    // One half-life moves it half way; a zero half-life follows at once.
+    // One half-life moves an old memory (ten seconds of the first box) half
+    // way; a zero half-life follows at once.
     let taller = Rect::new(0.45, 0.2, 0.1, 0.6);
+    assert_eq!(m.observe(&half_frame_person(), HD, 5.0, 10.0), Some(head));
     let half = m.observe(&taller, HD, 5.0, 5.0).unwrap();
     assert!((half - (head + 0.6 / HEADS_PER_BODY) / 2.0).abs() < 1e-12);
     for instant in [0.0, -1.0, f64::NAN] {
@@ -352,8 +359,11 @@ fn the_memory_seeds_smooths_and_only_rises_on_truncated_boxes() {
         let follows = m.observe(&taller, HD, instant, 0.1).unwrap();
         assert!((follows - 0.6 / HEADS_PER_BODY).abs() < 1e-12, "{instant}");
     }
-    // An infinite half-life never forgets the first box.
+    // An infinite half-life forgets nothing, and no box counts for more
+    // than another: the plain average of all it has seen.
     let mut m = HeadMemory::new();
     m.observe(&half_frame_person(), HD, f64::INFINITY, 0.1);
-    assert_eq!(m.observe(&taller, HD, f64::INFINITY, 100.0), Some(head));
+    let all = m.observe(&taller, HD, f64::INFINITY, 100.0).unwrap();
+    let average = (0.1 * head + 100.0 * 0.6 / HEADS_PER_BODY) / 100.1;
+    assert!((all - average).abs() < 1e-12, "{all} vs {average}");
 }

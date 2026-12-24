@@ -18,9 +18,13 @@
 //! static performers), whether each shot is zoom-limited and which shot it
 //! then looks the same as, and the subjects at the end with the queries
 //! they answer, so duplicate subjects and their roles can be told apart
-//! without a contact sheet. An output that streams also reports how the
+//! without a contact sheet. Each source says how many subjects it made
+//! and retired, and for which of the store's reasons: on a stage where
+//! nothing moves the two should be small, and the reasons name the rule
+//! at work when they are not. An output that streams also reports how the
 //! stream's connection stood while the output last ran, and how often it
-//! was lost and opened again (spec M14). With audio it also carries the
+//! was lost and opened again (spec M14); one that stopped by itself and
+//! was started again says how often, and why last. With audio it also carries the
 //! program's loudness and peaks (spec M12), and each audio input's drift
 //! correction (spec C.3; drift corrections to 0.1 ppm).
 
@@ -131,6 +135,27 @@ pub struct SourceSummary {
     pub subjects_created: u64,
     /// Subjects retired over the run.
     pub subjects_retired: u64,
+    /// The same, by the store's reason: a subject that goes takes its
+    /// shots with it, so these say why shots came and went.
+    pub subjects_retired_by: RetiredSummary,
+}
+
+/// How many subjects a source's store retired for each of its reasons
+/// (`ac_subjects::RetireReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RetiredSummary {
+    /// Lost for longer than the retirement delay.
+    pub expired: u64,
+    /// Lost, and the slot taken for a new subject.
+    pub evicted: u64,
+    /// Tracking, and displaced by a newcomer entitled to the slot.
+    pub displaced: u64,
+    /// Seen by the one detector pass that admitted them, and not again.
+    pub unconfirmed: u64,
+    /// Hidden, beyond the number the store keeps set aside.
+    pub hidden_overflow: u64,
+    /// Their query was removed.
+    pub query_removed: u64,
 }
 
 /// One query in the summary: its prompt as read when it was created.
@@ -308,6 +333,14 @@ pub struct OutputSummary {
     pub exit_code: Option<i32>,
     /// Newest ffmpeg error line.
     pub last_error: Option<String>,
+    /// Times the output stopped by itself during the run and the engine
+    /// set about starting it again. Each restart is a new session, whose
+    /// recording is a numbered file beside the one before; the counts
+    /// above are the last session's.
+    pub restarts: u64,
+    /// Why the output stopped before the newest of those restarts (the
+    /// stream key redacted); `null` without one.
+    pub restart_error: Option<String>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
 }

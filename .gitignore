@@ -5,3 +5,5 @@
 *.mkv
 # The operator's own studio (cameras, paths): made per machine from an example.
 /config/show.toml
+# The launcher scripts/install-mac.sh writes, which names this checkout's path.
+/Auto Camera.command

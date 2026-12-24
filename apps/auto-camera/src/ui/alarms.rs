@@ -19,11 +19,16 @@
 //! a new alarm. The alarms are the window's own: acknowledging tells the
 //! engine nothing.
 //!
+//! A warning ([`AlarmSeverity::Warning`]: something is degraded, nothing is
+//! lost yet, such as a slow detector) is a row of the same list that reads
+//! "NOTE" in amber on a dark amber band, so red keeps meaning that the
+//! program or the output needs the operator now.
+//!
 //! Every Acknowledge button carries the alarm's message in its accessible
 //! name ([`acknowledge_label`]), so a screen reader, and the window tests,
 //! can tell them apart.
 
-use ac_engine::{Alarm, AlarmCause, Alarms};
+use ac_engine::{Alarm, AlarmCause, AlarmSeverity, Alarms};
 use eframe::egui::{self, Color32, RichText, Ui};
 
 use super::text::clock;
@@ -35,13 +40,23 @@ const ALARM_RED: Color32 = super::theme::RED_TEXT;
 /// an alarm stands out from the status line under it.
 const ALARM_FILL: Color32 = Color32::from_rgb(64, 20, 22);
 
+/// Amber, for a warning nobody has acknowledged yet.
+const WARNING_AMBER: Color32 = super::theme::AMBER;
+
+/// The background of a warning not yet acknowledged: a dark amber band.
+const WARNING_FILL: Color32 = Color32::from_rgb(58, 40, 8);
+
 /// Hover text of the Acknowledge button.
 const ACKNOWLEDGE_HOVER: &str = "Mark as seen: it stays listed, dimmed, until its cause clears";
 
 /// An alarm's row: "ALARM 0:12 · program has been black for over 2 s",
-/// with "(acknowledged)" once it is.
+/// with "(acknowledged)" once it is. A warning's row starts with "NOTE".
 pub fn alarm_line(alarm: &Alarm) -> String {
-    let mut line = format!("ALARM {} · {}", clock(alarm.raised_at), alarm.message);
+    let word = match alarm.cause.severity() {
+        AlarmSeverity::Alarm => "ALARM",
+        AlarmSeverity::Warning => "NOTE",
+    };
+    let mut line = format!("{word} {} · {}", clock(alarm.raised_at), alarm.message);
     if alarm.acknowledged {
         line.push_str(" (acknowledged)");
     }
@@ -58,10 +73,14 @@ pub fn acknowledge_label(alarm: &Alarm) -> String {
 pub fn show(ui: &mut Ui, alarms: &Alarms) -> Vec<AlarmCause> {
     let mut acknowledged = Vec::new();
     for alarm in alarms.active() {
+        let (text, band) = match alarm.cause.severity() {
+            AlarmSeverity::Alarm => (ALARM_RED, ALARM_FILL),
+            AlarmSeverity::Warning => (WARNING_AMBER, WARNING_FILL),
+        };
         let fill = if alarm.acknowledged {
             super::theme::SURFACE
         } else {
-            ALARM_FILL
+            band
         };
         let frame = egui::Frame::new()
             .fill(fill)
@@ -75,7 +94,7 @@ pub fn show(ui: &mut Ui, alarms: &Alarms) -> Vec<AlarmCause> {
                     ui.label(RichText::new(line).weak());
                     return;
                 }
-                ui.label(RichText::new(line).strong().color(ALARM_RED));
+                ui.label(RichText::new(line).strong().color(text));
                 let button = ui
                     .small_button("Acknowledge")
                     .on_hover_text(ACKNOWLEDGE_HOVER);
@@ -124,6 +143,17 @@ mod tests {
             acknowledge_label(&failed(0, false)),
             "Acknowledge: output failed: ffmpeg exited"
         );
+    }
+
+    #[test]
+    fn a_warning_reads_as_a_note_not_an_alarm() {
+        let slow = Alarm {
+            cause: AlarmCause::DetectorSlow(ac_core::SourceId("cam-1".into())),
+            raised_at: Duration::from_secs(9),
+            message: "The detector is slow".into(),
+            acknowledged: false,
+        };
+        assert_eq!(alarm_line(&slow), "NOTE 0:09 · The detector is slow");
     }
 
     #[test]

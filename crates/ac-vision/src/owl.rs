@@ -16,15 +16,27 @@
 //! standard deviation and laid out channel-planar (`[3, side, side]`). The
 //! aspect ratio is preserved; nothing is stretched.
 //!
+//! An input need not show the whole frame. [`preprocess_region_into`] builds
+//! it from any pixel rectangle of the frame (a [`Region`]) the same way,
+//! reading that rectangle's pixels where they lie, so no part of the frame
+//! is copied first. A square region fills the input with no padding: that is
+//! how a pass looks at a magnified tile of a wide frame ([`tiles`]).
+//!
 //! # Postprocessing
 //!
-//! [`decode`] applies a sigmoid to each logit, keeps (patch, query) pairs that
-//! reach that query's threshold, converts the patch's `(cx, cy, w, h)` box from
-//! input-square coordinates to source-normalized coordinates (undoing the
-//! padding via [`Letterbox`]), clips it to the frame, and finishes with
-//! class-aware NMS. One patch may therefore yield detections for several
-//! queries ("person" and "person's upper body"), which the subject store can
-//! alias.
+//! [`candidates`] applies a sigmoid to each logit, keeps the (patch, query)
+//! pairs that reach that query's threshold, and places each kept patch's
+//! `(cx, cy, w, h)` box, which the model gives in input-square coordinates, in
+//! the frame through a mapping of the caller's, which may also drop it.
+//! [`decode`] does that for an input that shows the whole frame (the mapping
+//! undoes the padding via [`Letterbox`] and clips the box to the frame) and
+//! finishes with class-aware NMS. One patch may therefore yield detections for
+//! several queries ("person" and "person's upper body"), which the subject
+//! store can alias.
+//!
+//! A detector pass may look at several inputs of one frame, the whole frame
+//! and its tiles, and suppress once over the candidates of all of them; see
+//! [`pass`].
 //!
 //! # Text
 //!
@@ -42,6 +54,9 @@ use crate::boxes::{clamp_box, cxcywh_to_rect, nms};
 use crate::error::VisionError;
 use crate::image::{Kernel, resize_rows};
 
+pub mod pass;
+pub mod tiles;
+
 /// CLIP image mean per RGB channel, used by OWL-ViT and OWLv2.
 pub const CLIP_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 /// CLIP image standard deviation per RGB channel.
@@ -51,22 +66,60 @@ pub const PAD_VALUE: f32 = 0.5;
 /// Token positions per query in OWL text towers.
 pub const OWL_MAX_TOKENS: usize = 16;
 
-/// Placement of a source frame in the square model input.
+/// A pixel rectangle of a frame: the part of it that one model input shows.
 ///
-/// The frame occupies the top-left `content_w x content_h` pixels of a
-/// `side x side` input; the rest is padding.
+/// The whole frame for the usual view ([`Region::whole`]), a square tile for
+/// a magnified one ([`tiles::Tile::region`]). Boxes decoded from an input are
+/// normalized to its region until they are mapped back to the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    /// Left edge, in pixels.
+    pub x: u32,
+    /// Top edge, in pixels.
+    pub y: u32,
+    /// Width, in pixels.
+    pub w: u32,
+    /// Height, in pixels.
+    pub h: u32,
+}
+
+impl Region {
+    /// The whole of `frame`.
+    pub fn whole(frame: &VideoFrame) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            w: frame.width,
+            h: frame.height,
+        }
+    }
+
+    /// True when the region is not empty and lies inside a
+    /// `width x height` frame.
+    fn fits(&self, width: u32, height: u32) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x.checked_add(self.w).is_some_and(|r| r <= width)
+            && self.y.checked_add(self.h).is_some_and(|b| b <= height)
+    }
+}
+
+/// Placement of a frame, or of a region of one, in the square model input.
+///
+/// The region occupies the top-left `content_w x content_h` pixels of a
+/// `side x side` input; the rest is padding. A square region has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Letterbox {
     /// Side of the square input, in pixels.
     pub side: u32,
-    /// Width of the resized frame inside the input.
+    /// Width of the resized region inside the input.
     pub content_w: u32,
-    /// Height of the resized frame inside the input.
+    /// Height of the resized region inside the input.
     pub content_h: u32,
 }
 
 impl Letterbox {
-    /// Fits a `src_w x src_h` frame into a `side x side` input.
+    /// Fits a `src_w x src_h` frame or region into a `side x side` input.
     pub fn new(src_w: u32, src_h: u32, side: u32) -> Result<Self, VisionError> {
         if src_w == 0 || src_h == 0 || side == 0 {
             return Err(VisionError::InvalidConfig(format!(
@@ -82,8 +135,9 @@ impl Letterbox {
         })
     }
 
-    /// Maps a box normalized to the input square into source-normalized
-    /// coordinates, clipped to the frame. `None` when it lies in the padding.
+    /// Maps a box normalized to the input square into coordinates
+    /// normalized to what the input shows (source-normalized, for the whole
+    /// frame), clipped to it. `None` when it lies in the padding.
     pub fn to_source(&self, r: Rect) -> Option<Rect> {
         let sx = self.side as f64 / self.content_w as f64;
         let sy = self.side as f64 / self.content_h as f64;
@@ -91,21 +145,37 @@ impl Letterbox {
     }
 }
 
-/// Builds the normalized `[3, side, side]` input for `frame` into `out`.
-pub fn preprocess_into(
+/// Builds the normalized `[3, side, side]` input for `region` of `frame`
+/// into `out`: the region resized so that its longer side fills the input,
+/// at the top-left, the rest grey.
+///
+/// The region's pixels are read where they lie in the frame, so a tile of a
+/// 4K frame costs its own pixels and no copy of the frame. Fails when the
+/// region is empty or not inside the frame.
+pub fn preprocess_region_into(
     frame: &VideoFrame,
+    region: Region,
     side: u32,
     out: &mut Vec<f32>,
 ) -> Result<Letterbox, VisionError> {
-    let lb = Letterbox::new(frame.width, frame.height, side)?;
-    let (sw, sh) = (frame.width as usize, frame.height as usize);
+    if !region.fits(frame.width, frame.height) {
+        return Err(VisionError::InvalidConfig(format!(
+            "region {region:?} is not inside the {}x{} frame",
+            frame.width, frame.height
+        )));
+    }
+    let lb = Letterbox::new(region.w, region.h, side)?;
+    // Bytes per frame row, and the region's first byte within its first row.
+    let (stride, left) = (frame.width as usize * 4, region.x as usize * 4);
+    let (top, sw, sh) = (region.y as usize, region.w as usize, region.h as usize);
     let (cw, ch, s) = (lb.content_w as usize, lb.content_h as usize, side as usize);
     out.clear();
     out.resize(3 * s * s, 0.0);
     for c in 0..3 {
         let (mean, std) = (CLIP_MEAN[c], CLIP_STD[c]);
         let plane = resize_rows(sw, sh, cw, ch, Kernel::Triangle, |y, row| {
-            let src = &frame.data[y * sw * 4..(y + 1) * sw * 4];
+            let start = (top + y) * stride + left;
+            let src = &frame.data[start..start + sw * 4];
             for (v, p) in row.iter_mut().zip(src.chunks_exact(4)) {
                 *v = p[c] as f32 / 255.0;
             }
@@ -119,6 +189,16 @@ pub fn preprocess_into(
         }
     }
     Ok(lb)
+}
+
+/// Builds the normalized `[3, side, side]` input for the whole of `frame`
+/// into `out` ([`preprocess_region_into`] on [`Region::whole`]).
+pub fn preprocess_into(
+    frame: &VideoFrame,
+    side: u32,
+    out: &mut Vec<f32>,
+) -> Result<Letterbox, VisionError> {
+    preprocess_region_into(frame, Region::whole(frame), side, out)
 }
 
 /// Allocating form of [`preprocess_into`].
@@ -157,16 +237,23 @@ pub struct DecodeParams {
     pub max_per_query: usize,
 }
 
-/// Turns raw outputs into detections in source coordinates.
+/// Appends to `out` one detection per (patch, query) pair of `outputs` whose
+/// score reaches the query's threshold, in patch order.
 ///
-/// `queries[q]` names column `q` of the logits. Fails when the slice lengths
-/// do not match the stated dimensions or the number of queries/thresholds.
-pub fn decode(
+/// `queries[q]` names column `q` of the logits and `thresholds[q]` is its
+/// score threshold. `place` maps a patch's box from input-square coordinates
+/// into the frame; a pair whose box it drops (`None`) is left out. Nothing is
+/// suppressed here: the candidates of one input, or of the several inputs of
+/// one pass ([`pass`]), go through NMS afterwards. Fails, appending nothing,
+/// when the slice lengths do not match the stated dimensions or the number of
+/// queries and thresholds.
+pub fn candidates(
     outputs: &OwlOutputs<'_>,
     queries: &[PromptQuery],
-    letterbox: &Letterbox,
-    params: &DecodeParams,
-) -> Result<Vec<Detection>, VisionError> {
+    thresholds: &[f32],
+    place: impl Fn(Rect) -> Option<Rect>,
+    out: &mut Vec<Detection>,
+) -> Result<(), VisionError> {
     let (nb, nq) = (outputs.num_boxes, outputs.num_queries);
     if outputs.logits.len() != nb * nq || outputs.boxes.len() != nb * 4 {
         return Err(VisionError::Shape(format!(
@@ -175,14 +262,13 @@ pub fn decode(
             outputs.boxes.len()
         )));
     }
-    if queries.len() != nq || params.thresholds.len() != nq {
+    if queries.len() != nq || thresholds.len() != nq {
         return Err(VisionError::Shape(format!(
             "{nq} logit columns but {} queries and {} thresholds",
             queries.len(),
-            params.thresholds.len()
+            thresholds.len()
         )));
     }
-    let mut detections = Vec::new();
     for (logits, bx) in outputs
         .logits
         .chunks_exact(nq.max(1))
@@ -192,14 +278,13 @@ pub fn decode(
         let mut rect = None;
         for (q, &logit) in logits.iter().enumerate() {
             let score = sigmoid(logit);
-            if score.is_nan() || score < params.thresholds[q] {
+            if score.is_nan() || score < thresholds[q] {
                 continue;
             }
-            let r = *rect.get_or_insert_with(|| {
-                letterbox.to_source(cxcywh_to_rect([bx[0], bx[1], bx[2], bx[3]]))
-            });
+            let r =
+                *rect.get_or_insert_with(|| place(cxcywh_to_rect([bx[0], bx[1], bx[2], bx[3]])));
             if let Some(bbox) = r {
-                detections.push(Detection {
+                out.push(Detection {
                     query: queries[q].id.clone(),
                     bbox,
                     score,
@@ -209,6 +294,24 @@ pub fn decode(
             }
         }
     }
+    Ok(())
+}
+
+/// Turns the raw outputs for an input that shows the whole frame into
+/// detections in source coordinates: its [`candidates`], then class-aware
+/// NMS.
+///
+/// `queries[q]` names column `q` of the logits. Fails when the slice lengths
+/// do not match the stated dimensions or the number of queries/thresholds.
+pub fn decode(
+    outputs: &OwlOutputs<'_>,
+    queries: &[PromptQuery],
+    letterbox: &Letterbox,
+    params: &DecodeParams,
+) -> Result<Vec<Detection>, VisionError> {
+    let mut detections = Vec::new();
+    let place = |r| letterbox.to_source(r);
+    candidates(outputs, queries, &params.thresholds, place, &mut detections)?;
     Ok(nms(detections, params.nms_iou, params.max_per_query))
 }
 
@@ -248,238 +351,4 @@ pub fn normalize_prompt(prompt: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use ac_core::{QueryId, SourceId};
-
-    use super::*;
-
-    fn frame(w: u32, h: u32, rgba: [u8; 4]) -> VideoFrame {
-        let data: Vec<u8> = (0..w * h).flat_map(|_| rgba).collect();
-        VideoFrame::new(
-            SourceId("c".into()),
-            0,
-            Duration::ZERO,
-            w,
-            h,
-            Arc::from(data),
-        )
-        .unwrap()
-    }
-
-    fn logit(p: f32) -> f32 {
-        (p / (1.0 - p)).ln()
-    }
-
-    #[test]
-    fn letterbox_fits_the_longer_side() {
-        let lb = Letterbox::new(1920, 1080, 960).unwrap();
-        assert_eq!((lb.content_w, lb.content_h), (960, 540));
-        let tall = Letterbox::new(720, 1280, 960).unwrap();
-        assert_eq!((tall.content_w, tall.content_h), (540, 960));
-        let small = Letterbox::new(320, 240, 960).unwrap();
-        assert_eq!((small.content_w, small.content_h), (960, 720));
-        assert!(Letterbox::new(0, 10, 960).is_err());
-        assert!(Letterbox::new(10, 10, 0).is_err());
-    }
-
-    #[test]
-    fn letterbox_undoes_padding() {
-        let lb = Letterbox::new(1920, 1080, 960).unwrap();
-        // Content spans the full width and the top 540/960 of the height.
-        let full = lb
-            .to_source(Rect::new(0.0, 0.0, 1.0, 540.0 / 960.0))
-            .unwrap();
-        assert!((full.w - 1.0).abs() < 1e-9 && (full.h - 1.0).abs() < 1e-9);
-        let r = lb.to_source(Rect::new(0.25, 0.125, 0.25, 0.25)).unwrap();
-        assert!((r.x - 0.25).abs() < 1e-9 && (r.w - 0.25).abs() < 1e-9);
-        assert!((r.y - 0.125 * 960.0 / 540.0).abs() < 1e-9);
-        assert!((r.h - 0.25 * 960.0 / 540.0).abs() < 1e-9);
-        // A box straddling the padding is clipped; one inside it vanishes.
-        let straddle = lb.to_source(Rect::new(0.1, 0.5, 0.2, 0.2)).unwrap();
-        assert!((straddle.bottom() - 1.0).abs() < 1e-9);
-        assert!(lb.to_source(Rect::new(0.1, 0.7, 0.2, 0.2)).is_none());
-    }
-
-    #[test]
-    fn preprocess_normalizes_content_and_pads_with_grey() {
-        let f = frame(40, 20, [255, 128, 0, 255]);
-        let (t, lb) = preprocess(&f, 16).unwrap();
-        assert_eq!((lb.content_w, lb.content_h), (16, 8));
-        assert_eq!(t.len(), 3 * 16 * 16);
-        let at = |c: usize, x: usize, y: usize| t[c * 256 + y * 16 + x];
-        for c in 0..3 {
-            let v = [1.0, 128.0 / 255.0, 0.0][c];
-            assert!((at(c, 3, 2) - (v - CLIP_MEAN[c]) / CLIP_STD[c]).abs() < 1e-5);
-            assert!((at(c, 15, 7) - (v - CLIP_MEAN[c]) / CLIP_STD[c]).abs() < 1e-5);
-            assert!((at(c, 0, 8) - (PAD_VALUE - CLIP_MEAN[c]) / CLIP_STD[c]).abs() < 1e-6);
-            assert!((at(c, 15, 15) - (PAD_VALUE - CLIP_MEAN[c]) / CLIP_STD[c]).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn preprocess_reuses_the_buffer() {
-        let mut buf = vec![9.0; 7];
-        let lb = preprocess_into(&frame(8, 8, [0, 0, 0, 255]), 4, &mut buf).unwrap();
-        assert_eq!(
-            lb,
-            Letterbox {
-                side: 4,
-                content_w: 4,
-                content_h: 4
-            }
-        );
-        assert_eq!(buf.len(), 48);
-        assert!((buf[0] + CLIP_MEAN[0] / CLIP_STD[0]).abs() < 1e-6);
-    }
-
-    #[test]
-    fn sigmoid_is_logistic() {
-        assert_eq!(sigmoid(0.0), 0.5);
-        assert!((sigmoid(logit(0.9)) - 0.9).abs() < 1e-6);
-        assert!(sigmoid(-100.0) >= 0.0 && sigmoid(100.0) <= 1.0);
-    }
-
-    fn params(thresholds: Vec<f32>) -> DecodeParams {
-        DecodeParams {
-            thresholds,
-            nms_iou: 0.3,
-            max_per_query: 10,
-        }
-    }
-
-    #[test]
-    fn decode_thresholds_per_query_maps_boxes_and_suppresses() {
-        let queries = [
-            PromptQuery::new("p", "person"),
-            PromptQuery::new("g", "guitar"),
-        ];
-        let lb = Letterbox::new(200, 100, 100).unwrap();
-        #[rustfmt::skip]
-        let boxes = [
-            0.25, 0.25, 0.2, 0.2,  // patch 0
-            0.26, 0.25, 0.2, 0.2,  // patch 1: overlaps patch 0
-            0.75, 0.25, 0.1, 0.1,  // patch 2
-        ];
-        #[rustfmt::skip]
-        let logits = [
-            logit(0.8), logit(0.05),
-            logit(0.6), logit(0.4),
-            logit(0.2), logit(0.35),
-        ];
-        let out = OwlOutputs {
-            logits: &logits,
-            boxes: &boxes,
-            num_boxes: 3,
-            num_queries: 2,
-        };
-        let dets = decode(&out, &queries, &lb, &params(vec![0.5, 0.3])).unwrap();
-        let summary: Vec<(&str, f32)> =
-            dets.iter().map(|d| (d.query.0.as_str(), d.score)).collect();
-        // person: patch 0 kept, patch 1 suppressed, patch 2 under threshold.
-        // guitar: patches 1 and 2 (not overlapping) above 0.3.
-        assert_eq!(summary.len(), 3);
-        assert_eq!(summary[0].0, "p");
-        assert!((summary[0].1 - 0.8).abs() < 1e-5);
-        assert_eq!((summary[1].0, summary[2].0), ("g", "g"));
-        let person = dets[0].bbox;
-        // Input-square (0.15..0.35, 0.15..0.35) -> source x same, y doubled.
-        assert!((person.x - 0.15).abs() < 1e-6 && (person.w - 0.2).abs() < 1e-6);
-        assert!((person.y - 0.3).abs() < 1e-6 && (person.h - 0.4).abs() < 1e-6);
-        assert_eq!(dets[2].query, QueryId("g".into()));
-        assert!((dets[2].bbox.center().x - 0.75).abs() < 1e-6);
-    }
-
-    #[test]
-    fn decode_drops_padding_boxes_and_nan_logits() {
-        let queries = [PromptQuery::new("p", "person")];
-        let lb = Letterbox::new(200, 100, 100).unwrap();
-        let boxes = [0.5, 0.9, 0.1, 0.1, 0.5, 0.25, 0.1, 0.1];
-        let logits = [logit(0.9), f32::NAN];
-        let out = OwlOutputs {
-            logits: &logits,
-            boxes: &boxes,
-            num_boxes: 2,
-            num_queries: 1,
-        };
-        assert!(
-            decode(&out, &queries, &lb, &params(vec![0.1]))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn decode_rejects_mismatched_shapes() {
-        let queries = [PromptQuery::new("p", "person")];
-        let lb = Letterbox::new(10, 10, 10).unwrap();
-        let bad_boxes = OwlOutputs {
-            logits: &[0.0; 2],
-            boxes: &[0.0; 7],
-            num_boxes: 2,
-            num_queries: 1,
-        };
-        assert!(matches!(
-            decode(&bad_boxes, &queries, &lb, &params(vec![0.1])),
-            Err(VisionError::Shape(_))
-        ));
-        let good = OwlOutputs {
-            logits: &[0.0; 2],
-            boxes: &[0.0; 8],
-            num_boxes: 2,
-            num_queries: 1,
-        };
-        assert!(matches!(
-            decode(&good, &[], &lb, &params(vec![0.1])),
-            Err(VisionError::Shape(_))
-        ));
-        assert!(matches!(
-            decode(&good, &queries, &lb, &params(vec![])),
-            Err(VisionError::Shape(_))
-        ));
-    }
-
-    #[test]
-    fn decode_with_no_boxes_is_empty() {
-        let queries = [PromptQuery::new("p", "person")];
-        let lb = Letterbox::new(10, 10, 10).unwrap();
-        let out = OwlOutputs {
-            logits: &[],
-            boxes: &[],
-            num_boxes: 0,
-            num_queries: 1,
-        };
-        assert!(
-            decode(&out, &queries, &lb, &params(vec![0.1]))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn pack_tokens_pads_truncates_and_masks() {
-        let seqs = vec![
-            vec![49406, 1929, 49407],
-            (0..20).collect::<Vec<u32>>(),
-            vec![],
-        ];
-        let (ids, mask) = pack_tokens(&seqs, 6, 0);
-        assert_eq!(&ids[0..6], &[49406, 1929, 49407, 0, 0, 0]);
-        assert_eq!(&mask[0..6], &[1, 1, 1, 0, 0, 0]);
-        assert_eq!(&ids[6..12], &[0, 1, 2, 3, 4, 19]);
-        assert_eq!(&mask[6..12], &[1; 6]);
-        assert_eq!(&ids[12..18], &[0; 6]);
-        assert_eq!(&mask[12..18], &[0; 6]);
-    }
-
-    #[test]
-    fn normalize_prompt_folds_case_and_space() {
-        assert_eq!(
-            normalize_prompt("  Person's   Upper\tBody "),
-            "person's upper body"
-        );
-        assert_eq!(normalize_prompt(""), "");
-    }
-}
+mod tests;

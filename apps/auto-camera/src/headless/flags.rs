@@ -17,7 +17,8 @@ pub struct HeadlessOptions {
     /// detector had loaded); the wait for a loading detector is not part
     /// of it.
     pub seconds: f64,
-    /// Program recording path; must not exist.
+    /// Program recording path; a file already there is kept, and the
+    /// recording takes the next free name beside it.
     pub record: Option<PathBuf>,
     /// Per-tick trace path (JSON Lines, [`crate::trace`]); must not exist.
     /// The trace covers the whole run, from the engine's first tick.

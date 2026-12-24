@@ -3,8 +3,9 @@
 //! Every test returns early (passing) when ffmpeg with libx264 or ffprobe is
 //! not installed, so the suite needs no media tooling to pass; with the
 //! tools present they prove the command line, the transports and the
-//! lifecycle against the actual encoder. No network is used: the RTMP test
-//! targets a closed loopback port.
+//! lifecycle against the actual encoder, a kill in the middle of a
+//! recording included. No network is used: the RTMP test targets a closed
+//! loopback port.
 
 mod common;
 
@@ -341,6 +342,85 @@ fn dropping_a_running_encoder_kills_ffmpeg() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Records noise to a scratch directory named `name`, also streaming to
+/// `rtmp_url` if there is one, kills ffmpeg once a megabyte is on the
+/// disk, and checks that what was written plays.
+#[cfg(unix)]
+fn kill_mid_recording(name: &str, rtmp_url: Option<String>) {
+    let dir = common::scratch_dir(name);
+    let path = dir.join("program.mp4");
+    // Noise at a show's kind of bitrate: megabytes reach the disk within
+    // seconds, as they do in a real recording (ffmpeg writes a file in
+    // pieces of 256 KiB, so a trickle would still be in its buffer).
+    let enc = common::start(&OutputConfig {
+        video_bitrate_kbps: 4000,
+        rtmp_url,
+        ..small(path.clone())
+    })
+    .unwrap();
+    let on_disk = || std::fs::metadata(&path).map_or(0, |m| m.len());
+    let mut feed = common::Feed::of(&enc, common::noise);
+    feed.until(Duration::from_secs(30), |_| on_disk() > 1_000_000)
+        .unwrap_or_else(|| panic!("nothing reaches the disk: {:?}", enc.stats()));
+    // As a crash or an out-of-memory kill ends it: no chance to close the
+    // file.
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &enc.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while enc.stats().ffmpeg_alive {
+        assert!(Instant::now() < deadline, "ffmpeg survives the kill");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let size = on_disk();
+    let end = enc.finish();
+    assert!(matches!(end, Err(OutputError::Failed { .. })), "{end:?}");
+    // The file is what it was, and it plays: at least a second of it.
+    assert_eq!(on_disk(), size);
+    let video = common::probe(
+        &path,
+        &[
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_name,nb_read_frames",
+        ],
+    );
+    assert_eq!(video["codec_name"], "h264");
+    let frames = common::num(&video, "nb_read_frames");
+    assert!(frames >= 30.0, "{frames} frames survive");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_ffmpeg_leaves_what_it_had_written_playable() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    kill_mid_recording("killed", None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_ffmpeg_leaves_a_recording_beside_a_stream_playable_too() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    // Beside a stream the recording is written by a thread of its own,
+    // from a queue (see `ac_output::args`); the stream goes nowhere here.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("rtmp://127.0.0.1:{port}/live/test-stream-key");
+    kill_mid_recording("killed-streaming", Some(url));
+}
+
 #[test]
 fn existing_recordings_are_never_overwritten() {
     if !common::have_ffmpeg() {
@@ -349,8 +429,55 @@ fn existing_recordings_are_never_overwritten() {
     let dir = common::scratch_dir("exists");
     let path = dir.join("program.mp4");
     std::fs::write(&path, b"yesterday's service").unwrap();
-    let err = common::start(&small(path.clone())).unwrap_err();
-    assert!(matches!(err, OutputError::InvalidConfig(_)), "{err:?}");
+    // The name is taken: no refusal, the recording goes beside it.
+    let enc = common::start(&small(path.clone())).unwrap();
+    let second = dir.join("program-2.mp4");
+    assert_eq!(enc.config().record_path.as_deref(), Some(second.as_path()));
+    for i in 0..15u32 {
+        enc.push_video(&common::frame(320, 180, i)).unwrap();
+    }
+    // A second encoder while the first still runs takes the next name.
+    let other = common::start(&small(path.clone())).unwrap();
+    let third = dir.join("program-3.mp4");
+    assert_eq!(other.config().record_path.as_deref(), Some(third.as_path()));
+    other.push_video(&common::frame(320, 180, 0)).unwrap();
+    other.finish().unwrap();
+    enc.finish().unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"yesterday's service");
+    let video = common::probe(
+        &second,
+        &[
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+        ],
+    );
+    assert_eq!(video["nb_read_frames"], "15");
+    assert!(std::fs::metadata(&third).unwrap().len() > 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_recording_folder_is_made_and_an_unusable_one_is_reported() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("folder");
+    let path = dir.join("shows/tonight/program.mp4");
+    let enc = common::start(&small(path.clone())).unwrap();
+    assert_eq!(enc.config().record_path.as_deref(), Some(path.as_path()));
+    enc.push_video(&common::frame(320, 180, 0)).unwrap();
+    enc.finish().unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+
+    // A file where the folder would be: said plainly, and ffmpeg never runs.
+    let blocked = dir.join("shows/tonight/program.mp4/inside.mp4");
+    let err = common::start(&small(blocked)).unwrap_err();
+    assert!(
+        matches!(&err, OutputError::Recording(m) if m.starts_with("cannot create the folder ")),
+        "{err:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

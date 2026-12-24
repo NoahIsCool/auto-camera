@@ -20,8 +20,9 @@
 //! one for a take that waited for preview to settle and was dropped, and
 //! one for a suggestion the director held back for the operator's shot,
 //! and clears a notice that has been shown long enough, by egui's clock.
-//! The app can raise one as the window opens, before any frame
-//! ([`Console::raise_on_open`]), for the config's load warnings.
+//! The app can raise one outside a frame ([`Console::raise_at`]): as the
+//! window opens, for the config's load warnings, and as a studio restarts
+//! after a change of sources or settings, for what that change has to say.
 //!
 //! # Alarms
 //!
@@ -81,6 +82,11 @@
 //! `StopOutput`. A question whose output ends first goes away unanswered,
 //! and the window stays open. Termination signals reach the console as
 //! `quitting`, and with it every close goes through.
+//!
+//! A close request the guard lets through is not cancelled here, and the
+//! console says that it let one through ([`Console::take_closing`]): what
+//! closing then means for the engine is the app's and the shell's to
+//! arrange ([`super::shell`] shuts it down behind a notice first).
 
 use ac_core::ShotId;
 use ac_engine::{Alarms, EngineCommand, EngineSnapshot, PromptReader, StudioConfig};
@@ -92,7 +98,8 @@ use super::header;
 use super::keys;
 use super::multiview;
 use super::notices::Notices;
-use super::panels::{self, OutputForm};
+use super::output_form::OutputForm;
+use super::panels;
 use super::query_form::QueryForm;
 use super::switching::{self, SwitchState};
 use super::textures::Textures;
@@ -147,6 +154,32 @@ pub struct Console {
     title: String,
     /// Output frame rate, which the header's elapsed times count in.
     fps: u32,
+    /// The operator pressed Sources (taken by [`Self::take_sources`]).
+    sources: bool,
+    /// The operator pressed Settings (taken by [`Self::take_settings`]).
+    settings: bool,
+    /// Why Sources and Settings are off for this studio, when its file
+    /// cannot be changed from the window ([`Self::lock`]).
+    locked: Option<String>,
+    /// Another dialog is open over the console (the source picker or the
+    /// Settings panel), so shortcuts are off.
+    blocked: bool,
+    /// The guard let a close request through (taken by
+    /// [`Self::take_closing`]).
+    closing: bool,
+}
+
+/// What the operator has typed into the console's forms and no engine
+/// holds: the Output panel's destinations and a prompt being written. The
+/// shell carries it to the console of the studio that restarts after a
+/// change of sources or settings ([`Console::retype`]), so pressing Apply
+/// never costs the operator what they typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typed {
+    /// The add-query form.
+    query: QueryForm,
+    /// The output form.
+    output: OutputForm,
 }
 
 impl Console {
@@ -172,6 +205,74 @@ impl Console {
             aspect: config.output.width as f32 / config.output.height.max(1) as f32,
             title: header::studio_title(config),
             fps: config.output.fps,
+            sources: false,
+            settings: false,
+            locked: None,
+            blocked: false,
+            closing: false,
+        }
+    }
+
+    /// Whether the operator pressed Sources since the last call.
+    pub fn take_sources(&mut self) -> bool {
+        std::mem::take(&mut self.sources)
+    }
+
+    /// Whether the operator pressed Settings since the last call.
+    pub fn take_settings(&mut self) -> bool {
+        std::mem::take(&mut self.settings)
+    }
+
+    /// Whether the guard let a close request through since the last call:
+    /// the window is closing unless whoever asks cancels the request.
+    pub fn take_closing(&mut self) -> bool {
+        std::mem::take(&mut self.closing)
+    }
+
+    /// Turns Sources and Settings off for this studio, with `why` as their
+    /// reason (its file cannot be changed from the window), or on again
+    /// with `None`.
+    pub fn lock(&mut self, why: Option<String>) {
+        self.locked = why;
+    }
+
+    /// Turns the shortcuts off while another dialog is open over the
+    /// console (`true`), or on again.
+    pub fn block(&mut self, blocked: bool) {
+        self.blocked = blocked;
+    }
+
+    /// The output form, for tests that type into it.
+    #[cfg(test)]
+    pub fn output_form(&mut self) -> &mut OutputForm {
+        &mut self.output_form
+    }
+
+    /// The add-query form, for tests that type into it.
+    #[cfg(test)]
+    pub fn query_form(&mut self) -> &mut QueryForm {
+        &mut self.query_form
+    }
+
+    /// What the operator has typed into the forms; see [`Typed`].
+    pub fn typed(&self) -> Typed {
+        Typed {
+            query: self.query_form.clone(),
+            output: self.output_form.clone(),
+        }
+    }
+
+    /// Puts back what the operator had `typed` on the console of the studio
+    /// this one replaces: the prompt being written, and each of the Output
+    /// panel's destinations unless the restart changed the stored one (when
+    /// `stream` or `recording` is false), which then shows instead.
+    pub fn retype(&mut self, typed: Typed, stream: bool, recording: bool) {
+        self.query_form = typed.query;
+        if stream {
+            self.output_form.rtmp_url = typed.output.rtmp_url;
+        }
+        if recording {
+            self.output_form.record_path = typed.output.record_path;
         }
     }
 
@@ -181,11 +282,12 @@ impl Console {
         self.notices.shown(snap)
     }
 
-    /// Raises `text`, a failure when `error`, as the window opens (the
-    /// config's load warnings): at egui time 0, since egui's clock counts
-    /// from the app's start, so it shows for as long as any other notice.
-    pub fn raise_on_open(&mut self, text: String, error: bool) {
-        self.notices.raise(text, error, 0.0);
+    /// Raises `text`, a failure when `error`, outside a frame, at egui time
+    /// `at`: 0 as the window opens (the config's load warnings), since
+    /// egui's clock counts from the app's start, and the time now for a
+    /// studio opened later, so it shows for as long as any other notice.
+    pub fn raise_at(&mut self, text: String, error: bool, at: f64) {
+        self.notices.raise(text, error, at);
     }
 
     /// Tells the console that the engine has answered every command it
@@ -232,12 +334,14 @@ impl Console {
         }
         let live = close_guard::output_live(snap);
         self.guard.observe(live, quitting);
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.guard.close_requested(live, quitting) == Verdict::KeepOpen
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            match self.guard.close_requested(live, quitting) {
+                Verdict::KeepOpen => ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose),
+                Verdict::Close => self.closing = true,
+            }
         }
-        let paused = ctx.egui_wants_keyboard_input() || self.guard.question().is_some();
+        let paused =
+            ctx.egui_wants_keyboard_input() || self.guard.question().is_some() || self.blocked;
         let ids: Vec<ShotId> = snap.shots.iter().map(|s| s.id.clone()).collect();
         let idle = !snap.switcher.in_transition;
         let mut seen = self.shown.clone();
@@ -257,7 +361,11 @@ impl Console {
         egui::Panel::top("header")
             .frame(bar_frame())
             .show(ui, |ui| {
-                commands.extend(header::show(ui, snap, &self.title, self.fps));
+                let locked = self.locked.as_deref();
+                let pressed = header::show(ui, snap, &self.title, self.fps, locked);
+                commands.extend(pressed.command);
+                self.sources |= pressed.sources;
+                self.settings |= pressed.settings;
             });
         egui::Panel::bottom("status")
             .frame(bar_frame())

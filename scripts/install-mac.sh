@@ -14,12 +14,14 @@
 #   3. OWLv2: a venv in models/.venv, exported to models/owlv2-split-onnx
 #   4. SAM 3.1: a venv in models/sam3/.venv and the pinned MLX weights in
 #      models/sam31-mlx, checked against their SHA-256
-#   5. build: target/release/auto-camera with the onnx and coreaudio features
+#   5. build: target/release/auto-camera with the onnx and coreaudio features,
+#      and "Auto Camera.command" in this checkout, a launcher to double-click
 #   6. warm-up: one headless run on a generated test clip, so the 2 to 3
 #      minute CoreML compile happens now and not when the show starts
 #
-# Everything the script downloads or builds stays in this checkout (models/
-# and target/ are gitignored) except Homebrew packages and the Rust toolchain.
+# Everything the script downloads or builds stays in this checkout (models/,
+# target/ and the launcher are gitignored) except Homebrew packages and the
+# Rust toolchain.
 # It never uses sudo. Options:
 #
 #   --skip-sam      no SAM 3.1 venv or weights (OWLv2 alone)
@@ -199,6 +201,16 @@ APP="$ROOT/target/release/auto-camera"
 mkdir -p recordings
 info "built $APP"
 
+# Something to double-click: the Finder opens a .command file in Terminal,
+# which stays the app macOS asks about the camera and the microphone for.
+# It names this checkout by its full path, so it also works from the Dock,
+# from the Desktop, or wherever else it is dragged; written again on every
+# run, so it follows a checkout that was moved.
+LAUNCHER="$ROOT/Auto Camera.command"
+printf '#!/bin/bash\ncd %q && exec target/release/auto-camera "$@"\n' "$ROOT" >"$LAUNCHER"
+chmod +x "$LAUNCHER"
+info "launcher: $LAUNCHER"
+
 # --------------------------------------------------------------- 6. warm-up
 if [ "$SKIP_WARMUP" = 1 ]; then
   step "Warm-up: skipped (--skip-warmup); the first OWLv2 run will spend 2 to 3 minutes preparing"
@@ -224,12 +236,19 @@ fi
 # ------------------------------------------------------------------- done
 step "Done"
 cat <<EOF
-    Make your studio once (a video file; set its path first):
-      cp config/file-source.example.toml config/show.toml
-    or from config/capture.example.toml (cameras) or
-    config/sam3-sidecar.example.toml (SAM 3.1). Then check and run it:
-      $APP --check
+    Start Auto Camera: double-click "Auto Camera.command" in
+      $ROOT
+    (it can be dragged to the Dock or the Desktop), or from a terminal:
       $APP
+
+    The first time, the window asks what to film: choose a video file or
+    tick your cameras, then press Open studio. Everything else is set in
+    the window too, from its header:
+      Sources...   another video file or set of cameras
+      Settings...  the sound (your soundboard), the detector (OWLv2 or
+                   SAM 3.1) and the output (picture size, stream address,
+                   recording file)
+    There is no file to edit.
 
     The demo studio (no camera or model needed):  $APP --demo
 

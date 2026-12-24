@@ -76,7 +76,13 @@ pub fn pills(snap: &EngineSnapshot, fps: u32) -> Vec<Pill> {
     });
     let out = &snap.output;
     if let OutputState::Failed(_) = out.state {
-        pills.push(Pill::new("OUTPUT FAILED", Look::Warning));
+        // A restart that waits is not the end of the session.
+        let label = if super::close_guard::restart_pending(out) {
+            "OUTPUT RESTARTING"
+        } else {
+            "OUTPUT FAILED"
+        };
+        pills.push(Pill::new(label, Look::Warning));
         return pills;
     }
     let live = matches!(out.state, OutputState::Running | OutputState::Stopping);
@@ -89,6 +95,8 @@ pub fn pills(snap: &EngineSnapshot, fps: u32) -> Vec<Pill> {
     });
     pills.push(match &out.record_path {
         Some(_) if starting => Pill::new("REC STARTING", Look::Warning),
+        // The stream can outlive a recording that could not be written.
+        Some(_) if live && out.recording_failed.is_some() => Pill::new("REC FAILED", Look::Warning),
         Some(_) if live => Pill::new(format!("REC {elapsed}"), Look::Live),
         _ => Pill::new("REC", Look::Idle),
     });
@@ -129,16 +137,41 @@ pub fn elapsed(frames: u64, fps: u32) -> Duration {
     Duration::from_secs(frames / u64::from(fps))
 }
 
+/// What the header's buttons asked for on one frame.
+#[derive(Debug, Default)]
+pub struct Pressed {
+    /// Save show's command, if it was pressed.
+    pub command: Option<ac_engine::EngineCommand>,
+    /// Sources was pressed: open the source picker.
+    pub sources: bool,
+    /// Settings was pressed: open the Settings panel.
+    pub settings: bool,
+}
+
+/// The Sources button's label.
+pub const SOURCES: &str = "Sources…";
+/// The Settings button's label.
+pub const SETTINGS: &str = "Settings…";
+/// Why Sources is off while the output is live.
+pub const SOURCES_LIVE: &str = "Stop the output first: changing sources restarts the studio";
+/// Why Settings is off while the output is live.
+pub const SETTINGS_LIVE: &str = "Stop the output first: changing settings restarts the studio";
+
 /// Draws the header for `snap`, under the window title `title`, for an
-/// output at `fps`, and returns the command of the Save show button
-/// (which sits at the left of the tally lamps), if it was pressed.
+/// output at `fps`, and returns what its buttons, Sources, Settings and
+/// Save show (at the left of the tally lamps), asked for. Sources and
+/// Settings are off while the output is live, since applying either
+/// restarts the engine, and while the studio file cannot be changed from
+/// the window, which `locked` then gives the reason for (the demo studio);
+/// each says why when the pointer rests on it.
 pub fn show(
     ui: &mut Ui,
     snap: &EngineSnapshot,
     title: &str,
     fps: u32,
-) -> Option<ac_engine::EngineCommand> {
-    let mut command = None;
+    locked: Option<&str>,
+) -> Pressed {
+    let mut pressed = Pressed::default();
     ui.horizontal_centered(|ui| {
         logo(ui);
         ui.label(theme::semibold(ui, "Auto Camera", theme::LARGE).color(theme::TEXT_STRONG));
@@ -158,10 +191,29 @@ pub fn show(
                 draw(ui, pill);
             }
             divider(ui);
-            command = super::save::button(ui);
+            pressed.command = super::save::button(ui);
+            let live = super::close_guard::output_live(snap);
+            let restarting = |ui: &mut Ui, label: &str, does: &str, while_live: &str| {
+                ui.add_enabled(locked.is_none() && !live, egui::Button::new(label))
+                    .on_hover_text(does)
+                    .on_disabled_hover_text(locked.unwrap_or(while_live))
+                    .clicked()
+            };
+            pressed.settings = restarting(
+                ui,
+                SETTINGS,
+                "Choose the sound, the detector and the output; restarts the studio",
+                SETTINGS_LIVE,
+            );
+            pressed.sources = restarting(
+                ui,
+                SOURCES,
+                "Choose the video file or cameras; restarts the studio",
+                SOURCES_LIVE,
+            );
         });
     });
-    command
+    pressed
 }
 
 /// Size of the studio clock, in points.
@@ -306,6 +358,15 @@ mod tests {
         );
         assert_eq!(look(&snap, "ON AIR"), Look::Live);
         assert_eq!(look(&snap, "REC"), Look::Live);
+        // A recording that could not be written does not count on: the
+        // stream goes on without it.
+        snap.output.recording_failed = Some("No space left on device".into());
+        assert_eq!(
+            texts(&snap),
+            ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC FAILED"]
+        );
+        assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
+        snap.output.recording_failed = None;
         // A recording alone leaves the stream lamp off.
         snap.output.rtmp_url = None;
         assert_eq!(look(&snap, "OFF AIR"), Look::Idle);
@@ -339,6 +400,15 @@ mod tests {
         let mut snap = snapshot();
         snap.output.state = OutputState::Failed("ffmpeg exited".into());
         assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OUTPUT FAILED"]);
+        // One the engine is starting again says that instead.
+        snap.output.restart = Some(ac_engine::OutputRestart {
+            attempt: 1,
+            error: "ffmpeg exited".into(),
+            retry_in: Some(std::time::Duration::from_secs(1)),
+        });
+        assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OUTPUT RESTARTING"]);
+        assert_eq!(look(&snap, "OUTPUT RESTARTING"), Look::Warning);
+        snap.output.restart = None;
         snap.running = false;
         assert_eq!(texts(&snap)[0], "ENGINE STOPPED");
         assert_eq!(look(&snap, "ENGINE"), Look::Live);
@@ -366,7 +436,7 @@ mod tests {
         let mut snap = snapshot();
         let painted = |snap: &EngineSnapshot| {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                egui::Panel::top("header").show(ui, |ui| show(ui, snap, "Stage", 30));
+                egui::Panel::top("header").show(ui, |ui| show(ui, snap, "Stage", 30, None));
                 stopped_banner(ui, snap);
             });
             out.shapes.iter().any(|c| {

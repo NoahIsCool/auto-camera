@@ -11,8 +11,9 @@
 //! the first request after the wait starts a new process.
 //!
 //! A child that answers a request, with a result or with an error reply,
-//! is healthy: the count resets. Saying hello is not enough, so a sidecar
-//! that loads and then dies on every request still backs off.
+//! in time or late, is healthy: the count resets. Saying hello is not
+//! enough, so a sidecar that loads and then dies on every request still
+//! backs off.
 //!
 //! # Invariants
 //!

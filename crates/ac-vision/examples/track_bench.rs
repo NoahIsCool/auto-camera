@@ -1,7 +1,10 @@
 //! Measures [`TemplateTracker`] cost per frame on synthetic 1080p video.
 //!
 //! Renders textured squares drifting across a noisy background and reports
-//! the mean wall time of `Tracker::update` for 1, 8 and 16 subjects. Run with
+//! the mean wall time of `Tracker::update` for 1, 8 and 16 subjects, then
+//! what the tracker's memory of recent frames costs: an update with nothing
+//! tracked (convert and remember), and the one update in which subjects
+//! started on a frame a second old catch up. Run with
 //! `cargo run --release -p ac-vision --example track_bench`.
 
 use std::sync::Arc;
@@ -93,6 +96,49 @@ fn main() {
         let per_frame = started.elapsed() / (FRAMES - 1);
         println!(
             "{n:>2} subjects: {per_frame:?} per 1080p frame (lowest confidence {min_conf:.2})"
+        );
+    }
+    memory_cost();
+}
+
+/// Reports the cost of remembering frames on an empty stage and of the
+/// update in which late subjects catch up.
+fn memory_cost() {
+    /// Frames watched before the late start.
+    const WATCHED: u32 = 60;
+    /// Frame the late subjects are started on.
+    const SEEN: u32 = 30;
+    let frames: Vec<VideoFrame> = (0..=WATCHED).map(|s| render(s, 8)).collect();
+    let mut watching = TemplateTracker::default();
+    let started = Instant::now();
+    for f in &frames[..WATCHED as usize] {
+        watching.update(f);
+    }
+    let per_frame = started.elapsed() / WATCHED;
+    println!(" 0 subjects: {per_frame:?} per 1080p frame (convert and remember)");
+    for n in [1u32, 8] {
+        let mut tracker = watching.clone();
+        for s in 0..n {
+            let (x, y) = corner(s, SEEN);
+            let bbox = Rect::new(
+                x as f64 / W as f64,
+                y as f64 / H as f64,
+                SIDE as f64 / W as f64,
+                SIDE as f64 / H as f64,
+            );
+            tracker
+                .start(&frames[SEEN as usize], SubjectId(s), bbox)
+                .expect("start");
+        }
+        let started = Instant::now();
+        let obs = tracker.update(&frames[WATCHED as usize]);
+        let took = started.elapsed();
+        let min_conf = obs.iter().map(|o| o.confidence).fold(1.0f32, f32::min);
+        println!(
+            "{n:>2} subjects started {} frames late: {took:?} for the update that catches up \
+             ({} remembered frames, lowest confidence {min_conf:.2})",
+            WATCHED - SEEN,
+            tracker.catch_up_steps()
         );
     }
 }

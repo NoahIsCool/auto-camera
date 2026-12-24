@@ -100,7 +100,7 @@ pub mod snapshot;
 pub mod trace;
 pub mod vision;
 
-pub use alarms::{Alarm, AlarmCause, AlarmChange, Alarms};
+pub use alarms::{Alarm, AlarmCause, AlarmChange, AlarmSeverity, Alarms};
 pub use catalog::{ShotStatus, subject_shot_id, wide_shot_id};
 pub use command::{CommandError, CommandReply, EngineCommand};
 pub use config::{
@@ -116,7 +116,8 @@ pub use readiness::{Readiness, SystemInspector};
 pub use runtime::{Engine, EngineError, EngineHandle, EngineOptions, EngineReport, PendingReply};
 pub use show::{SHOW_VERSION, Show};
 pub use snapshot::{
-    DirectorView, EngineSnapshot, KeepAwakeState, MatchView, OutputState, OutputView, PassOutcome,
-    QueryView, ShotView, SourceView, SubjectView, SwitcherView, Tally, TimingView,
+    DirectorView, EngineSnapshot, KeepAwakeState, MatchView, OutputRestart, OutputState,
+    OutputView, PassOutcome, QueryView, ShotView, SourceView, SubjectView, SwitcherView, Tally,
+    TimingView,
 };
 pub use trace::{TraceRecord, TraceSender};

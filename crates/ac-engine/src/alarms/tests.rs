@@ -4,7 +4,7 @@
 //! Every alarm is raised and cleared by its rule, with its hysteresis; an
 //! acknowledged alarm stays listed until its cause clears; stale and
 //! repeated snapshots change nothing. The program's rules are tested here,
-//! the output's in `output`.
+//! the output's in `output`, the detector's in `detector`.
 
 use std::path::PathBuf;
 
@@ -20,6 +20,7 @@ use crate::config::{SourceEntry, StudioConfig};
 use crate::core::EngineCore;
 use crate::snapshot::{OutputState, OutputView, ShotView, Tally, TimingView};
 
+mod detector;
 mod output;
 
 /// Program audio sample frames per second of the fixtures.

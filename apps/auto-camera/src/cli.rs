@@ -22,14 +22,17 @@
 //! file its Save show writes ([`crate::show`]); a headless run changes
 //! nothing a show holds, so it has nothing to save and refuses the flag.
 //! `--config` opens a studio file or a saved show. Without it the app opens
-//! the operator's own studio, [`DEFAULT_CONFIG`], relative to the working
-//! directory (the repository root under `cargo run`): a bare launch runs
-//! the real show, never a test pattern. That file is made from an example
-//! and is not in git (each machine has its own cameras and paths). The
-//! synthetic demo studio needs `--demo`, which stands for
-//! `--config` [`DEMO_CONFIG`].
+//! the operator's own studio, [`DEFAULT_CONFIG`], relative to the app's
+//! home, which a launch from anywhere else moves to first ([`crate::home`];
+//! the repository root under `cargo run`): a bare launch runs the real
+//! show, never a test pattern, and its window lays the show last saved
+//! from that studio over it. That file is made from an example and is
+//! not in git (each machine has its own cameras and paths). The synthetic
+//! demo studio needs `--demo`, which stands for `--config` [`DEMO_CONFIG`].
+//! A launch that moves home keeps the paths it was given where they were
+//! meant ([`Cli::anchor`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 
@@ -73,7 +76,8 @@ pub struct Cli {
         value_parser = parse_seconds
     )]
     pub seconds: f64,
-    /// Record program to this MP4 during a headless run; it must not exist.
+    /// Record program to this MP4 during a headless run; a file already
+    /// there is kept and the recording takes the next free name beside it.
     #[arg(long, value_name = "PATH", requires = "headless")]
     pub record: Option<PathBuf>,
     /// Write one JSON line per engine tick (subjects, shot targets and
@@ -145,6 +149,27 @@ impl Cli {
     /// Whether the path was not given: neither `--config` nor `--demo`.
     pub fn default_config(&self) -> bool {
         self.config.is_none() && !self.demo
+    }
+
+    /// Makes every relative path given on the command line absolute
+    /// against `dir`, the folder the launch was started in, so that each
+    /// still names the same file once the working folder has changed
+    /// ([`crate::home`]). Absolute paths, and options not given, stay as
+    /// they are.
+    pub fn anchor(&mut self, dir: &Path) {
+        let paths = [
+            &mut self.config,
+            &mut self.record,
+            &mut self.trace,
+            &mut self.record_detections,
+            &mut self.save_show,
+            &mut self.log_dir,
+        ];
+        for path in paths.into_iter().flatten() {
+            if path.is_relative() {
+                *path = dir.join(&*path);
+            }
+        }
     }
 }
 
@@ -322,6 +347,42 @@ mod tests {
         }
         assert!(parse(&["--frobnicate"]).is_err());
         assert_eq!(parse_seconds(" 1e1 "), Ok(10.0));
+    }
+
+    #[test]
+    fn anchoring_makes_every_relative_path_absolute_and_leaves_the_rest() {
+        let dir = Path::new("/started/here");
+        let mut cli = parse(&[
+            "--config",
+            "studios/hall.toml",
+            "--headless",
+            "--record",
+            "out.mp4",
+            "--trace",
+            "/tmp/t.jsonl",
+            "--record-detections",
+            "d.jsonl",
+            "--log-dir",
+            "logs",
+        ])
+        .unwrap();
+        cli.anchor(dir);
+        assert_eq!(cli.config, Some(dir.join("studios/hall.toml")));
+        assert_eq!(cli.record, Some(dir.join("out.mp4")));
+        assert_eq!(cli.trace, Some(PathBuf::from("/tmp/t.jsonl")));
+        assert_eq!(cli.record_detections, Some(dir.join("d.jsonl")));
+        assert_eq!(cli.log_dir, Some(dir.join("logs")));
+        assert_eq!(cli.save_show, None, "an option not given stays not given");
+        // Anchored once, a second anchoring elsewhere changes nothing.
+        let once = cli.clone();
+        cli.anchor(Path::new("/somewhere/else"));
+        assert_eq!(cli, once);
+        // The window's show file is anchored too, and the default studio
+        // stays the relative default.
+        let mut window = parse(&["--save-show", "sunday.show.toml"]).unwrap();
+        window.anchor(dir);
+        assert_eq!(window.save_show, Some(dir.join("sunday.show.toml")));
+        assert_eq!(window.config_path(), PathBuf::from(DEFAULT_CONFIG));
     }
 
     #[test]

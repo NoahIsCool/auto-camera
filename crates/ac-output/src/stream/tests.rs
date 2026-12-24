@@ -13,7 +13,10 @@
 //! * `ingest-stalls`: the receiver was stopped (`SIGSTOP`) for 5 s and
 //!   continued, at a bitrate that outgrows the socket buffers;
 //! * `slave-abandoned`: slave options the fifo did not get, so the tee
-//!   dropped the RTMP slave (#1) at its first failure.
+//!   dropped the RTMP slave (#1) at its first failure;
+//! * `recording-unopened`: the recording's folder did not exist while the
+//!   receiver took the whole stream (the recording has a fifo of its own
+//!   beside a stream, and that fifo says so).
 
 use super::*;
 
@@ -29,6 +32,8 @@ const INGEST_HANGS: &str = include_str!("../../tests/fixtures/stderr/ingest-hang
 const INGEST_STALLS: &str = include_str!("../../tests/fixtures/stderr/ingest-stalls.log");
 /// `slave-abandoned.log`.
 const SLAVE_ABANDONED: &str = include_str!("../../tests/fixtures/stderr/slave-abandoned.log");
+/// `recording-unopened.log`.
+const RECORDING_UNOPENED: &str = include_str!("../../tests/fixtures/stderr/recording-unopened.log");
 
 /// The settle time of a 30 fps stream without audio: 2 s of queue + 1 s.
 const SETTLE: Duration = Duration::from_secs(3);
@@ -239,6 +244,68 @@ fn only_the_fifo_and_tee_speak_for_the_connection() {
 }
 
 #[test]
+fn the_recordings_fifo_does_not_speak_for_the_connection() {
+    // A recording that cannot be opened beside a stream that is taken.
+    let mut m = monitor();
+    let events = replay(&mut m, RECORDING_UNOPENED, secs(0.1));
+    assert_eq!(events, [], "the stream had no event");
+    assert_eq!(state(&m, secs(0.1)), StreamState::Connecting);
+    let health = m.health(Some(SETTLE), true, None);
+    assert_eq!(health.state, StreamState::Connected);
+    assert_eq!((health.outages, health.reconnects), (0, 0));
+    assert!(!health.stalled);
+
+    // The fixture has the line, and the tee's notice for slave 0, which
+    // is the recording's: the recording module reads that one.
+    let unopened: Vec<LogLine> = RECORDING_UNOPENED
+        .lines()
+        .map(LogLine::parse)
+        .filter(is_recording_line)
+        .collect();
+    assert_eq!(unopened.len(), 1, "{unopened:?}");
+    assert!(unopened[0].is_error() && !is_stream_line(&unopened[0]));
+    assert_eq!(
+        RECORDING_UNOPENED
+            .lines()
+            .filter_map(|l| crate::recording::failure(&LogLine::parse(l), 0))
+            .collect::<Vec<_>>(),
+        ["the recording's folder is missing"]
+    );
+
+    // Only a file's line is the recording's: the stream's fifo says the
+    // same words of its URL, and other objects are not fifos.
+    for (line, recording) in [
+        (
+            "[fifo @ 0x1] [error] Error opening file:a.mp4: Permission denied",
+            true,
+        ),
+        (
+            "[fifo @ 0x1] [error] Error opening rtmp://h/app/file:x: refused",
+            false,
+        ),
+        (
+            "[fifo @ 0x1] [error] Error opening rtmps://h/app/k: refused",
+            false,
+        ),
+        ("[fifo @ 0x1] [warning] FIFO queue full", false),
+        (
+            "[tee @ 0x1] [error] Error opening file:a.mp4: Permission denied",
+            false,
+        ),
+        ("[error] Error opening file:a.mp4: Permission denied", false),
+        ("Error opening file:a.mp4", false),
+    ] {
+        let parsed = LogLine::parse(line);
+        assert_eq!(is_recording_line(&parsed), recording, "{line}");
+        if recording {
+            assert_eq!(monitor().event(&parsed), None, "{line}");
+        }
+    }
+    let refused = LogLine::parse("[fifo @ 0x1] [error] Error opening rtmp://h/app/file:x: refused");
+    assert_eq!(monitor().event(&refused), Some(StreamEvent::OpenFailed));
+}
+
+#[test]
 fn stream_lines_are_those_of_the_streams_objects() {
     for (line, stream) in [
         (
@@ -250,6 +317,11 @@ fn stream_lines_are_those_of_the_streams_objects() {
             true,
         ),
         ("[rtmp @ 0x1] [error] Server error: Bad key", true),
+        // The recording's fifo, beside a stream, about its file.
+        (
+            "[fifo @ 0x1] [error] Error opening file:/rec/a.mp4: No such file or directory",
+            false,
+        ),
         ("[tls @ 0x1] [error] handshake failed", true),
         ("[flv @ 0x1] [warning] Failed to update header", true),
         ("[tee @ 0x1] [error] Slave muxer #0 failed", false),

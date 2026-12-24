@@ -1,9 +1,12 @@
 //! Tests for the per-shot framing controller: dead zone, springs, loss,
-//! head memory and the zoom-limit verdict.
+//! head memory and the zoom-limit verdict here, the edges of the picture in
+//! [`edges`].
 
 use ac_core::ShotSize;
 
 use super::*;
+
+mod edges;
 
 /// 16:9, in and out.
 const A: f64 = 16.0 / 9.0;
@@ -103,8 +106,11 @@ fn person_boxes_seed_then_smooth_the_head_memory() {
     assert_eq!(f.head_height(), None);
     f.aim(&standing(), Extent::Person, &close(), 0.0);
     assert!((f.head_height().unwrap() - 0.5 / 7.5).abs() < 1e-12);
-    // A taller box (walking toward the camera) moves the memory half
-    // way in one half-life, in any number of steps.
+    // Once the memory is old (ten seconds of that box), a taller box
+    // (walking toward the camera) moves it half way in one half-life, in
+    // any number of steps.
+    aim_for(&mut f, standing(), &close(), 10.0);
+    assert!((f.head_height().unwrap() - 0.5 / 7.5).abs() < 1e-12);
     let taller = Rect::new(0.45, 0.2, 0.12, 0.7);
     let half_life = FramerConfig::default().head_half_life;
     for _ in 0..50 {
@@ -269,6 +275,90 @@ fn truncated_boxes_raise_the_memory_but_never_lower_it() {
     assert!((f.head_height().unwrap() - halfway).abs() < 1e-3);
     aim_for(&mut f, cut_off, &p, 20.0 * half_life);
     assert!((f.head_height().unwrap() - 0.8 / 7.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_remembered_person_keeps_their_shot_in_the_bottom_band() {
+    // Feet 2% above the bottom edge read as cut by the frame; the head the
+    // shot remembers is the head that box shows, so nothing moves.
+    let mut f = framer();
+    let before = aim_for(&mut f, standing(), &close(), 2.0);
+    let low = Rect::new(0.45, 0.48, 0.1, 0.5);
+    assert!(crate::person::looks_truncated(&low, A));
+    let after = f.aim(&low, Extent::Person, &close(), 1.0 / 30.0);
+    assert!(!after.limited_by_zoom);
+    assert!((after.width - before.width).abs() < 1e-12);
+    let crown = |c: Composition, b: Rect| (b.y - c.rect(A, A).y) / c.rect(A, A).h;
+    assert!((crown(after, low) - crown(before, standing())).abs() < 1e-9);
+}
+
+/// A person whose head is 0.1 of the frame high, cut by the frame at
+/// mid-thigh, in a box that ends 4% above the bottom edge and so passes as
+/// a whole standing body with a head of `0.5 / 7.5`.
+fn cut_but_passing() -> Rect {
+    Rect::new(0.4, 0.46, 0.15, 0.5)
+}
+
+/// The person of [`cut_but_passing`] in a box that reaches the bottom edge.
+fn cut_at_the_edge() -> Rect {
+    Rect::new(0.4, 0.46, 0.15, 0.54)
+}
+
+/// The person of [`cut_but_passing`] a step back, feet in view: whole.
+fn stepped_back() -> Rect {
+    Rect::new(0.4, 0.2, 0.15, 0.75)
+}
+
+#[test]
+fn a_memory_made_by_one_box_is_corrected_by_a_second_of_whole_boxes() {
+    let mut f = framer();
+    let medium = standard(ShotSize::Medium);
+    assert!(!crate::person::looks_truncated(&cut_but_passing(), A));
+    f.aim(&cut_but_passing(), Extent::Person, &medium, 1.0 / 30.0);
+    assert!((f.head_height().unwrap() - 0.5 / 7.5).abs() < 1e-12);
+    // Boxes the frame cuts measure no head and cannot correct it: a minute
+    // later Medium is still drawn at the ceiling.
+    assert!(crate::person::looks_truncated(&cut_at_the_edge(), A));
+    let pinned = aim_for(&mut f, cut_at_the_edge(), &medium, 60.0);
+    assert!(pinned.limited_by_zoom);
+    assert!(f.head_height().unwrap() <= 0.54 / 7.5);
+    // One second of the whole person does, almost all the way ...
+    assert!(!crate::person::looks_truncated(&stepped_back(), A));
+    aim_for(&mut f, stepped_back(), &medium, 1.0);
+    let head = f.head_height().unwrap();
+    assert!((head - 0.1).abs() < 0.001, "{head}");
+    // ... and that head sizes the shot when the frame cuts them again.
+    let back = f.aim(&cut_at_the_edge(), Extent::Person, &medium, 1.0 / 30.0);
+    assert!(!back.limited_by_zoom);
+    assert!((back.rect(A, A).h - 3.0 * head / 0.92).abs() < 1e-9);
+}
+
+#[test]
+fn a_person_the_frame_always_cuts_is_not_held_at_the_zoom_ceiling() {
+    // The box seen on real footage: half the frame high, ending 1.5% short
+    // of the bottom edge, its bottom wandering inside the band as a
+    // tracker's does. Read as whole it kept Medium and Medium close at the
+    // ceiling, flagged, for as long as the person stood there.
+    let dt = 1.0 / 30.0;
+    for size in [ShotSize::Medium, ShotSize::MediumClose] {
+        let p = standard(size);
+        let knee_up = |i: usize| {
+            let wander = 0.01 * ((i % 3) as f64 - 1.0);
+            Rect::new(0.4, 0.485, 0.15, 0.5 + wander)
+        };
+        let first = SubjectGeometry::new(knee_up(1), Extent::Person);
+        let initial = compose_subject(&first, &p, A, A);
+        let mut f = ShotFramer::new(FramerConfig::default(), initial, A, A);
+        for i in 0..1800 {
+            let target = f.aim(&knee_up(i), Extent::Person, &p, dt);
+            assert!(!target.limited_by_zoom, "{size:?} frame {i}");
+            assert!(!f.step(Some(target), dt).limited_by_zoom, "{size:?}");
+        }
+        assert_eq!(f.head_height(), None, "{size:?}: nothing measured");
+        let fill = crate::compose(&knee_up(1), &p, A, A);
+        let width = f.current().width;
+        assert!((width / fill.width - 1.0).abs() < 0.08, "{size:?}: {width}");
+    }
 }
 
 /// An object box `h` high, near the 4x Close ceiling (`h / 0.92 = 0.25`).

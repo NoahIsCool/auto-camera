@@ -19,9 +19,9 @@
 //! repeating its numbers: it builds the session config a start would build,
 //! with a stand-in recording path when the table names no destination and
 //! a stand-in audio format so the AAC bitrate is checked whether or not
-//! `audio_source` is set. The check stays pure: whether a recording path
-//! exists, or its folder does, is asked at start (and by the readiness
-//! check, [`crate::readiness`]).
+//! `audio_source` is set. The check stays pure: the recording's folder is
+//! made and a free name for the file taken when the output starts (the
+//! readiness check, [`crate::readiness`], looks at both beforehand).
 
 use std::path::PathBuf;
 
@@ -88,10 +88,12 @@ pub struct OutputSettings {
     /// Default RTMP URL (with stream key) for `StartOutput`; `rtmp://` or
     /// `rtmps://`. Empty means none.
     pub rtmp_url: Option<String>,
-    /// Default recording path for `StartOutput`; it must not exist when the
-    /// output starts. Empty means none. Like `ffmpeg` and unlike the
-    /// config's other paths, a relative one is taken from the working
-    /// folder, as a path typed at Start Output is.
+    /// Default recording path for `StartOutput`. Empty means none. A file
+    /// that exists is never overwritten: the recording then goes to the
+    /// next free name beside it (`show-2.mp4`), and its folder is made if
+    /// it is missing. Like `ffmpeg` and unlike the config's other paths, a
+    /// relative one is taken from the working folder, as a path typed at
+    /// Start Output is.
     pub record_path: Option<PathBuf>,
     /// Source (its embedded audio, mixed to stereo as it is decoded) or
     /// audio input (picked to stereo) whose audio becomes program audio

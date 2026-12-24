@@ -14,6 +14,12 @@ pub(crate) fn t(s: f64) -> Duration {
     Duration::from_secs_f64(s)
 }
 
+/// Media time `ms` milliseconds into the stream: exact, for scenarios that
+/// step frame by frame up to a deadline.
+pub(crate) fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
 /// A query id.
 pub(crate) fn q(name: &str) -> QueryId {
     QueryId(name.into())
@@ -67,6 +73,17 @@ pub(crate) fn created(events: &[StoreEvent]) -> Vec<SubjectId> {
         .iter()
         .filter_map(|e| match e {
             StoreEvent::Created { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ids of the `Recovered` events in `events`.
+pub(crate) fn recovered(events: &[StoreEvent]) -> Vec<SubjectId> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StoreEvent::Recovered { id } => Some(*id),
             _ => None,
         })
         .collect()

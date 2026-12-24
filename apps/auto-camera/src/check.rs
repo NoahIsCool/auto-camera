@@ -10,8 +10,9 @@
 //! line, and turns the verdict into the exit status: 0 when nothing was
 //! found that would stop the studio (warnings allowed), [`NOT_READY`] (2,
 //! as for a config that does not load) otherwise. When the default config
-//! path names no file, a hint says that it is relative to the working
-//! folder; a default config that is there gets none, whatever its problems.
+//! path names no file, a hint says how the operator's studio is made (by
+//! the window, which asks for a video file or cameras); a default config
+//! that is there gets none, whatever its problems.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -23,15 +24,16 @@ use ac_engine::{Readiness, SystemInspector};
 /// Exit status when the check found a problem.
 pub const NOT_READY: u8 = 2;
 
-/// Printed about the default config path (`config/show.toml`, relative to
-/// the working directory), by `--check` and by a run when nothing is
-/// there or it does not load: how to make the operator's studio from an
-/// example, since a bare launch no longer falls back to the demo.
+/// Printed about the default config path (`config/show.toml` in the app's
+/// folder), by `--check` when nothing is there and by a headless run when
+/// nothing is there or it does not load: the window is where the
+/// operator's studio is made and put right, so nobody is sent to copy and
+/// edit a file, and a bare launch does not fall back to the demo.
 pub const DEFAULT_CONFIG_HINT: &str = concat!(
-    "  Make your studio from an example, edit it, then start again:\n",
-    "    cp config/file-source.example.toml config/show.toml   # a video file\n",
-    "    cp config/capture.example.toml config/show.toml       # cameras\n",
-    "  Run from the repository root, or pass --config PATH; --demo opens the demo.",
+    "  Start Auto Camera on its own, without --check or --headless: its window\n",
+    "  makes your studio from a video file or the cameras you choose, and when a\n",
+    "  studio does not open it says why and offers the ways to put it right.\n",
+    "  --config PATH opens another studio; --demo opens the demo.",
 );
 
 /// Width of a finding's mark column, `ok`, `warning` or `problem`.

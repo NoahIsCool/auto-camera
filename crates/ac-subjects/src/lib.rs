@@ -8,14 +8,29 @@
 //! that shots can be built on:
 //!
 //! * detections are associated to subjects with optimal (Hungarian)
-//!   assignment against motion-predicted boxes, and re-anchor them;
+//!   assignment against the boxes the subjects had on the detector's
+//!   frame, which the store remembers, and re-anchor them;
+//! * a subject lost while its entity walked on is found again by the next
+//!   detection within a walk of where it was last seen, instead of that
+//!   detection becoming a new subject;
 //! * track observations move subjects between detections but never create
 //!   or revive one;
 //! * prompts that find the same entity become aliases of one subject;
-//! * admission is fair across prompts and bounded by a soft cap (hard cap
-//!   [`HARD_CAP`]);
-//! * operator intent wins: pinned, hidden and on-air (protected) subjects are
-//!   never retired automatically, and a reacquire keeps the subject's id.
+//! * admission is fair across prompts and bounded by a configured number
+//!   of slots (at most [`HARD_CAP`]); subjects the operator hid hold none,
+//!   and are bounded separately;
+//! * a subject that is there keeps its slot: a lost one for the few
+//!   seconds it is expected back, a tracking one against anything the
+//!   detector has found only once, against anything of another prompt
+//!   that most of its latest looks did not find, against one poor look
+//!   of its own, and against whatever turns up where the store has
+//!   twice given up a subject that the detector found only now and then,
+//!   until five looks running have found it;
+//! * operator intent wins: pinned and on-air (protected) subjects never
+//!   expire and are never evicted or displaced; a hidden subject is never
+//!   evicted or displaced either, and leaves only once it has stayed lost
+//!   for the retirement time or when more are hidden than the store keeps;
+//!   a reacquire keeps the subject's id.
 //!
 //! The store is pure and deterministic. Time is the source's media clock
 //! (`Duration` PTS) passed into every call, every change is returned as a
@@ -46,12 +61,15 @@ pub mod config;
 pub mod event;
 pub mod observation;
 pub mod record;
+pub mod scores;
 pub mod store;
+mod trail;
 
 pub use config::{HARD_CAP, StoreConfig};
 pub use event::{RetireReason, StoreError, StoreEvent};
 pub use observation::{Detection, TrackObservation};
 pub use record::SubjectRecord;
+pub use scores::OwnScores;
 pub use store::SubjectStore;
 
 #[cfg(test)]

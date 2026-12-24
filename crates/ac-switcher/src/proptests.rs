@@ -27,7 +27,12 @@
 //!   opacity, and the overlay);
 //! * a refused press changes nothing; nothing is queued outside a
 //!   transition; a dropped take was dropped for its own shot, which is
-//!   unavailable at that step and stays on preview.
+//!   unavailable at that step and stays on preview;
+//! * numbers that are none are never taken up: a T-bar position that is not
+//!   finite is refused, a time step that is not a positive finite number of
+//!   seconds changes nothing, and a mix or a dip with such a duration is
+//!   refused. Among them or not, every exposure and every opacity of the
+//!   picture stays a number in `0.0..=1.0`.
 
 use std::collections::HashSet;
 
@@ -50,11 +55,11 @@ enum Op {
     CutTo(usize),
     /// Auto.
     Auto,
-    /// Move the T-bar to a position, possibly out of range.
+    /// Move the T-bar to a position, possibly out of range or no number.
     TBar(f64),
-    /// Advance the clock by `dt` seconds, possibly zero.
+    /// Advance the clock by `dt` seconds, possibly zero or no time at all.
     Tick(f64),
-    /// Select a transition kind and duration.
+    /// Select a transition kind and duration, possibly no duration at all.
     Select(TransitionKind, f64),
 }
 
@@ -81,6 +86,31 @@ fn arb_kind() -> impl Strategy<Value = TransitionKind> {
     ]
 }
 
+/// A number that is neither a position nor a length of time.
+fn arb_no_number() -> impl Strategy<Value = f64> {
+    prop_oneof![Just(f64::NAN), Just(f64::INFINITY), Just(f64::NEG_INFINITY),]
+}
+
+/// Any T-bar position: mostly in or just out of range, sometimes no number.
+fn arb_position() -> impl Strategy<Value = f64> {
+    prop_oneof![6 => -0.2f64..1.2, 1 => arb_no_number()]
+}
+
+/// Any time step or duration: `usual` mostly, sometimes zero, negative or
+/// no number.
+fn arb_seconds(usual: std::ops::Range<f64>) -> impl Strategy<Value = f64> {
+    prop_oneof![
+        8 => usual,
+        1 => Just(0.0),
+        1 => prop_oneof![Just(-1.0), arb_no_number()],
+    ]
+}
+
+/// True when `seconds` is a positive finite length of time.
+fn is_time(seconds: f64) -> bool {
+    seconds.is_finite() && seconds > 0.0
+}
+
 /// Any press, ticks most often so transitions run to their ends.
 fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -88,9 +118,9 @@ fn arb_op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Cut),
         1 => (0..SHOTS).prop_map(Op::CutTo),
         2 => Just(Op::Auto),
-        1 => (-0.2f64..1.2).prop_map(Op::TBar),
-        6 => prop_oneof![4 => 0.0f64..0.5, 1 => Just(0.0)].prop_map(Op::Tick),
-        1 => (arb_kind(), 0.05f64..2.0).prop_map(|(k, d)| Op::Select(k, d)),
+        1 => arb_position().prop_map(Op::TBar),
+        6 => arb_seconds(0.0..0.5).prop_map(Op::Tick),
+        1 => (arb_kind(), arb_seconds(0.05..2.0)).prop_map(|(k, d)| Op::Select(k, d)),
     ]
 }
 
@@ -171,6 +201,43 @@ fn apply(
     }
 }
 
+/// True when `a` and `b` are in the same state. Unlike `==`, this holds for
+/// a switcher with a cut selected whose duration is NaN, which no number
+/// equals.
+fn same(a: &Switcher, b: &Switcher) -> bool {
+    format!("{a:?}") == format!("{b:?}")
+}
+
+/// Checks that step `op` from `before` to `after` took up no number that is
+/// none; see the module docs.
+fn check_numbers(
+    before: &Switcher,
+    after: &Switcher,
+    op: &Op,
+    result: &Result<(), SwitchError>,
+) -> Result<(), TestCaseError> {
+    match op {
+        Op::TBar(position) if !position.is_finite() => {
+            let refused = matches!(result, Err(SwitchError::InvalidPosition(_)));
+            prop_assert!(refused, "T-bar at {}: {:?}", position, result);
+        }
+        Op::Tick(dt) if !is_time(*dt) => {
+            prop_assert!(same(before, after), "a tick of {} s moved it", dt);
+        }
+        Op::Select(kind, duration) if !is_time(*duration) => {
+            let refused = matches!(result, Err(SwitchError::InvalidDuration(_)));
+            let cut = *kind == TransitionKind::Cut;
+            prop_assert_eq!(refused, !cut, "{:?} of {} s", kind, duration);
+        }
+        _ => {}
+    }
+    let out = after.output();
+    let alpha = out.overlay.as_ref().map_or(0.0, |(_, a)| *a);
+    prop_assert!((0.0..=1.0).contains(&alpha), "overlay opacity {}", alpha);
+    prop_assert!((0.0..=1.0).contains(&out.dip), "dip opacity {}", out.dip);
+    Ok(())
+}
+
 /// Checks every invariant of the module docs after step `op` from `before`
 /// to `after`, where `available` held.
 fn check(
@@ -182,8 +249,9 @@ fn check(
     dead: u8,
 ) -> Result<(), TestCaseError> {
     if result.is_err() {
-        prop_assert_eq!(before, after, "a refused press changed the switcher");
+        prop_assert!(same(before, after), "a refused press changed the switcher");
     }
+    check_numbers(before, after, op, result)?;
     let was = shown(before);
     for s in shown(after).difference(&was) {
         prop_assert!(available(s), "{:?} went on air while unavailable", s);

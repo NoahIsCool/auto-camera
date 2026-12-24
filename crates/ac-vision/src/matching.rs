@@ -23,7 +23,15 @@
 //! [`MatchPlan::new`] turns the operator's queries into the model's queries:
 //!
 //! * the person query ([`PERSON_PROMPT`] unless configured), always first;
-//! * per user prompt, what [`selector`] makes of it:
+//! * per *object query* (one whose [`PromptQuery::basis`] is
+//!   [`Basis::Object`]: the operator asked to frame a thing, "a guitar",
+//!   "the lectern", "drum kit"), its phrase as typed. Its own boxes are
+//!   returned, marked [`Extent::Object`], at the object threshold: a guitar
+//!   on its stand or a lectern on an empty stage is a subject by itself,
+//!   held or not. Before object queries were routed this way they were read
+//!   as "the people holding a guitar", and an object nobody stood at was
+//!   never found;
+//! * per other user prompt, what [`selector`] makes of it:
 //!   * an *object*: [`object_phrase`] parses "a person playing guitar" into
 //!     "a guitar" and "a person speaking at a lectern" into "a lectern". A
 //!     prompt with no person word ("a guitarist", "the drummer") is its own
@@ -32,14 +40,18 @@
 //!     woman", "a person speaking", "a tall person"), or whose "object" is
 //!     another person ("a man next to a woman"). The prompt itself is asked
 //!     for and its boxes are attached like an object's; asking for "a woman"
-//!     must not pick the woman next to the man.
+//!     must not pick the woman next to the man. A prompt that is nothing
+//!     but a noun is a described person too when the caller says it names
+//!     a person ([`Basis::Person`]: "a host", "the bride", "musicians"),
+//!     whether or not that noun is one of the few person words here.
 //!   * *everyone*: a prompt that only says "person" ("a person", "people").
 //!
 //! Identical model queries are asked for once. [`MatchPlan::assign`] maps
-//! the decoded model detections back to the operator's queries: the output
-//! box is always a whole-person box, marked [`Extent::Person`] so framing
-//! cuts it at body lines rather than filling the frame with it, and its
-//! score is the object's score (the person's, for an everyone prompt).
+//! the decoded model detections back to the operator's queries: apart from
+//! object queries, the output box is always a whole-person box, marked
+//! [`Extent::Person`] so framing cuts it at body lines rather than filling
+//! the frame with it, and its score is the object's score (the person's,
+//! for an everyone prompt).
 //!
 //! Scores are thresholded on two scales. OWLv2 scores a named object high
 //! (0.6–0.75 for real guitars) but anything describing a person low (about
@@ -56,10 +68,13 @@
 //! "person" box nested in them (their head and shoulders), and both
 //! fractions are then 1, so rounding alone must not decide between them.
 //!
-//! A "person" box that contains two or more other people is a group (OWLv2
-//! sometimes boxes a whole projection screen of photos, or a whole band, as
-//! "a person"); it is dropped before objects are attached, so objects under
-//! it do not make a false subject.
+//! A "person" box drawn around several people standing side by side is a
+//! group (OWLv2 sometimes boxes a whole band, or a row of a choir, as "a
+//! person"); it is dropped before objects are attached, so objects under it
+//! do not make a false subject. Other "person" boxes merely lying inside a
+//! box do not make it a group: a performer's box holds their own head and
+//! torso boxes, the smaller people behind them and the audience heads in
+//! front of them. The rule is in the `groups` submodule.
 //!
 //! # Limits
 //!
@@ -74,13 +89,30 @@
 //! [`Selector::Described`] route at the person threshold picks everyone
 //! (measured on 40 labelled frames: the speaker in 20 of 20, with 300 false
 //! boxes).
+//!
+//! The person words here are the few after which a phrase describes a
+//! person; the prompt parser knows many more (`ac_core::lexicon`), and says
+//! so through the query's basis. A bare noun it calls a person ("a host",
+//! "the bride") describes a person and nothing else, so it is thresholded
+//! on the person scale like "a woman": a description of a person seldom
+//! reaches the object threshold. That follows from the two scales above
+//! and is not measured noun by noun: where OWLv2 cannot tell the role
+//! ("host", "guest"), such a prompt picks several people or all of them,
+//! as an action does. A longer phrase around a noun this module does not
+//! know ("worship leader", "bass player", "the host at the lectern") stays
+//! its own object on the object scale, because its other words may name
+//! something to see (the bass), which scores as an object does.
 
 use std::collections::HashMap;
 
-use ac_core::{Extent, QueryId, Rect};
+use ac_core::{Basis, Extent, QueryId, Rect};
 
 use crate::api::{Detection, PromptQuery};
 use crate::owl::normalize_prompt;
+
+mod groups;
+
+use groups::drop_groups;
 
 /// The default person query, asked on every pass.
 pub const PERSON_PROMPT: &str = "a person";
@@ -143,20 +175,14 @@ pub enum Selector {
 
 /// The selector for one prompt; see the module docs.
 pub fn selector(prompt: &str) -> Selector {
-    // Typographic apostrophes would otherwise split "person’s" into two words.
-    let text = normalize_prompt(&prompt.replace(['\u{2018}', '\u{2019}'], "'"));
-    let words: Vec<&str> = text
-        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-'))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let text = canonical(prompt);
+    let words: Vec<&str> = words_of(&text).collect();
     let Some(k) = words.iter().position(|w| PERSON_WORDS.contains(w)) else {
         return Selector::Object(text);
     };
     let before = &words[..k];
     let after = &words[k + 1..];
-    let only_articles = before
-        .iter()
-        .all(|w| matches!(*w, "a" | "an" | "the" | "any"));
+    let only_articles = before.iter().all(|w| is_article(w));
     if after.is_empty() {
         return if only_articles && EVERYONE.contains(&words[k]) {
             Selector::Everyone
@@ -170,6 +196,35 @@ pub fn selector(prompt: &str) -> Selector {
         }
         _ => Selector::Described(text),
     }
+}
+
+/// `prompt` normalized for reading: typographic apostrophes, which would
+/// otherwise split "person’s" into two words, become plain ones.
+fn canonical(prompt: &str) -> String {
+    normalize_prompt(&prompt.replace(['\u{2018}', '\u{2019}'], "'"))
+}
+
+/// The words of a normalized prompt: runs of letters, digits, apostrophes
+/// and hyphens.
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-'))
+        .filter(|w| !w.is_empty())
+}
+
+/// True for the articles that may stand before a noun without describing
+/// it.
+fn is_article(word: &str) -> bool {
+    matches!(word, "a" | "an" | "the" | "any")
+}
+
+/// True when `prompt` is a single noun besides articles ("host", "a
+/// bride", "the musicians"). With the caller's word that the prompt names
+/// a person ([`Basis::Person`]) it is a described person: there is no
+/// other word that could name an object. See the module docs.
+fn is_bare_noun(prompt: &str) -> bool {
+    let text = canonical(prompt);
+    let mut nouns = words_of(&text).filter(|w| !is_article(w));
+    nouns.next().is_some() && nouns.next().is_none()
 }
 
 /// The object named by the words after the person word: articles, link
@@ -210,7 +265,8 @@ pub struct MatchParams {
     /// Fraction of the smaller of an object's and a person's box that must
     /// lie inside the other for the object to be the person's.
     pub min_overlap: f64,
-    /// Largest number of people returned per query.
+    /// Largest number of people returned per query; like the detector's
+    /// own `max_per_query`, above what a store can hold of one query.
     pub max_per_query: usize,
 }
 
@@ -221,7 +277,7 @@ impl Default for MatchParams {
             person_threshold: 0.15,
             object_threshold: 0.3,
             min_overlap: 0.45,
-            max_per_query: 16,
+            max_per_query: 48,
         }
     }
 }
@@ -234,17 +290,17 @@ pub struct MatchPlan {
     internal: Vec<PromptQuery>,
     /// Score threshold per model query, in the same order.
     thresholds: Vec<f32>,
-    /// Per user query: its id, threshold and model query index (`None` for
-    /// everyone).
-    routes: Vec<(QueryId, f32, Option<usize>)>,
+    /// Per user query: its id, threshold and route.
+    routes: Vec<(QueryId, f32, Route)>,
     /// Tuning.
     params: MatchParams,
 }
 
 impl MatchPlan {
     /// Plans a pass for `queries`; `explicit` gives a user query's own score
-    /// threshold, if it has one. Without one, object prompts use
-    /// `params.object_threshold` and the others `params.person_threshold`.
+    /// threshold, if it has one. Without one, prompts that name an object
+    /// use `params.object_threshold`, and everyone prompts and described
+    /// people (bare person nouns among them) `params.person_threshold`.
     /// No person below `params.person_threshold` is ever picked.
     pub fn new(
         queries: &[PromptQuery],
@@ -258,16 +314,34 @@ impl MatchPlan {
         let mut routes = Vec::with_capacity(queries.len());
         for q in queries {
             let own = explicit(&q.id);
-            let (t, text) = match selector(&q.prompt) {
-                Selector::Everyone => (own.unwrap_or(params.person_threshold), None),
-                Selector::Object(text) | Selector::Described(text) if text == person => {
-                    (own.unwrap_or(params.person_threshold), None)
+            let (t, text, held) = if q.basis == Some(Basis::Object) {
+                let text = normalize_prompt(&q.prompt);
+                if text == person {
+                    // The person phrase itself is everyone, whatever the
+                    // parser called it.
+                    (own.unwrap_or(params.person_threshold), None, true)
+                } else {
+                    (own.unwrap_or(params.object_threshold), Some(text), false)
                 }
-                Selector::Object(text) => (own.unwrap_or(params.object_threshold), Some(text)),
-                Selector::Described(text) => (own.unwrap_or(params.person_threshold), Some(text)),
+            } else {
+                // A person to the caller, and nothing but that noun: a
+                // description of a person, whatever `selector` knows of it.
+                let bare_person = q.basis == Some(Basis::Person) && is_bare_noun(&q.prompt);
+                match selector(&q.prompt) {
+                    Selector::Everyone => (own.unwrap_or(params.person_threshold), None, true),
+                    Selector::Object(text) | Selector::Described(text) if text == person => {
+                        (own.unwrap_or(params.person_threshold), None, true)
+                    }
+                    Selector::Object(text) if !bare_person => {
+                        (own.unwrap_or(params.object_threshold), Some(text), true)
+                    }
+                    Selector::Object(text) | Selector::Described(text) => {
+                        (own.unwrap_or(params.person_threshold), Some(text), true)
+                    }
+                }
             };
             let route = match text {
-                None => None,
+                None => Route::Everyone,
                 Some(object) => {
                     let i = *by_text.entry(object.clone()).or_insert_with(|| {
                         internal.push(PromptQuery::new(
@@ -279,7 +353,7 @@ impl MatchPlan {
                     });
                     // Shared objects decode at the lowest threshold asking.
                     thresholds[i] = thresholds[i].min(t);
-                    Some(i)
+                    if held { Route::Held(i) } else { Route::Own(i) }
                 }
             };
             routes.push((q.id.clone(), t, route));
@@ -302,8 +376,10 @@ impl MatchPlan {
         &self.thresholds
     }
 
-    /// Maps decoded model detections (already per-query NMS'd) to person
-    /// detections for the user queries; every one is [`Extent::Person`].
+    /// Maps decoded model detections (already per-query NMS'd) to
+    /// detections for the user queries: whole people ([`Extent::Person`]),
+    /// except for object queries, which get their phrase's own boxes
+    /// ([`Extent::Object`]).
     pub fn assign(&self, detections: &[Detection]) -> Vec<Detection> {
         let mut people: Vec<(Rect, f32)> = detections
             .iter()
@@ -316,14 +392,22 @@ impl MatchPlan {
         for (id, threshold, route) in &self.routes {
             let mut best: Vec<Option<f32>> = vec![None; people.len()];
             match route {
-                None => {
+                Route::Own(i) => {
+                    out.extend(self.own_boxes(
+                        id,
+                        *threshold,
+                        &detections_of(detections, &self.internal[*i].id),
+                    ));
+                    continue;
+                }
+                Route::Everyone => {
                     for (slot, (_, score)) in best.iter_mut().zip(&people) {
                         if *score >= *threshold {
                             *slot = Some(*score);
                         }
                     }
                 }
-                Some(i) => {
+                Route::Held(i) => {
                     let object = &self.internal[*i].id;
                     for d in detections
                         .iter()
@@ -355,26 +439,40 @@ impl MatchPlan {
     }
 }
 
-/// Fraction of another person's box that must lie inside a box for that box
-/// to count it.
-const GROUP_CONTAINS: f64 = 0.8;
+/// How one user query's detections are made; see the module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// Every person.
+    Everyone,
+    /// The people holding the boxes of this model query.
+    Held(usize),
+    /// The boxes of this model query themselves: an object query.
+    Own(usize),
+}
 
-/// Removes boxes that contain two or more other people; see the module docs.
-fn drop_groups(people: &mut Vec<(Rect, f32)>) {
-    let groups: Vec<bool> = people
-        .iter()
-        .map(|(outer, _)| {
-            people
-                .iter()
-                .filter(|(inner, _)| {
-                    inner != outer && overlap_fraction(inner, outer) >= GROUP_CONTAINS
-                })
-                .count()
-                >= 2
-        })
-        .collect();
-    let mut flags = groups.into_iter();
-    people.retain(|_| !flags.next().unwrap_or(false));
+impl MatchPlan {
+    /// An object query's own boxes: those of its model query at or above
+    /// `threshold`, best first, at most `max_per_query`.
+    fn own_boxes(&self, id: &QueryId, threshold: f32, found: &[&Detection]) -> Vec<Detection> {
+        let mut own: Vec<Detection> = found
+            .iter()
+            .filter(|d| d.score >= threshold)
+            .map(|d| Detection {
+                query: id.clone(),
+                bbox: d.bbox,
+                score: d.score,
+                extent: Extent::Object,
+            })
+            .collect();
+        own.sort_by(|a, b| b.score.total_cmp(&a.score));
+        own.truncate(self.params.max_per_query);
+        own
+    }
+}
+
+/// The detections of model query `query`.
+fn detections_of<'a>(detections: &'a [Detection], query: &QueryId) -> Vec<&'a Detection> {
+    detections.iter().filter(|d| &d.query == query).collect()
 }
 
 /// Fraction of `inner`'s area that lies inside `outer`.

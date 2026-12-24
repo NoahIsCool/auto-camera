@@ -392,6 +392,7 @@ mod tests {
             use_coreml: None,
             people_first: None,
             person_threshold: None,
+            tiles: None,
         };
         for kind in [
             owl_kind,

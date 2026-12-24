@@ -26,6 +26,16 @@ pub enum RetireReason {
     Expired,
     /// Lost and evicted to admit a new subject at capacity.
     Evicted,
+    /// Tracking, but displaced at capacity by a newcomer that beat it
+    /// (`crate::associate::admit`).
+    Displaced,
+    /// Seen by the one detector pass that admitted it and by none after:
+    /// lost, and not found again within the time the store expects a
+    /// subject back (`crate::record`, "Confirmed").
+    Unconfirmed,
+    /// Hidden, and one more than the store keeps set aside: the operator
+    /// hid more subjects than `max_subjects` (`crate::store`, "Capacity").
+    HiddenOverflow,
     /// The operator removed the subject's query.
     QueryRemoved,
 }

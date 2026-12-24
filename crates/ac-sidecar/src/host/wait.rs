@@ -8,21 +8,37 @@
 //! deadline (the startup deadline for a hello, the request's own for an
 //! answer) and ends at once when the host is stopped. An event that has
 //! no place in the current wait ends the process ([`SamHost::unexpected`]):
-//! the stream can no longer be trusted. A reply for another request (a late
-//! answer to one that was given up) is counted as stale and the wait goes
-//! on.
+//! the stream can no longer be trusted. A reply that does not match the
+//! request waited for is counted as stale and the wait goes on.
+//!
+//! The two deadlines end differently. A hello that does not come ends the
+//! process: nothing can be asked of a model that never loaded. An answer
+//! that does not come by its request's deadline fails that request only
+//! and leaves the request *overdue* (the parent module's "A slow pass"):
+//! the process may be slow, not stuck, and a restart costs far more than
+//! a late answer. The late answer is taken in by [`SamHost::drain_idle`]
+//! when the next request arrives; no wait is in progress meanwhile, as no
+//! request is sent while one is overdue.
 //!
 //! # Invariants
 //!
 //! * A wait returns a result only for the request it waits for.
-//! * Every path that ends a process goes through `SamHost::lost` or
-//!   `SamHost::fail`, which reap it.
+//! * Every path that ends a process goes through `SamHost::lost`,
+//!   `SamHost::fail` or `SamHost::timed_out`, which reap it.
+//! * The overdue request is cleared only by the answer that carries its
+//!   id, or with the process.
 
 use std::time::{Duration, Instant};
 
-use super::{DetectReply, EXITING_GRACE, HostError, SamHost};
+use super::{DetectReply, EXITING_GRACE, HOST_LINE, HostError, Overdue, SamHost, awaited};
 use crate::child::{Event, Process};
 use crate::protocol::{Detect, ErrorReply, Hello, Message};
+
+/// The time a sidecar reports in milliseconds, as a duration (the longest
+/// one for a value that is not a time).
+fn reported(latency_ms: f64) -> Duration {
+    Duration::try_from_secs_f64(latency_ms / 1000.0).unwrap_or(Duration::MAX)
+}
 
 /// The outcome of one wait.
 enum Wait {
@@ -35,7 +51,11 @@ enum Wait {
 }
 
 impl SamHost {
-    /// Waits for the answer to `detect`, sent at `sent`.
+    /// Waits for the answer to `detect`, sent at `sent`, until `timeout`
+    /// after that. When none came, the request fails and stays overdue
+    /// with the process still working on it; a process that has then had
+    /// [`HostConfig::hang_timeout`](super::HostConfig::hang_timeout) is
+    /// ended instead (see the module docs).
     pub(super) fn await_result(
         &mut self,
         detect: &Detect,
@@ -50,14 +70,25 @@ impl SamHost {
                 Wait::Stopped => return Err(HostError::Stopped),
                 Wait::Timeout => {
                     self.stats.timeouts += 1;
-                    let what = if written {
-                        "the sidecar's result"
-                    } else {
-                        "the sidecar reading its request"
-                    };
-                    let detail = self.fail(what.into(), Duration::ZERO);
+                    let waited = sent.elapsed();
+                    self.last_round_trip = Some(waited);
+                    if waited >= self.config.hang_timeout {
+                        return Err(self.timed_out(awaited(written), timeout));
+                    }
+                    self.overdue = Some(Overdue {
+                        id: detect.id,
+                        sent,
+                        written,
+                    });
+                    let note = format!(
+                        "request {} got no answer within {timeout:?}; the sidecar keeps working \
+                         on it",
+                        detect.id
+                    );
+                    tracing::warn!(pid = self.pid(), "sidecar slow: {note}");
+                    self.logs.push(format!("{HOST_LINE} slow: {note}"));
                     return Err(HostError::Timeout {
-                        what: detail,
+                        what: awaited(written).into(),
                         after: timeout,
                     });
                 }
@@ -87,8 +118,7 @@ impl SamHost {
                         .into_iter()
                         .filter(|f| f.score >= detect.phrases[f.phrase as usize].threshold)
                         .collect();
-                    let latency =
-                        Duration::try_from_secs_f64(r.latency_ms / 1000.0).unwrap_or(Duration::MAX);
+                    let latency = reported(r.latency_ms);
                     let round_trip = sent.elapsed();
                     self.healthy();
                     self.stats.results += 1;
@@ -108,6 +138,7 @@ impl SamHost {
                     if id == detect.id {
                         self.healthy();
                         self.stats.rejected += 1;
+                        self.last_round_trip = Some(sent.elapsed());
                         return Err(HostError::Rejected(message));
                     }
                     self.stats.stale += 1;
@@ -126,11 +157,7 @@ impl SamHost {
                 Wait::Stopped => return Err(HostError::Stopped),
                 Wait::Timeout => {
                     self.stats.timeouts += 1;
-                    let detail = self.fail("the sidecar's hello".into(), Duration::ZERO);
-                    return Err(HostError::Timeout {
-                        what: detail,
-                        after: self.config.startup_timeout,
-                    });
+                    return Err(self.timed_out("the sidecar's hello", self.config.startup_timeout));
                 }
             };
             match event {
@@ -147,7 +174,8 @@ impl SamHost {
 
     /// Handles events that arrived while no one waited: accepts the hello
     /// of a process started with [`SamHost::start`], counts late replies
-    /// as stale, and notices a process that died meanwhile, returning the
+    /// as stale (the overdue request's frees the process for the next
+    /// request), and notices a process that died meanwhile, returning the
     /// error for it.
     pub(super) fn drain_idle(&mut self) -> Result<(), HostError> {
         while let Some(event) = self.process.as_ref().and_then(Process::try_event) {
@@ -156,11 +184,20 @@ impl SamHost {
                     self.note_hello(&hello);
                     self.hello = Some(hello);
                 }
-                Event::Message(Message::Result(_))
-                | Event::Message(Message::Error(ErrorReply { id: Some(_), .. })) => {
+                Event::Message(Message::Result(r)) => {
                     self.stats.stale += 1;
+                    self.late_answer(r.id, Some(reported(r.latency_ms)));
                 }
-                Event::Written(_) | Event::Interrupt => {}
+                Event::Message(Message::Error(ErrorReply { id: Some(id), .. })) => {
+                    self.stats.stale += 1;
+                    self.late_answer(id, None);
+                }
+                Event::Written(id) => {
+                    if let Some(overdue) = self.overdue.as_mut().filter(|o| o.id == id) {
+                        overdue.written = true;
+                    }
+                }
+                Event::Interrupt => {}
                 event => {
                     let when = if self.hello.is_none() {
                         "before hello"
@@ -172,6 +209,30 @@ impl SamHost {
             }
         }
         Ok(())
+    }
+
+    /// Takes in a reply to request `id` that came while no one waited,
+    /// with the pass time it reports (a result's). The overdue request's
+    /// answer shows a process that works, only slowly: it frees the
+    /// process for the next request and counts as healthy. Any other
+    /// reply changes nothing.
+    fn late_answer(&mut self, id: u64, latency: Option<Duration>) {
+        let Some(overdue) = self.overdue.filter(|o| o.id == id) else {
+            return;
+        };
+        self.overdue = None;
+        self.stats.late += 1;
+        self.healthy();
+        if let Some(latency) = latency {
+            self.last_latency = Some(latency);
+        }
+        // The answer was only noticed now: it came at some time before.
+        let note = format!(
+            "request {id} was answered late, within {:.1} s",
+            overdue.sent.elapsed().as_secs_f64()
+        );
+        tracing::info!(pid = self.pid(), "sidecar {note}");
+        self.logs.push(format!("{HOST_LINE} late: {note}"));
     }
 
     /// Ends the process for an event that has no place `when`, and returns

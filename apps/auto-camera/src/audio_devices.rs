@@ -1,5 +1,7 @@
 //! `--list-audio-devices`: the Mac's audio input devices and their UIDs,
-//! printed for the operator to copy into the config.
+//! printed for whoever writes a studio file by hand. The window's Settings
+//! panel lists the same devices and stores the one the operator picks
+//! ([`crate::setup::list_audio_devices`]), so nobody has to.
 //!
 //! An audio input of `kind = "device"` names its device by its CoreAudio
 //! UID, which stays the same when the device is replugged but which macOS
@@ -65,7 +67,9 @@ fn report(devices: &[AudioDevice]) -> String {
         let _ = writeln!(out, "    uid = {}", toml_string(&d.uid));
     }
     out.push_str(
-        "Copy a device's uid line into its [[audio_inputs]] entry, with kind = \"device\".\n",
+        "The window's Settings... lists these devices and stores the one you pick.\n\
+         For a studio file written by hand, copy a device's uid line into its \
+         [[audio_inputs]] entry, with kind = \"device\".\n",
     );
     out
 }
@@ -118,7 +122,9 @@ mod tests {
              \x20   uid = \"BuiltInMicrophoneDevice\"\n\
              \x20 SQ: 32 input channels at 48000 Hz\n\
              \x20   uid = \"AppleUSBAudioEngine:Allen&Heath:SQ:1A2B:1\"\n\
-             Copy a device's uid line into its [[audio_inputs]] entry, with kind = \"device\".\n"
+             The window's Settings... lists these devices and stores the one you pick.\n\
+             For a studio file written by hand, copy a device's uid line into its \
+             [[audio_inputs]] entry, with kind = \"device\".\n"
         );
     }
 

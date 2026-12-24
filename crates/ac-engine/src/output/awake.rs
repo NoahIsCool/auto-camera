@@ -1,9 +1,13 @@
 //! Keeping the machine awake while an output session is live.
 //!
+//! # Theory
+//!
 //! A session is live from [`OutputController::start`] until it is
 //! `Finished` or `Failed`: while it is `Starting` (the encoder probe runs),
 //! `Running`, and `Stopping` (ffmpeg flushes the recording), so the machine
-//! sleeps neither before the first frame nor before the file is final.
+//! sleeps neither before the first frame nor before the file is final. A
+//! failed session whose encoder is about to be started again (`restart`)
+//! stays live through the wait: the show is still on.
 //! [`SessionAwake`] holds one [`KeepAwake`] (macOS `caffeinate`, see
 //! [`ac_output::keep_awake`]) for that span: the start takes it, the first
 //! poll that finds the session over releases it, and so do shutdown and
@@ -12,21 +16,56 @@
 //! engine thread, unlike the encoder's start and finish.
 //!
 //! The hold is best effort and never touches the output. On a platform
-//! without `caffeinate`, or when `caffeinate` cannot start or ends early,
-//! the session runs on and the view says why ([`KeepAwakeState::NotHeld`]).
-//! A `caffeinate` that ended early is reaped by the next poll and not
-//! restarted within the session. With the hold turned off
+//! without `caffeinate` the session runs on and the view says why
+//! ([`KeepAwakeState::NotHeld`]). With the hold turned off
 //! ([`Caffeinate::Off`]) the caller holds the machine awake itself, and the
 //! view says so ([`KeepAwakeState::HeldByCaller`]) while a session is live.
 //!
 //! What is kept awake is fixed when the engine starts: the display too when
 //! program feeds one
 //! ([`MonitorSettings::feeds_display`](crate::MonitorSettings::feeds_display)).
+//!
+//! # A hold that is lost
+//!
+//! `caffeinate` can end in the middle of a show (something kills it, or it
+//! fails), and a Mac nothing holds awake may sleep as soon as its idle
+//! delay has run out, which an hour into a show without a key press it
+//! long has: the stream stops with nobody near. So while the session is
+//! live, every poll looks after the hold. A `caffeinate` that has ended is
+//! reaped and a new one is started in the same poll, a tick after the
+//! loss; the view shows the new one. Only when the new one does not last
+//! either (it ends within [`HELD_AFTER`], or cannot be started) does the
+//! next attempt wait: a second, then twice as long each time up to thirty
+//! ([`restart::delay`], the waits of the encoder's own restarts), for as
+//! long as the session is live. Between attempts the view says why the
+//! session is not held. A `caffeinate` that could not be started when the
+//! session began is tried again the same way. A hold that has lasted
+//! [`HELD_AFTER`] ends the count, so its loss is again made good at once.
+//!
+//! The waits are engine time, the ticks the controller counts, so nothing
+//! here reads a clock.
+//!
+//! # Invariants
+//!
+//! * At most one `caffeinate` of a controller runs, and none unless its
+//!   session is live: a hold that ended is reaped before another is taken,
+//!   and the release ends both the hold and the attempts to take it.
+//! * While a session is live on a machine that has `caffeinate`, either a
+//!   hold runs or an attempt to take it is due within [`restart::MAX_DELAY`].
+//! * An attempt is one spawn on the engine thread, and attempts that fail
+//!   come at most every second, so the hold never costs the tick its time.
+
+use std::time::Duration;
 
 use ac_output::{AwakeMode, Caffeinate, KeepAwake, NotHeld};
 
-use super::OutputController;
+use super::{OutputController, restart};
 use crate::snapshot::{KeepAwakeState, OutputState};
+
+/// How long a hold must last to count as taken: the loss of one that did is
+/// made good at once, the loss of a younger one after a wait (see the
+/// module docs).
+const HELD_AFTER: Duration = Duration::from_secs(5);
 
 /// The keep-awake hold of the current session; see the module docs.
 #[derive(Debug)]
@@ -35,63 +74,116 @@ pub(super) struct SessionAwake {
     caffeinate: Caffeinate,
     /// What is kept awake.
     mode: AwakeMode,
+    /// Ticks per second of engine time, for the waits.
+    fps: u32,
     /// The hold of the live session, while `caffeinate` runs.
     hold: Option<KeepAwake>,
+    /// The tick the running hold was taken at.
+    since: u64,
+    /// Holds lost young and starts that failed, one after the other, since
+    /// a hold last lasted [`HELD_AFTER`] or the session began.
+    failures: u32,
+    /// The tick at which the hold is taken again, while none runs and the
+    /// session is live.
+    due: Option<u64>,
     /// What the view says.
     state: KeepAwakeState,
 }
 
 impl SessionAwake {
-    /// Holds sessions awake with `caffeinate` in `mode`.
-    pub(super) fn new(caffeinate: Caffeinate, mode: AwakeMode) -> Self {
+    /// Holds sessions awake with `caffeinate` in `mode`; `fps` ticks of
+    /// engine time are a second.
+    pub(super) fn new(caffeinate: Caffeinate, mode: AwakeMode, fps: u32) -> Self {
         Self {
             caffeinate,
             mode,
+            fps,
             hold: None,
+            since: 0,
+            failures: 0,
+            due: None,
             state: KeepAwakeState::Idle,
         }
     }
 
-    /// Takes the hold for a new session, ending one still held.
-    pub(super) fn hold(&mut self) {
+    /// Takes the hold for a new session at tick `now`, ending one still
+    /// held.
+    pub(super) fn hold(&mut self, now: u64) {
         self.release();
-        match self.caffeinate.hold(self.mode) {
-            Ok(hold) => {
-                self.state = KeepAwakeState::Held(hold.pid());
-                self.hold = Some(hold);
-            }
-            Err(NotHeld::Off) => self.state = KeepAwakeState::HeldByCaller,
-            Err(why) => self.state = KeepAwakeState::NotHeld(why.to_string()),
-        }
+        self.take(now);
     }
 
-    /// Releases the hold once the session is over (`live` is false), and
-    /// reaps a `caffeinate` that ended by itself.
-    pub(super) fn check(&mut self, live: bool) {
+    /// Once per poll, at tick `now`: releases the hold once the session is
+    /// over (`live` is false); while it is live, reaps a `caffeinate` that
+    /// ended by itself and takes the hold again when that is due (see the
+    /// module docs).
+    pub(super) fn check(&mut self, live: bool, now: u64) {
         if !live {
             self.release();
             return;
         }
-        let Some(hold) = &mut self.hold else {
-            return;
-        };
-        let ended = match hold.try_wait() {
-            Ok(None) => return,
-            Ok(Some(status)) => format!("caffeinate exited with {status}"),
-            Err(e) => format!("cannot watch caffeinate: {e}"),
-        };
-        // Dropping the hold reaps it; one that could not be watched is no
-        // longer this process's child to wait for, so it is let go without
-        // a signal (see `KeepAwake::stop`).
-        self.hold = None;
-        self.state = KeepAwakeState::NotHeld(ended);
+        if let Some(hold) = &mut self.hold {
+            let ended = match hold.try_wait() {
+                Ok(None) => {
+                    if now.saturating_sub(self.since) >= restart::ticks(HELD_AFTER, self.fps) {
+                        self.failures = 0;
+                    }
+                    return;
+                }
+                Ok(Some(status)) => format!("caffeinate exited with {status}"),
+                Err(e) => format!("cannot watch caffeinate: {e}"),
+            };
+            // Dropping the hold reaps it; one that could not be watched is
+            // no longer this process's child to wait for, so it is let go
+            // without a signal (see `KeepAwake::stop`).
+            self.hold = None;
+            self.lost(ended, now);
+        }
+        if self.due.is_some_and(|due| now >= due) {
+            self.take(now);
+        }
     }
 
-    /// Ends the hold, if any: `caffeinate` is killed and reaped.
+    /// Starts `caffeinate` at tick `now`. One that cannot be started is
+    /// tried again later, unless there is none to start on this platform
+    /// or the hold is the caller's.
+    fn take(&mut self, now: u64) {
+        self.due = None;
+        match self.caffeinate.hold(self.mode) {
+            Ok(hold) => {
+                self.state = KeepAwakeState::Held(hold.pid());
+                self.hold = Some(hold);
+                self.since = now;
+            }
+            Err(NotHeld::Off) => self.state = KeepAwakeState::HeldByCaller,
+            Err(why @ NotHeld::Unsupported) => {
+                self.state = KeepAwakeState::NotHeld(why.to_string())
+            }
+            Err(why @ NotHeld::Spawn { .. }) => self.lost(why.to_string(), now),
+        }
+    }
+
+    /// The session is not held at tick `now`, because of `why`: plans the
+    /// next attempt, at once after a first failure and after the restarts'
+    /// waits from the second on.
+    fn lost(&mut self, why: String, now: u64) {
+        self.failures = self.failures.saturating_add(1);
+        let wait = match self.failures {
+            1 => Duration::ZERO,
+            n => restart::delay(n - 1),
+        };
+        self.due = Some(now.saturating_add(restart::ticks(wait, self.fps)));
+        self.state = KeepAwakeState::NotHeld(why);
+    }
+
+    /// Ends the hold, if any, and the attempts to take it: `caffeinate` is
+    /// killed and reaped.
     pub(super) fn release(&mut self) {
         if let Some(hold) = self.hold.take() {
             hold.stop();
         }
+        self.failures = 0;
+        self.due = None;
         self.state = KeepAwakeState::Idle;
     }
 
@@ -106,193 +198,19 @@ impl OutputController {
     /// session is live; see the `awake` module. A controller built without
     /// this leaves that to its caller ([`Caffeinate::Off`]).
     pub fn with_keep_awake(mut self, caffeinate: Caffeinate, mode: AwakeMode) -> Self {
-        self.awake = SessionAwake::new(caffeinate, mode);
+        self.awake = SessionAwake::new(caffeinate, mode, self.settings.fps);
         self
     }
 
-    /// True from a start until the session is finished or failed.
+    /// True from a start until the session is finished or failed for
+    /// good: also while a failed session waits to be started again.
     pub(super) fn live(&self) -> bool {
         matches!(
             self.state,
             OutputState::Starting | OutputState::Running | OutputState::Stopping
-        )
+        ) || self.restart_waits()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::OutputSettings;
-    use std::time::{Duration, Instant};
-
-    /// Settings whose ffmpeg does not exist, so a session fails to start.
-    fn settings() -> OutputSettings {
-        OutputSettings {
-            width: 64,
-            height: 36,
-            ffmpeg: "/nonexistent/ffmpeg-for-ac-engine-tests".into(),
-            ..OutputSettings::default()
-        }
-    }
-
-    /// A unique recording path that is never written.
-    fn path(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("ac-engine-awake-{}-{name}.mp4", std::process::id()))
-    }
-
-    /// Polls `c` until its session is no longer live, for at most 20 s.
-    fn until_over(c: &mut OutputController) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while c.live() && Instant::now() < deadline {
-            c.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!c.live(), "{:?}", c.state());
-    }
-
-    #[test]
-    fn a_bare_controller_leaves_the_hold_to_its_caller() {
-        let mut c = OutputController::new(settings());
-        assert_eq!(c.view().keep_awake, KeepAwakeState::Idle);
-        c.start(None, Some(path("bare")), None).unwrap();
-        assert_eq!(c.view().keep_awake, KeepAwakeState::HeldByCaller);
-        until_over(&mut c);
-        assert_eq!(c.view().keep_awake, KeepAwakeState::Idle);
-    }
-
-    #[test]
-    fn without_caffeinate_a_session_runs_and_says_why() {
-        let mut c = OutputController::new(settings())
-            .with_keep_awake(Caffeinate::Unsupported, AwakeMode::System);
-        c.start(None, Some(path("unsupported")), None).unwrap();
-        assert_eq!(c.state(), &OutputState::Starting);
-        assert!(
-            matches!(&c.view().keep_awake, KeepAwakeState::NotHeld(why) if why.contains("macOS")),
-            "{:?}",
-            c.view().keep_awake
-        );
-        let missing = Caffeinate::program("/nonexistent/caffeinate-for-ac-engine-tests");
-        let mut c = OutputController::new(settings()).with_keep_awake(missing, AwakeMode::System);
-        c.start(None, Some(path("missing")), None).unwrap();
-        assert!(
-            matches!(&c.view().keep_awake, KeepAwakeState::NotHeld(why) if why.contains("cannot start")),
-            "{:?}",
-            c.view().keep_awake
-        );
-        until_over(&mut c);
-        assert!(matches!(c.state(), OutputState::Failed(_)));
-        assert_eq!(c.view().keep_awake, KeepAwakeState::Idle);
-    }
-
-    /// The tests that run a stand-in `caffeinate`.
-    #[cfg(unix)]
-    mod process {
-        use super::*;
-
-        /// A stand-in that runs `script` in `sh`.
-        fn stand_in(script: &str) -> Caffeinate {
-            Caffeinate::command("/bin/sh", ["-c", script, "fake-caffeinate"])
-        }
-
-        /// True while process `pid` exists, a zombie included.
-        fn exists(pid: u32) -> bool {
-            std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        }
-
-        /// The process id the view says is held.
-        fn held(c: &OutputController) -> u32 {
-            match c.view().keep_awake {
-                KeepAwakeState::Held(pid) => pid,
-                other => panic!("not held: {other:?}"),
-            }
-        }
-
-        #[test]
-        fn the_hold_starts_with_the_session_and_ends_with_it() {
-            let mut c = OutputController::new(settings())
-                .with_keep_awake(stand_in("exec sleep 60"), AwakeMode::System);
-            c.start(None, Some(path("session")), None).unwrap();
-            let pid = held(&c);
-            assert!(exists(pid));
-            // ffmpeg is missing: the session fails, and the hold goes with it.
-            until_over(&mut c);
-            assert!(matches!(c.state(), OutputState::Failed(_)));
-            assert_eq!(c.view().keep_awake, KeepAwakeState::Idle);
-            assert!(!exists(pid), "{pid} is left behind");
-            // The next session takes a new hold.
-            c.start(None, Some(path("again")), None).unwrap();
-            let again = held(&c);
-            assert!(exists(again));
-            c.shutdown();
-            assert_eq!(c.view().keep_awake, KeepAwakeState::Idle);
-            assert!(!exists(again), "{again} is left behind");
-        }
-
-        #[test]
-        fn the_hold_lasts_until_the_recording_is_final() {
-            use crate::output::{Event, tests::stats};
-            // A session whose encoder is finishing: ffmpeg flushes the
-            // recording until the helper reports the finish.
-            let mut c = OutputController::new(settings())
-                .with_keep_awake(stand_in("exec sleep 60"), AwakeMode::System);
-            c.awake.hold();
-            c.state = OutputState::Stopping;
-            let pid = held(&c);
-            for _ in 0..3 {
-                c.poll();
-                assert_eq!(c.view().keep_awake, KeepAwakeState::Held(pid));
-            }
-            assert!(exists(pid), "{pid} ended before the recording was final");
-            let finished = Event::Finished {
-                session: c.session,
-                result: Ok(stats(9)),
-                before: Box::new(stats(9)),
-            };
-            c.sender.send(finished).unwrap();
-            c.poll();
-            assert_eq!(c.state(), &OutputState::Finished);
-            assert_eq!(c.view().keep_awake, KeepAwakeState::Idle);
-            assert!(!exists(pid), "{pid} is left behind");
-        }
-
-        #[test]
-        fn a_caffeinate_that_ends_early_is_reaped_and_reported() {
-            let mut awake = SessionAwake::new(stand_in("exit 7"), AwakeMode::System);
-            awake.hold();
-            let KeepAwakeState::Held(pid) = awake.state() else {
-                panic!("not held: {:?}", awake.state());
-            };
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while matches!(awake.state(), KeepAwakeState::Held(_)) {
-                assert!(Instant::now() < deadline, "the exit is never noticed");
-                awake.check(true);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(
-                matches!(&awake.state(), KeepAwakeState::NotHeld(why) if why.contains("exited")),
-                "{:?}",
-                awake.state()
-            );
-            assert!(!exists(pid), "{pid} is not reaped");
-            // Not restarted while the session is live; idle once it is over.
-            awake.check(true);
-            assert!(matches!(awake.state(), KeepAwakeState::NotHeld(_)));
-            awake.check(false);
-            assert_eq!(awake.state(), KeepAwakeState::Idle);
-        }
-
-        #[test]
-        fn dropping_the_controller_ends_the_hold() {
-            let mut c = OutputController::new(settings())
-                .with_keep_awake(stand_in("exec sleep 60"), AwakeMode::System);
-            c.start(None, Some(path("drop")), None).unwrap();
-            let pid = held(&c);
-            drop(c);
-            assert!(!exists(pid), "{pid} is left behind");
-        }
-    }
-}
+mod tests;

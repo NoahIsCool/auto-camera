@@ -1,5 +1,7 @@
-//! Unit tests for config validation, ffmpeg argument building and encoder
-//! choice (including the fallback when a VideoToolbox test encode fails).
+//! Unit tests for config validation, the `Debug` output's hidden stream key
+//! and encoder choice (including the fallback when a VideoToolbox test
+//! encode fails). What counts as a secret of a URL is tested with the
+//! `secrets` module.
 
 use super::*;
 
@@ -229,42 +231,25 @@ fn gop_and_frame_size() {
 }
 
 #[test]
-fn redacts_stream_keys() {
-    let url = "rtmp://a.rtmp.youtube.com/live2/abcd-efgh-ijkl";
-    assert_eq!(
-        redact_url(url),
-        "rtmp://a.rtmp.youtube.com/live2/<redacted>"
-    );
-    let line = format!("[fifo @ 0x1] Error opening {url}: refused; key abcd-efgh-ijkl");
-    let safe = redact(&line, Some(url));
-    assert!(!safe.contains("abcd-efgh-ijkl"), "{safe}");
-    assert!(safe.contains("a.rtmp.youtube.com/live2/<redacted>"));
-    // Query strings are part of the key; user info is a secret too.
-    let fb = "rtmps://user:pw@live.example.com:443/rtmp/FB-123?s_bl=1&a=b";
-    assert_eq!(
-        redact_url(fb),
-        "rtmps://<redacted>@live.example.com:443/rtmp/<redacted>"
-    );
-}
-
-#[test]
-fn redaction_edge_cases() {
-    // No key segment: nothing to hide.
-    assert_eq!(redact_url("rtmp://host/app"), "rtmp://host/app");
-    assert_eq!(redact("text", None), "text");
-    // A one-letter key is hidden inside the URL but not elsewhere.
-    let url = "rtmp://host/app/k";
-    assert_eq!(
-        redact("open rtmp://host/app/k: kaput", Some(url)),
-        "open rtmp://host/app/<redacted>: kaput"
-    );
+fn debug_output_hides_the_stream_key() {
     let c = OutputConfig {
-        rtmp_url: Some("rtmp://host/app/secret-key".into()),
+        rtmp_url: Some("rtmps://me:pass99@host:443/app/secret-key/?token=tok12345".into()),
         ..config()
     };
     let debug = format!("{c:?}");
-    assert!(!debug.contains("secret-key"), "{debug}");
-    assert!(debug.contains("<redacted>"));
+    for secret in ["secret-key", "tok12345", "pass99"] {
+        assert!(!debug.contains(secret), "{debug}");
+    }
+    assert!(
+        debug.contains(r#"rtmp_url: Some("rtmps://<redacted>@host:443/app/<redacted>")"#),
+        "{debug}"
+    );
+    // A key pasted where the URL belongs is hidden whole.
+    let c = OutputConfig {
+        rtmp_url: Some("secret-key".into()),
+        ..config()
+    };
+    assert!(!format!("{c:?}").contains("secret-key"));
 }
 
 #[test]

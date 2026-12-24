@@ -81,21 +81,38 @@ nested objects.
 | What | Default | On a miss |
 |---|---|---|
 | `hello` after spawn (`HostConfig::startup_timeout`) | 60 s (SAM 3.1 loads in 4.6 s, measured) | kill, reap, `Timeout` |
-| One request, from when it reaches the writer (`DetectorConfig::request_timeout`) | 5 s (about 5x the slowest measured pass: 1.05 s for 9 phrases at 672 px) | kill, reap, `Timeout` |
+| One request, from when it reaches the writer (`DetectorConfig::request_timeout`) | 5 s (about 5x the slowest measured pass: 1.05 s for 9 phrases at 672 px) | `Timeout` for that request; the process keeps working on it, and requests are refused (`Busy`) until its late answer comes (dropped, counted as `stale` and `late`) |
+| One pass still running, from when its request reached the writer (`HostConfig::hang_timeout`) | 30 s | kill, reap, `Timeout`: the process is hung |
 | Exit after stdin closes at shutdown (`HostConfig::exit_grace`) | 2 s | kill the process group, reap |
 | Restart after a failure (`restart_backoff`, `max_restart_backoff`) | 1 s, doubling per consecutive failure, capped at 30 s | requests are refused (`Unavailable`) until it passes; the next request respawns |
 
 The process is ended, and the host becomes unavailable, after any of these:
 
-* a missed deadline;
+* a missed startup deadline;
+* a pass that has run for the hang limit;
 * the child exiting;
 * a protocol error;
 * a fatal `error`.
 
 The reason it reports names the exit status and the child's last stderr
 line. An `error` reply with the request's id fails only that request; the
-child stays up. A result or an error reply resets the backoff. A `hello` does
-not, so a sidecar that loads and then dies on every request still backs off.
+child stays up. A result or an error reply, in time or late, resets the
+backoff. A `hello` does not, so a sidecar that loads and then dies on every
+request still backs off.
+
+**A slow pass does not cost the process.** A pass takes longer with more
+phrases or a busy GPU. Killing the process for one that missed its request
+deadline meant a restart each time: the backoff, the weights hashed and
+loaded again, a warm-up pass, tens of seconds without detections, and the
+next slow pass the same again. So a missed request deadline fails only
+that request. The sidecar reads one request at a time, so while it still
+works on the overdue one the host sends nothing: each request is refused
+at once with `Busy` (skipped, not queued, so the next one brings a newer
+frame) until the late answer arrives and is dropped. The hang limit is
+checked when a request arrives, or at the request's own deadline when
+that is as long. The request deadline is not scaled with the number of
+phrases: missing it is cheap now, and the engine drops an answer older
+than `discovery.max_result_age_s` (a few seconds) whatever its deadline.
 
 The first start is no different. `SidecarClient::detector` waits for the
 first `hello`, so a detector made after a good start is named after its

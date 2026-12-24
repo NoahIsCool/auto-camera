@@ -41,7 +41,7 @@ What it does, in order:
 | Tools | `ffmpeg`, Python 3.12 (Homebrew), Rust 1.97 (rustup) | Homebrew, `~/.cargo`, `~/.rustup` |
 | OWLv2 | `google/owlv2-base-patch16-ensemble` exported to ONNX | `models/.venv`, `models/hf`, `models/owlv2-split-onnx` |
 | SAM 3.1 | sidecar venv, MLX weights checked against their SHA-256, CLIP tokenizer | `models/sam3/.venv`, `models/sam31-mlx` |
-| Build | `cargo build --release --features onnx,coreaudio` | `target/release/auto-camera` |
+| Build | `cargo build --release --features onnx,coreaudio`, and a launcher to double-click | `target/release/auto-camera`, `Auto Camera.command` |
 | Warm-up | a 5 s headless run on a generated test clip | `models/warmup`, CoreML caches |
 
 Options: `--skip-sam` leaves out SAM 3.1 (OWLv2 alone), `--skip-warmup`
@@ -54,9 +54,72 @@ before using them.
 
 ## First run
 
-The app opens `config/show.toml`, your own studio, which you make once
-from one of the example configs (it is not in git: each machine has its
-own). Without it the app says how to make one and stops.
+Double-click **Auto Camera.command** in the checkout
+(`~/repos/auto-camera`); the installer wrote it there, and it can be
+dragged to the Dock or the Desktop. It opens a Terminal window, which stays
+open while Auto Camera runs: macOS asks about the camera and the microphone
+in Terminal's name. From a terminal the same is:
+
+```sh
+target/release/auto-camera
+target/release/auto-camera --demo     # demo studio: no camera or model
+```
+
+Either way, and from whichever folder it is started, Auto Camera works in
+its own folder (the checkout): your studio, the models and the
+`recordings` folder are always the ones there.
+
+The first time, the window asks what to film: choose a video file
+(Choose…, a typed path, or drop it on the window) or tick the cameras macOS
+lists, and press Open studio. That makes `config/show.toml`, your own
+studio, which the app opens from then on (it is not in git: each machine
+has its own). You never need to edit it. Everything an operator chooses is
+in the window's header:
+
+- **Sources…**: another video file, or another set of cameras.
+- **Settings…**, Sound: where program sound comes from. Pick the soundboard
+  (or a microphone) from the list of audio inputs, and for a board that
+  sends more than two channels, the two that carry the main mix; or use the
+  video's own sound, an audio file, or none.
+- **Settings…**, Detector: none, OWLv2 (fast; people and objects) or
+  SAM 3.1 (slower; understands longer descriptions). One this Mac cannot
+  run is greyed, with the reason: run the installer again to get it. With
+  OWLv2, "Look closer for small or far-away subjects (slower)" is ticked at
+  first: it finds small and distant people and objects, and makes each
+  look about three times as long.
+- **Settings…**, Output: picture size, frame rate, video bitrate, encoder,
+  and the stream address and recording file, which are remembered from
+  then on. The stream address is hidden as you type, since it ends in your
+  stream key.
+
+Sources… and Settings… restart the studio, so both are off while the
+output is live. The window says "Restarting the studio…" and does not
+answer for the few seconds that takes: wait for it rather than clicking
+again. Your prompts, the director's mode, the transition and what
+you typed in the Output panel are kept across the restart, and a change
+that does not start leaves the studio as it was.
+
+**Save show** keeps your prompts, the director's mode and the transition
+for next time: the next start opens the studio with them, and says so once
+at the bottom of the window. Nothing is saved until you press it.
+
+The demo is a synthetic camera with three moving subjects, so it shows the
+window, the switcher and the director without any setup. It is not changed
+from the window.
+
+To quit, close the window, or press Cmd-Q or Cmd-W. While the stream or
+the recording is running, Auto Camera asks first, so a stray key cannot end
+a show; either way it ends the stream and finishes the recording before it
+goes, and the window says "Closing Auto Camera…" while it does. The menu
+bar has no Auto Camera menu. Quit in the Dock's menu works too, but does
+not ask.
+
+`target/release/auto-camera --check` lists every missing file, tool or
+folder without starting anything, and exits 2 when there is a problem.
+
+A studio file can hold more than the window sets (tuning for the tracker,
+the framing and the director). The examples explain every key, for anyone
+who wants to write one by hand and open it with `--config`:
 
 | Config | For |
 |---|---|
@@ -64,21 +127,8 @@ own). Without it the app says how to make one and stops.
 | [`config/capture.example.toml`](../config/capture.example.toml) | cameras and capture cards |
 | [`config/sam3-sidecar.example.toml`](../config/sam3-sidecar.example.toml) | a video file, SAM 3.1 |
 
-```sh
-cp config/file-source.example.toml config/show.toml   # then set `path` to your video
-target/release/auto-camera --check
-target/release/auto-camera
-target/release/auto-camera --demo     # demo studio: no camera or model
-```
-
-The demo is a synthetic camera with three moving subjects, so it shows the
-window, the switcher and the director without any setup.
-
-`--check` lists every missing file, tool or folder without starting
-anything, and exits 2 when there is a problem. `--list-audio-devices` lists
-the board's CoreAudio inputs and their UIDs for `kind = "device"` audio
-inputs. The README's "Studio configuration", "Cameras and capture devices"
-and "Readiness check" sections cover the rest.
+The README's "Studio configuration", "Cameras and capture devices" and
+"Readiness check" sections cover the rest.
 
 ## macOS permissions
 
@@ -112,6 +162,37 @@ detector to be ready.
 
 ## When something goes wrong
 
+- **"The engine has stopped responding"** in a red banner across the top
+  of the window: the pictures have frozen and nothing new is going out.
+  Quit (Cmd-Q) and start Auto Camera again. Closing can take up to half a
+  minute this once, while Auto Camera waits for the engine to let go of the
+  recording. The window says "Closing Auto Camera…" for that time: wait for
+  it rather than using Force Quit. If the banner goes away by itself, the
+  engine was only held up for a moment and is running again.
+- **"The studio did not open"** or **"The studio did not start"** in the
+  window: the card says why, in a grey box, and offers what can be done
+  about it. Settings… turns the detector off or chooses another when the
+  reason is about the detector, and changes where the sound comes from
+  when it is about the sound; Sources… chooses another video file or other
+  cameras; Start a fresh studio sets up a new one and keeps the file you
+  had beside it (`config/show.kept.toml`); Try again reads the studio once
+  more. Nothing is changed until you press a form's own button.
+- **"The detector is slow"** or **"new people and objects are not
+  found"** in the window's alarms: a look takes too long for its result to
+  be used, so new people are found late or not at all (those already
+  framed are still followed). The alarm says what to do. Removing prompts
+  you do not need works at once; with OWLv2, unticking "Look closer for
+  small or far-away subjects (slower)" in Settings… helps most, once the
+  output is stopped.
+- **The stream or the recording stopped by itself in the middle of a
+  show**: Auto Camera starts the output again after a short wait and keeps
+  trying, and the Output panel says so; Stop ends it. The recording goes
+  on in a new file beside the first (`show-2.mp4`), and what was recorded
+  before plays.
+- **"Recording stopped"** in the alarms, and REC FAILED in the header,
+  while the stream goes on: the alarm says why (the disk is full, the
+  drive was unplugged). The stream is not touched; free some space or
+  choose another recording file before the next start.
 - **"Error compiling model"** when OWLv2 loads: a first compile was
   interrupted. Delete `models/owlv2-split-onnx/coreml-cache` and start
   again.

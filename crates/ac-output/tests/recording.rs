@@ -1,0 +1,466 @@
+//! A recording that fails in the middle of a show, with real ffmpeg (spec
+//! M11, and M14: visible errors).
+//!
+//! The disk "fills up" through a file size limit: the tests run ffmpeg
+//! through a wrapper script that lowers the limit (`ulimit -f`) and
+//! ignores the signal that comes with it, so that a write past the limit
+//! fails with `File too large`, the error of a file that reached the
+//! largest size its file system allows (4 GB on a FAT32 drive, an hour and
+//! a half of a 6 Mbit/s program). ffmpeg treats it like any failed write,
+//! a full disk included. The picture is noise, which does not compress, so
+//! the encoder produces its bitrate and the limit is reached in about a
+//! second; the first quarter megabyte is written before that, as in a real
+//! recording that fails late.
+//!
+//! The limit is given in bytes and turned into the shell's own blocks,
+//! whose size is measured ([`ulimit_block`]): shells do not agree on it,
+//! and a test that took one shell's block for granted allowed a file
+//! twice the size on the other.
+//!
+//! Beside a stream the recording must be given up, loudly, while the
+//! stream goes on to a loopback receiver (the shared helpers' `Receiver`);
+//! alone, its failure must still end the encode, with the reason in the
+//! operator's words as the error, whether the failure comes late or (with
+//! a limit of nothing) at the file's header.
+//!
+//! A drive that stalls is another wrapper's doing: it turns the file the
+//! encoder took for the recording into a named pipe, and the test is the
+//! drive at its far end, which takes what ffmpeg writes or, for a while,
+//! nothing. Beside a stream that must cost neither the stream nor the
+//! recording a frame.
+//!
+//! Unix only, because the wrappers are `/bin/sh` scripts; every test
+//! returns early (passing) with a note when ffmpeg is missing, unless
+//! `AC_REQUIRE_FFMPEG` is set.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use ac_output::{Encoder, OutputConfig, OutputError, StreamState};
+use common::{Feed, Receiver, free_port};
+
+/// Stream key in the URLs; it must never show in an error.
+const KEY: &str = "test-stream-key";
+
+/// Largest file the wrapped ffmpeg may write, in bytes: half a megabyte,
+/// and a whole number of blocks at either block size ([`ulimit_block`]).
+const LIMIT_BYTES: u64 = 512_000;
+
+/// Longest wait for something ffmpeg does by itself.
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// The size in bytes of one block of `ulimit -f` in this machine's
+/// `/bin/sh`, measured in `dir`.
+///
+/// POSIX counts the limit in 512-byte blocks, and so does dash, the `sh`
+/// of Debian and Ubuntu. bash counts 1024-byte blocks unless it is a
+/// recent one in POSIX mode, and the `sh` of macOS is an old bash: there
+/// the same number allows a file twice the size. So the block is measured
+/// instead of assumed. A shell limited to one block writes more than any
+/// shell's block holds, a byte at a time, so that the file ends at the
+/// limit whether the system cuts the write that crosses it short or
+/// refuses it whole; what reached the file is one block.
+fn ulimit_block(dir: &Path) -> u64 {
+    let probe = dir.join("ulimit-block");
+    let script = "trap '' XFSZ\nulimit -f 1\ndd if=/dev/zero of=\"$0\" bs=1 count=4096";
+    let status = Command::new("/bin/sh")
+        .args(["-c", script])
+        .arg(&probe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    let block = std::fs::metadata(&probe).unwrap().len();
+    std::fs::remove_file(&probe).unwrap();
+    assert!(
+        matches!(block, 512 | 1024),
+        "`ulimit -f 1` let a file grow to {block} bytes ({status})"
+    );
+    block
+}
+
+/// Writes a wrapper around the ffmpeg on the `PATH` whose files cannot
+/// grow past `bytes` bytes (a whole number of blocks at either block
+/// size, see [`ulimit_block`]), and returns its path.
+fn limited_ffmpeg(dir: &Path, bytes: u64) -> PathBuf {
+    let block = ulimit_block(dir);
+    assert_eq!(bytes % block, 0, "{bytes} bytes in blocks of {block}");
+    let blocks = bytes / block;
+    let script = dir.join("ffmpeg");
+    let body = format!("#!/bin/sh\ntrap '' XFSZ\nulimit -f {blocks}\nexec ffmpeg \"$@\"\n");
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// A 30 fps program at a bitrate that reaches [`LIMIT_BYTES`] in about a
+/// second, recorded to `path` by an ffmpeg whose files cannot grow past
+/// `bytes` bytes.
+fn config(dir: &Path, path: PathBuf, bytes: u64) -> OutputConfig {
+    OutputConfig {
+        ffmpeg: limited_ffmpeg(dir, bytes),
+        width: 320,
+        height: 180,
+        fps: 30,
+        video_bitrate_kbps: 4000,
+        keyframe_seconds: 1,
+        encoder: Encoder::Libx264,
+        record_path: Some(path),
+        ..OutputConfig::default()
+    }
+}
+
+#[test]
+fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails");
+    let path = dir.join("program.mp4");
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", free_port());
+    let log = dir.join("receiver.log");
+    let mut receiver = Receiver::start(&url, &log);
+    // Let the receiver listen before the first connection attempt.
+    thread::sleep(Duration::from_millis(500));
+    let enc = common::start(&OutputConfig {
+        rtmp_url: Some(url),
+        ..config(&dir, path.clone(), LIMIT_BYTES)
+    })
+    .unwrap();
+    assert_eq!(enc.recording_failure(), None);
+    let mut feed = Feed::of(&enc, common::noise);
+
+    let failed = feed
+        .until(LIMIT, |_| enc.recording_failure().is_some())
+        .unwrap_or_else(|| panic!("the recording never failed: {:?}", enc.stats()));
+    assert_eq!(
+        enc.recording_failure().as_deref(),
+        Some("the file reached the largest size this disk allows")
+    );
+    assert!(failed.ffmpeg_alive, "{failed:?}");
+    let err = failed.last_error.clone().expect("ffmpeg said so");
+    assert!(
+        err.starts_with("tee: Slave muxer #0 failed: File too large"),
+        "{err}"
+    );
+    assert!(!err.contains(KEY), "key leaked: {err}");
+
+    // The stream is none the worse: it connects (or already has) and the
+    // receiver keeps getting it.
+    let up = feed
+        .until(LIMIT, |s| {
+            s.stream.is_some_and(|h| h.state == StreamState::Connected)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the stream did not go on: {:?}; receiver: {:?}",
+                enc.stats(),
+                std::fs::read_to_string(&log)
+            )
+        });
+    let health = up.stream.unwrap();
+    assert_eq!((health.outages, health.stalled), (0, false), "{up:?}");
+    feed.run(Duration::from_secs(1));
+    let later = enc.stats();
+    assert!(later.ffmpeg_alive, "{later:?}");
+    assert_eq!(later.stream.unwrap().state, StreamState::Connected);
+    assert!(
+        later.stream.unwrap().bitrate_kbps.is_none_or(|k| k > 0.0),
+        "nothing reaches the receiver: {later:?}"
+    );
+    assert!(later.progress.frame > failed.progress.frame, "{later:?}");
+    assert!(receiver.is_running(), "the receiver lost the stream");
+    assert!(enc.recording_failure().is_some(), "the loss is final");
+
+    // ffmpeg ends cleanly: the stream was its one destination left.
+    let done = enc.finish().unwrap();
+    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    // What was written before the failure is still there.
+    let written = std::fs::metadata(&path).unwrap().len();
+    assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
+    drop(receiver);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recording_that_cannot_start_beside_a_stream_is_given_up_and_leaves_no_file() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails-at-once-streaming");
+    let path = dir.join("program.mp4");
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", free_port());
+    let log = dir.join("receiver.log");
+    let mut receiver = Receiver::start(&url, &log);
+    // Let the receiver listen before the first connection attempt.
+    thread::sleep(Duration::from_millis(500));
+    // Not a byte may be written, as on a disk that is full when the show
+    // starts: the file's header fails, on the recording's own thread.
+    let enc = common::start(&OutputConfig {
+        rtmp_url: Some(url),
+        ..config(&dir, path.clone(), 0)
+    })
+    .unwrap();
+    let mut feed = Feed::of(&enc, common::noise);
+    feed.until(LIMIT, |_| enc.recording_failure().is_some())
+        .unwrap_or_else(|| panic!("the recording never failed: {:?}", enc.stats()));
+    assert_eq!(
+        enc.recording_failure().as_deref(),
+        Some("the file reached the largest size this disk allows")
+    );
+    // The stream is the recording's failure none the worse.
+    let up = feed
+        .until(LIMIT, |s| {
+            s.stream.is_some_and(|h| h.state == StreamState::Connected)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the stream did not go on: {:?}; receiver: {:?}",
+                enc.stats(),
+                std::fs::read_to_string(&log)
+            )
+        });
+    let health = up.stream.unwrap();
+    assert_eq!((health.outages, health.stalled), (0, false), "{up:?}");
+    assert!(up.ffmpeg_alive, "{up:?}");
+    feed.run(Duration::from_secs(1));
+    assert!(receiver.is_running(), "the receiver lost the stream");
+    let done = enc.finish().unwrap();
+    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    // The empty file that took the name is not left behind.
+    assert!(!path.exists(), "{:?}", std::fs::metadata(&path));
+    drop(receiver);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The reason ffmpeg's `File too large` is given to the operator as.
+const TOO_LARGE: &str =
+    "the recording could not be written: the file reached the largest size this disk allows";
+
+/// Feeds `enc`, whose only destination is a recording that cannot be
+/// written, until its ffmpeg has exited by itself, and returns the error
+/// its finish reports. Panics if ffmpeg goes on.
+fn fail_alone(enc: ac_output::ProgramEncoder) -> OutputError {
+    let deadline = Instant::now() + LIMIT;
+    {
+        let mut feed = Feed::of(&enc, common::noise);
+        // ffmpeg exits by itself; a frame it no longer takes says so too.
+        while enc.stats().ffmpeg_alive && feed.push().is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "ffmpeg went on without its only destination: {:?}",
+                enc.stats()
+            );
+        }
+    }
+    while enc.stats().ffmpeg_alive {
+        assert!(Instant::now() < deadline, "ffmpeg never exited");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Nothing went on, so nothing was "given up": the encode failed, and
+    // the reason is its error rather than the line ffmpeg ended on.
+    assert_eq!(enc.recording_failure(), None);
+    assert_eq!(enc.stats().last_error.as_deref(), Some(TOO_LARGE));
+    enc.finish().unwrap_err()
+}
+
+#[test]
+fn a_recording_that_fails_alone_ends_the_encode() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails-alone");
+    let path = dir.join("program.mp4");
+    let enc = common::start(&config(&dir, path.clone(), LIMIT_BYTES)).unwrap();
+    let err = fail_alone(enc);
+    assert!(
+        matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
+        "{err:?}"
+    );
+    let written = std::fs::metadata(&path).unwrap().len();
+    assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recording_alone_whose_header_cannot_be_written_ends_the_encode_and_leaves_no_file() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails-at-once");
+    let path = dir.join("program.mp4");
+    // Not a byte may be written: the header fails, as on a disk that is
+    // full when the show starts.
+    let enc = common::start(&config(&dir, path.clone(), 0)).unwrap();
+    let err = fail_alone(enc);
+    assert!(
+        matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
+        "{err:?}"
+    );
+    // The empty file that took the name is not left behind.
+    assert!(!path.exists(), "{:?}", std::fs::metadata(&path));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// How long the stalled drive takes nothing: several times the second
+/// within which a stream waiting behind the recording's writes stops, and
+/// well within the queue of the recording's fifo.
+const STALL: Duration = Duration::from_secs(6);
+
+/// Writes a wrapper around the ffmpeg on the `PATH` that first turns the
+/// empty file the encoder took for the recording, `recording`, into a
+/// named pipe, and returns its path. The encoder's probes of ffmpeg come
+/// before that file exists and pass through.
+fn piped_ffmpeg(dir: &Path, recording: &Path) -> PathBuf {
+    // Its own name: `config` writes the wrapper with the size limit.
+    let script = dir.join("ffmpeg-piped");
+    let file = recording.to_str().unwrap();
+    assert!(!file.contains('\''), "the script quotes the path: {file}");
+    let body = format!(
+        "#!/bin/sh\nif [ -f '{file}' ] && [ ! -s '{file}' ]; then\n\
+         rm '{file}' && mkfifo '{file}' || exit 1\nfi\nexec ffmpeg \"$@\"\n"
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// The drive at the far end of the pipe that [`piped_ffmpeg`] makes of
+/// `recording`: a thread that takes what ffmpeg writes, except while
+/// `held`, counts it in `taken`, and returns all of it once ffmpeg has
+/// closed the file.
+fn drive(
+    recording: PathBuf,
+    held: Arc<AtomicBool>,
+    taken: Arc<AtomicUsize>,
+) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let deadline = Instant::now() + LIMIT;
+        while !std::fs::metadata(&recording).is_ok_and(|m| m.file_type().is_fifo()) {
+            assert!(Instant::now() < deadline, "no pipe at {recording:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Returns once ffmpeg has opened its end.
+        let mut pipe = File::open(&recording).unwrap();
+        let mut all = Vec::new();
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            if held.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            match pipe.read(&mut chunk).unwrap() {
+                0 => return all,
+                n => {
+                    all.extend_from_slice(&chunk[..n]);
+                    taken.store(all.len(), Ordering::SeqCst);
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-stalls");
+    let path = dir.join("program.mp4");
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", free_port());
+    let log = dir.join("receiver.log");
+    let mut receiver = Receiver::start(&url, &log);
+    // Let the receiver listen before the first connection attempt.
+    thread::sleep(Duration::from_millis(500));
+    let (held, taken) = (Arc::default(), Arc::default());
+    let drive = drive(path.clone(), Arc::clone(&held), Arc::clone(&taken));
+    let enc = common::start(&OutputConfig {
+        ffmpeg: piped_ffmpeg(&dir, &path),
+        video_bitrate_kbps: 1500,
+        rtmp_url: Some(url),
+        ..config(&dir, path.clone(), LIMIT_BYTES)
+    })
+    .unwrap();
+    assert_eq!(enc.config().record_path.as_deref(), Some(path.as_path()));
+    let mut feed = Feed::of(&enc, common::noise);
+    feed.until(LIMIT, |s| {
+        s.stream.is_some_and(|h| h.state == StreamState::Connected)
+            && taken.load(Ordering::SeqCst) > 0
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "the stream did not connect or nothing was recorded: {:?}; receiver: {:?}",
+            enc.stats(),
+            std::fs::read_to_string(&log)
+        )
+    });
+
+    // The drive stops taking anything. What is under way to it fills the
+    // pipe within a moment, and from then on ffmpeg's writes wait.
+    held.store(true, Ordering::SeqCst);
+    feed.run(Duration::from_secs(1));
+    let (before, written) = (enc.stats(), taken.load(Ordering::SeqCst));
+    feed.run(STALL - Duration::from_secs(1));
+    let during = enc.stats();
+    assert_eq!(
+        taken.load(Ordering::SeqCst),
+        written,
+        "the drive took data while it stalled"
+    );
+    // The stream went on all the while: ffmpeg kept muxing at the
+    // program's rate, the encoder took every frame, and the receiver has
+    // its publisher.
+    // (ffmpeg reports its progress twice a second, so the count is
+    // coarse; behind a waiting recording it would not move at all.)
+    let muxed = during.progress.frame - before.progress.frame;
+    let due = (STALL.as_secs() - 1) * 30;
+    assert!(
+        muxed >= due / 2,
+        "{muxed} of {due} frames in the stall: {during:?}"
+    );
+    assert_eq!(during.frames_dropped, 0, "{during:?}");
+    let health = during.stream.unwrap();
+    assert_eq!(health.state, StreamState::Connected, "{during:?}");
+    assert_eq!((health.outages, health.stalled), (0, false), "{during:?}");
+    assert!(receiver.is_running(), "the receiver lost the stream");
+    assert!(
+        during.ffmpeg_alive && during.last_error.is_none(),
+        "{during:?}"
+    );
+    assert_eq!(enc.recording_failure(), None, "a stall is not a failure");
+
+    // The drive answers again: what waited is written, and the recording
+    // has every frame of the program, those of the stall included.
+    held.store(false, Ordering::SeqCst);
+    feed.run(Duration::from_secs(1));
+    let frames = feed.frames;
+    let done = enc.finish().unwrap();
+    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    let recorded = dir.join("recorded.mp4");
+    std::fs::write(&recorded, drive.join().unwrap()).unwrap();
+    let video = common::probe(
+        &recorded,
+        &[
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+        ],
+    );
+    assert_eq!(video["nb_read_frames"], frames.to_string(), "{done:?}");
+    drop(receiver);
+    std::fs::remove_dir_all(dir).unwrap();
+}

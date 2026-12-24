@@ -6,7 +6,9 @@
 //! Discovery runs one worker per source, each with its own
 //! [`ac_vision::Detector`] (ADR 0002). Most detectors are built per source
 //! ([`build_detector`]): the synthetic one from its source's pattern, OWLv2
-//! as one ONNX session per source. A sidecar detector (`kind = "sidecar"`,
+//! as one ONNX session per source, told by the studio's `detector.tiles`
+//! whether its passes also look at the tiles of a wide frame
+//! (`ac_vision::owl::tiles`). A sidecar detector (`kind = "sidecar"`,
 //! [`SidecarSettings`]) is different: its model runs in one process for the
 //! whole studio, because SAM 3.1 peaks at about 3.3 GiB and saturates the
 //! GPU (measured, design §4.6). [`Detectors::build`] therefore starts that
@@ -251,6 +253,57 @@ mod tests {
         assert!(err.contains("no model here"), "{err}");
         assert_eq!(service.status().stats.spawns, 2, "restarted once");
         drop(service);
+    }
+
+    /// The folder of ac-vision's synthetic OWL graphs, when it is there.
+    #[cfg(feature = "onnx")]
+    fn owl_fixtures() -> Option<std::path::PathBuf> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ac-vision/tests/fixtures/owl");
+        dir.join("combined.onnx").is_file().then_some(dir)
+    }
+
+    /// `detector.tiles` reaches the OWL detector every source is given: a
+    /// wide frame is looked at through its tiles unless the key says off.
+    /// The fixture graphs answer whatever they are shown with the same
+    /// three boxes (see ac-vision's `onnx_owl` tests), so the number of
+    /// detections counts the views of the pass: four for the 64x32 frame
+    /// with its three tiles, one without them.
+    #[cfg(feature = "onnx")]
+    #[test]
+    fn the_tiles_setting_reaches_each_sources_owl_detector() {
+        use ac_vision::owl::tiles::Tiling;
+        let Some(dir) = owl_fixtures() else {
+            eprintln!("skipping: OWL fixtures not found");
+            return;
+        };
+        let frame = ac_media::VideoFrame::new(
+            ac_core::SourceId("cam".into()),
+            0,
+            std::time::Duration::ZERO,
+            64,
+            32,
+            vec![255; 64 * 32 * 4].into(),
+        )
+        .unwrap();
+        let queries = ["person", "guitar", "drum"].map(|p| ac_vision::PromptQuery::new(p, p));
+        for (tiles, views) in [(None, 4), (Some(Tiling::Auto), 4), (Some(Tiling::Off), 1)] {
+            let c = studio(DetectorSettings::Owl {
+                model: dir.join("combined.onnx"),
+                text_encoder: None,
+                tokenizer: dir.join("tokenizer.json"),
+                input_size: Some(32),
+                score_threshold: None,
+                use_coreml: Some(false),
+                people_first: Some(false),
+                person_threshold: None,
+                tiles,
+            });
+            let mut built = Detectors::build(&c).unwrap();
+            let loader = built.loaders.remove(0).expect("a loader");
+            let mut detector = loader().expect("the fixture graphs load");
+            let found = detector.detect(&frame, &queries).unwrap();
+            assert_eq!(found.len(), 3 * views, "{tiles:?}: {found:?}");
+        }
     }
 
     #[test]

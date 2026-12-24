@@ -6,6 +6,13 @@
 //! likewise: the demo writes one line per applied pass, which a replay
 //! answers with the passes' boxes, and an engine that does not start leaves
 //! no log.
+//!
+//! The window answers an engine that does not start with a card in the
+//! window, which stays open for the operator. So the window mode is run
+//! here only where no window can open ([`no_display`]): the app then says
+//! why the studio did not start, fails to open its window and ends, with
+//! no file left behind. What the window does with a display is tested on
+//! its shell, without one (`ui::shell`'s tests).
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -21,6 +28,27 @@ const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/demo.toml"
 
 /// Longest a run may take before it is killed as hung.
 const LIMIT: Duration = Duration::from_secs(120);
+
+/// Whether the app cannot open a window here: no display server is named
+/// in the environment (a Mac always has one). Where it could, a window run
+/// would stay open until the test's time limit.
+fn no_display() -> bool {
+    let unset = |name| std::env::var_os(name).is_none_or(|v| v.is_empty());
+    !cfg!(target_os = "macos") && unset("DISPLAY") && unset("WAYLAND_DISPLAY")
+}
+
+/// The modes to run `of`, each `true` for headless and `false` for the
+/// window: every one where no window can open, else the headless ones.
+fn modes(of: &[bool]) -> Vec<bool> {
+    let window = no_display();
+    if !window {
+        eprintln!("the window runs are skipped: a window could open here");
+    }
+    of.iter()
+        .copied()
+        .filter(|headless| *headless || window)
+        .collect()
+}
 
 /// A fresh, unique path in the temp directory (not created).
 fn temp_path(name: &str) -> PathBuf {
@@ -140,9 +168,10 @@ fn an_existing_trace_file_is_refused() {
 #[test]
 fn an_engine_that_does_not_start_leaves_no_trace_to_refuse_the_next_run() {
     // A detector sidecar whose program does not exist: the engine refuses
-    // it when it starts, before its first tick, so the window mode exits
-    // before any window opens. A missing source file would not do: that
-    // source starts offline and is retried, so the engine starts and ticks.
+    // it when it starts, before its first tick, and no engine runs in the
+    // window that then cannot open. A missing source file would not do:
+    // that source starts offline and is retried, so the engine starts and
+    // ticks.
     let studio = temp_path("unstartable.toml");
     let missing = temp_path("missing-python");
     std::fs::write(
@@ -158,7 +187,7 @@ fn an_engine_that_does_not_start_leaves_no_trace_to_refuse_the_next_run() {
     // Twice in each mode: the first run must not leave a file that the
     // second refuses, hiding the real cause.
     let mut runs = Vec::new();
-    for headless in [true, true, false, false] {
+    for headless in modes(&[true, true, false, false]) {
         let mut args = vec![OsStr::new("--config"), studio.as_os_str()];
         if headless {
             args.extend([
@@ -255,7 +284,7 @@ fn an_engine_that_does_not_start_leaves_no_detection_log() {
     .unwrap();
     let log = temp_path("unstarted-log.jsonl");
     let mut runs = Vec::new();
-    for headless in [true, false] {
+    for headless in modes(&[true, false]) {
         let mut args = vec![OsStr::new("--config"), studio.as_os_str()];
         if headless {
             args.extend([

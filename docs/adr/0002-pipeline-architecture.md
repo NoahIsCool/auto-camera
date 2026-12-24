@@ -34,10 +34,10 @@ channels, and the operator sees it only through immutable snapshots.
 | `ac-supervise-<id>` | `SupervisedSource`, one per source | Owns the source's current connection and passes its frames (tagged with the connection's epoch) and audio on; when the connection fails, stops it, reaps its children and opens it again with a backoff of 0.5 s doubling to 8 s (below). |
 | audio inputs: `ac-audio-supervise-<id>`, and under it `ac-audio-in-<id>` with its `ffmpeg` child (a file) or `ac-audio-dev-<id>` fed by the device's CoreAudio callback (a device) | each `SupervisedAudio`, owned by the engine's `ProgramAudio` | Decode or capture an audio-only input (`[[audio_inputs]]`), tag each block with its id, sequence number and PTS, and keep the blocks in a bounded `AudioRing` that drops its oldest; reopen a failed input with the same backoff. A device's callback only copies into a fixed pool of buffers for its worker, never waiting or allocating. See the `ac_sources::audio_input` module docs. |
 | `ac-discovery-<source>` | `DiscoveryWorker`, one per source with a detector | Loads the detector (a CoreML compile can take minutes), then runs it on the newest frame it was handed. The OWL detector returns whole people, each tagged with the query whose object they hold (`ac_vision::matching`). |
-| `ac-output-start`, `ac-output-finish` | `OutputController` | Start ffmpeg (probing encoders) and finish it (flushing the recording) off the engine thread, since both can take seconds. |
+| `ac-output-start`, `ac-output-finish` | `OutputController` | Start ffmpeg (probing encoders, taking a free name for the recording) and finish it (flushing the recording) off the engine thread, since both can take seconds. A start is the operator's, or the controller's own restart of an encoder that stopped by itself in the middle of a show (after 1 s, doubling to 30 s, in engine ticks, until the operator stops the output). |
 | `ac-output-video/-audio/-progress/-stderr` and the `ffmpeg` child | `ProgramEncoder` | Feed and watch the single program encode (RTMP and MP4 from one encode, ADR 0001). |
 | `ac-trace`, with `--trace` | `apps/auto-camera` `TraceFile` | Writes the engine's per-tick trace records to the trace file as JSON Lines; nothing else writes to that file. |
-| the `caffeinate` child (macOS) | `KeepAwake`, held by the `OutputController` while a session is live, or by the headless runner for the whole run | Keeps the system (and, when the monitors show program, the display) awake; killed and reaped when the session or run ends, and tied to the app by `-w`. |
+| the `caffeinate` child (macOS) | `KeepAwake`, held by the `OutputController` while a session is live, or by the headless runner for the whole run | Keeps the system (and, when the monitors show program, the display) awake; killed and reaped when the session or run ends, and tied to the app by `-w`. The controller replaces one that ends while its session is live (at once, then with the restarts' growing waits). |
 | rayon pool | process | Data-parallel per-pixel kernels (tracker pyramid, compositor) *inside* a tick; holds no state. |
 
 ### Mailboxes and channels
@@ -151,14 +151,23 @@ started from then on carries its audio.
 
 `Shutdown` (or dropping `Engine`, or a closed command channel) makes the
 engine thread stop the discovery workers (joining them after a pass in
-progress; a worker still loading its model is detached and exits when the
-load ends), shut the output down (finishing a running recording
-synchronously, joining every helper, reaping ffmpeg and `caffeinate`), stop
+progress, for at most five seconds; a worker still loading its model, or
+still in its pass by then, is detached and exits when that ends), shut the
+output down (a running recording is finished on its
+helper thread and the helpers are joined, then `caffeinate` is reaped; the
+wait is at most 12 s, the encoder's own 8 s finish timeout and a margin,
+so a healthy ffmpeg always ends cleanly, while a helper that is stuck, on
+an ffmpeg that cannot be killed in the middle of a write to a drive that
+stopped answering or on an encoder probe that hangs, is detached instead
+of keeping the app from quitting), stop
 the sources (joining their workers) and publish a final snapshot with
 `running = false`.
 `Engine::shutdown` then joins the engine thread and reports the ticks run and
 threads joined. A Linux test checks that no `ac-*` thread and no child
-process remain.
+process remain. Quitting must end even when a part of the engine hangs, so
+the join has a limit too: an engine thread that has not stopped within
+thirty seconds is left behind and `Engine::shutdown` reports that as an
+error.
 
 ## Consequences
 

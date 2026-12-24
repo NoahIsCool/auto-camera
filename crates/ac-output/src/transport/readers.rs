@@ -3,26 +3,33 @@
 //!
 //! The progress reader owns the progress parser and the bitrate window and
 //! publishes a report (with the muxed bitrate beside it) at every block
-//! terminator, twice a second. The stderr reader owns the stream monitor:
+//! terminator, twice a second. For a recording it then wakes the size
+//! reader, which works out the recording's bitrate on a thread of its own:
+//! the progress reader never touches the recording's drive, so a drive
+//! that does not answer cannot keep it from reading (`recording_size`
+//! module). The stderr reader owns the stream monitor:
 //! it parses every line ([`LogLine`]), sends it to the app's log
 //! (`forward` module), records the errors (redacted, and
 //! marked as the stream's when an object of the stream logged them), feeds
 //! the monitor with the media time of the newest progress report and
 //! publishes a copy after each event. A reconnection clears the stream's
-//! error. Neither holds a lock across a read.
+//! error. It also watches for the tee giving the recording up beside a
+//! stream ([`crate::recording`]) and keeps the reason. In an encode that
+//! only records, the reason the recording cannot be written becomes the
+//! error and stays it: ffmpeg is on its way out, and what it logs after
+//! the reason (`Error muxing a packet`) only tells of that. Neither holds
+//! a lock across a read, and neither reads anything but its pipe.
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::forward::forward;
-use super::{Shared, lock};
+use super::{Shared, Wake, lock};
 use crate::config::redact;
 use crate::logline::LogLine;
-use crate::progress::{
-    BitrateWindow, ProgressParser, STREAM_BITRATE_WINDOW, average_kbps, parse_mux_line,
-};
+use crate::progress::{BitrateWindow, ProgressParser, STREAM_BITRATE_WINDOW, parse_mux_line};
+use crate::recording;
 use crate::stream::{StreamEvent, StreamMonitor, is_stream_line};
 
 /// Calls `f` with each line of `input` (lossily decoded) until end of file.
@@ -42,22 +49,24 @@ fn for_each_line(input: impl Read, mut f: impl FnMut(&str)) {
 /// and its mux statistics into [`Shared::muxed_kbps`].
 ///
 /// When ffmpeg reports no bitrate (the tee case) and a recording exists,
-/// the report's bitrate is the recording's average so far.
-pub fn progress_reader(stdout: impl Read, shared: Arc<Shared>, record_path: Option<PathBuf>) {
+/// each report with a media time wakes the size reader through `size`,
+/// after the report is published: the recording's average so far is then
+/// worked out on that thread and joins the report in [`Shared::progress`].
+/// This thread does not wait for it. Returning drops `size`, which ends
+/// the size reader.
+pub fn progress_reader(stdout: impl Read, shared: Arc<Shared>, size: Option<Wake>) {
     let mut parser = ProgressParser::new();
     let mut window = BitrateWindow::new(STREAM_BITRATE_WINDOW);
     for_each_line(stdout, |line| {
         if let Some((time, bytes)) = parse_mux_line(line) {
             window.push(time, bytes);
-        } else if let Some(mut report) = parser.feed(line) {
-            if report.bitrate_kbps.is_none()
-                && let (Some(path), Some(t)) = (&record_path, report.out_time)
-                && let Ok(meta) = std::fs::metadata(path)
-            {
-                report.bitrate_kbps = average_kbps(meta.len(), t);
-            }
+        } else if let Some(report) = parser.feed(line) {
+            let unmeasured = report.bitrate_kbps.is_none() && report.out_time.is_some();
             *lock(&shared.muxed_kbps) = window.kbps();
             *lock(&shared.progress) = report;
+            if unmeasured && let Some(size) = &size {
+                size.wake();
+            }
         }
     });
     shared.stdout_closed.store(true, Ordering::SeqCst);
@@ -73,26 +82,54 @@ fn line_text(line: &LogLine, rtmp_url: Option<&str>) -> String {
     redact(&text, rtmp_url)
 }
 
+/// What the stderr reader watches the log for, besides errors.
+#[derive(Debug, Clone, Default)]
+pub struct Watch {
+    /// The stream's URL, whose key is kept out of every line.
+    pub rtmp_url: Option<String>,
+    /// The stream's monitor, when the encode streams.
+    pub monitor: Option<StreamMonitor>,
+    /// The recording's tee slave, when the tee goes on without it
+    /// ([`isolated_recording_slave`](crate::args::isolated_recording_slave)).
+    pub recording_slave: Option<usize>,
+    /// The recording is the encode's only destination, so ffmpeg ends
+    /// when it cannot be written ([`recording::fatal`]).
+    pub recording_alone: bool,
+}
+
 /// Sends every line of stderr to the log, keeps the newest error line, and
-/// runs `monitor` (the encode streams) over every line; see the module
-/// docs.
-pub fn stderr_reader(
-    stderr: impl Read,
-    shared: Arc<Shared>,
-    rtmp_url: Option<String>,
-    mut monitor: Option<StreamMonitor>,
-) {
+/// watches every line for what `watch` names: the stream's monitor runs
+/// over it, the tee giving the recording up is kept with its reason, and
+/// the reason a recording that is the only destination cannot be written
+/// is the error from then on; see the module docs.
+pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
+    let Watch {
+        rtmp_url,
+        mut monitor,
+        recording_slave,
+        recording_alone,
+    } = watch;
+    // Why the only destination cannot be written, once ffmpeg has said so.
+    let mut cause: Option<String> = None;
     for_each_line(stderr, |line| {
         for piece in line.split('\r').map(str::trim).filter(|p| !p.is_empty()) {
             let parsed = LogLine::parse(piece);
             let text = line_text(&parsed, rtmp_url.as_deref());
             forward(&parsed, &text);
             if parsed.is_error() {
-                if is_stream_line(&parsed) {
-                    shared.record_stream_error(&text);
-                } else {
-                    shared.record_error(&text);
+                if recording_alone && cause.is_none() {
+                    cause = recording::fatal(&parsed);
                 }
+                match &cause {
+                    Some(cause) => shared.record_error(cause),
+                    None if is_stream_line(&parsed) => shared.record_stream_error(&text),
+                    None => shared.record_error(&text),
+                }
+            }
+            if let Some(slave) = recording_slave
+                && let Some(why) = recording::failure(&parsed, slave)
+            {
+                shared.record_recording_failure(why);
             }
             let Some(monitor) = &mut monitor else {
                 continue;
@@ -143,7 +180,11 @@ mod tests {
             [fifo @ 0x55629163f840] [error] Error opening rtmp://host/live/super-secret: refused\n\
             [fifo @ 0x55629163f840] [info] Recovery failed: refused\n\
             [flv @ 0x556291640380] [warning] Failed to update header with correct duration.\n\n";
-        stderr_reader(&stderr[..], shared.clone(), Some(url.into()), None);
+        let watch = Watch {
+            rtmp_url: Some(url.into()),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watch);
         // Info and warning lines are not errors.
         assert_eq!(
             shared.last_error().as_deref(),
@@ -155,8 +196,7 @@ mod tests {
         stderr_reader(
             &b"fake ffmpeg failed on purpose\n"[..],
             shared.clone(),
-            None,
-            None,
+            Watch::default(),
         );
         assert_eq!(
             shared.last_error().as_deref(),
@@ -172,7 +212,11 @@ mod tests {
         let stderr = b"[tcp @ 0x1] [error] Connection to tcp://h:1935 failed: refused\n\
             [fifo @ 0x2] [error] Error opening rtmp://h/app/key-1234: refused\n\
             [fifo @ 0x2] [info] Recovery failed: refused\n";
-        stderr_reader(&stderr[..], shared.clone(), None, Some(monitor));
+        let watching = |monitor| Watch {
+            monitor: Some(monitor),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watching(monitor));
         let health = shared.stream().unwrap().health(None, true, None);
         assert_eq!(health.state, StreamState::Reconnecting { attempt: 2 });
         assert!(
@@ -184,10 +228,107 @@ mod tests {
 
         let monitor = shared.stream().unwrap();
         let stderr = b"[fifo @ 0x2] [info] Recovery successful\n";
-        stderr_reader(&stderr[..], shared.clone(), None, Some(monitor));
+        stderr_reader(&stderr[..], shared.clone(), watching(monitor));
         let health = shared.stream().unwrap().health(None, true, None);
         assert_eq!(health.state, StreamState::Connected);
         assert_eq!((health.outages, health.reconnects), (1, 1));
         assert_eq!(shared.last_error().as_deref(), Some("aac: an older error"));
+    }
+
+    #[test]
+    fn a_recording_given_up_beside_a_stream_is_kept_with_its_first_reason() {
+        let stderr = b"[tee @ 0x1] [error] Slave muxer #0 failed: No space left on device, \
+            continuing with 1/2 slaves.\n\
+            [fifo @ 0x2] [info] Recovery successful\n\
+            [tee @ 0x1] [error] Slave muxer #0 failed: Input/output error, continuing with 1/2 slaves.\n";
+        let shared = Arc::new(Shared::default());
+        let monitor = StreamMonitor::new(Duration::from_secs(3), 1);
+        let watch = Watch {
+            monitor: Some(monitor),
+            recording_slave: Some(0),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watch);
+        assert_eq!(
+            shared.recording_failure().as_deref(),
+            Some("the disk is full")
+        );
+        // The stream is not the recording: it goes on, and its
+        // reconnection does not clear the recording's fate.
+        let health = shared.stream().unwrap().health(None, true, None);
+        assert_eq!(health.state, StreamState::Connected);
+        assert!(shared.last_error().unwrap().starts_with("tee: Slave muxer"));
+
+        // An encode that only records has no slave to go on without: the
+        // same line is only an error (ffmpeg exits right after it).
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&stderr[..], shared.clone(), Watch::default());
+        assert_eq!(shared.recording_failure(), None);
+        assert!(shared.last_error().is_some());
+    }
+
+    #[test]
+    fn the_reason_a_recording_alone_cannot_be_written_stays_the_error() {
+        let alone = || Watch {
+            recording_alone: true,
+            ..Watch::default()
+        };
+        // As ffmpeg 6.1 ends when a write fails in the middle of a
+        // recording, with the two lines ffmpeg 7.1 adds.
+        let late = b"[libx264 @ 0x1] [error] an older error\n\
+            [tee @ 0x2] [error] All tee outputs failed.\n\
+            [vost#0:0/libx264 @ 0x3] [error] Error submitting a packet to the muxer: \
+            No space left on device\n\
+            [out#0/tee @ 0x4] [error] Error muxing a packet\n\
+            [out#0/tee @ 0x4] [error] Task finished with error code: -28 (No space left on device)\n\
+            [out#0/tee @ 0x4] [error] Terminating thread with return code -28 (No space left on device)\n\
+            [info] Conversion failed!\n";
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&late[..], shared.clone(), alone());
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("the recording could not be written: the disk is full")
+        );
+        // Nothing went on without it, so nothing was "given up".
+        assert_eq!(shared.recording_failure(), None);
+
+        // As it ends when the header cannot be written; the first reason
+        // stays.
+        let early = b"[tee @ 0x2] [error] Slave '[f=mp4]file:/rec/a.mp4': error writing header: \
+            Read-only file system\n\
+            [tee @ 0x2] [error] All tee outputs failed.\n\
+            [out#0/tee @ 0x4] [error] Could not write header (incorrect codec parameters ?): \
+            Read-only file system\n\
+            [vost#0:0/libx264 @ 0x3] [error] Error submitting a packet to the muxer: \
+            Input/output error\n\
+            [out#0/tee @ 0x4] [error] Nothing was written into output file, because at least \
+            one of its streams received no packets.\n";
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&early[..], shared.clone(), alone());
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("the recording could not be written: the disk is read-only")
+        );
+
+        // Until ffmpeg names a reason, the newest error line is the error.
+        let shared = Arc::new(Shared::default());
+        stderr_reader(
+            &b"[libx264 @ 0x1] [error] an older error\n[tee @ 0x2] [error] All tee outputs failed.\n"[..],
+            shared.clone(),
+            alone(),
+        );
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("tee: All tee outputs failed.")
+        );
+
+        // With a stream the muxer's refusal is not known to be the
+        // recording's: the lines stay what they are.
+        let shared = Arc::new(Shared::default());
+        stderr_reader(&late[..], shared.clone(), Watch::default());
+        assert_eq!(
+            shared.last_error().as_deref(),
+            Some("out#0/tee: Terminating thread with return code -28 (No space left on device)")
+        );
     }
 }

@@ -6,8 +6,12 @@
 //! The stage's detector sees one person standing still until frame
 //! [`JUMP`], then bigger and to the left, so their medium and close shots
 //! travel to the new box for about a second, and from frame [`GONE`] (only
-//! when a test asks for it) sees no one, so the person is lost. Its answers
-//! are written as a detector process sends them, in JSON
+//! when a test asks for it) sees no one. The picture is an empty stage all
+//! along, so the tracker holds the patch of it that the detector boxed just
+//! as well once the person has "left", and the person is lost the way a
+//! subject is that only the tracker still reports: when the engine stops
+//! believing it, [`BELIEVED`] frames after the detector last saw them. Its
+//! answers are written as a detector process sends them, in JSON
 //! ([`answer`]), and reach the core on the tick after its request, as a
 //! fast detector's would. The director is off unless a test turns it on.
 //!
@@ -40,6 +44,13 @@ const FPS: f64 = 30.0;
 const JUMP: u64 = 60;
 /// The frame from which the detector sees no one, when a test asks.
 const GONE: u64 = 75;
+/// Frames from [`GONE`] within which the person is lost. The engine
+/// believes a tracker for the three seconds of
+/// `discovery.max_undetected_s` after the detector last saw its subject
+/// (a pass before [`GONE`] at the latest), the next pass says so, and the
+/// store loses the subject a second after its last believed box: 124
+/// frames in all, and a few to spare.
+const BELIEVED: u64 = 135;
 /// What the caption says while a cut waits.
 const CUT_WAITS: &str = "CUT waiting for preview to settle · press again to take now";
 
@@ -455,7 +466,8 @@ fn the_preview_caption_warns_when_its_subject_is_lost() {
     h.state_mut().leaves = true;
     press(&mut h, Key::Num2);
     assert!(!says(&h, "lost"), "tracking");
-    advance(&mut h, 90);
+    // The stage is two frames past the jump.
+    advance(&mut h, GONE + BELIEVED - (JUMP + 2));
     let snap = h.state().snapshot();
     assert_eq!(
         snap.shots[1].status,

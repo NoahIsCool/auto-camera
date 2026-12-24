@@ -4,10 +4,25 @@
 //! thresholds are NCC values (`-1..=1`, clamped to `0..=1` for reporting);
 //! distances are pixels at the pyramid level a subject is matched on, which
 //! keeps them independent of both source resolution and subject size.
+//!
+//! `history_s` and `catch_up_steps` shape the catch-up of a subject that is
+//! started on an old frame (see the tracker's module docs). The memory costs
+//! one byte per working pixel per remembered frame (6 MB for 2.5 s of
+//! 384 x 216 at 30 frames a second, and never more than 128 frames), and one
+//! frame conversion per frame while nothing is tracked.
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::VisionError;
+
+/// Longest memory of recent frames accepted, in seconds.
+const MAX_HISTORY_S: f64 = 10.0;
+/// Seconds the memory reaches past the oldest answer it has to cover
+/// ([`TemplateTrackerConfig::covering`]): the answer waits for the caller's
+/// next tick, and the frame it describes must still be remembered then.
+const HISTORY_MARGIN_S: f64 = 0.5;
+/// Most catch-up steps accepted.
+const MAX_CATCH_UP_STEPS: u32 = 64;
 
 /// Tuning for a [`TemplateTracker`](super::TemplateTracker).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,7 +43,10 @@ pub struct TemplateTrackerConfig {
     pub scale_penalty: f32,
     /// Smallest peak NCC that moves the box.
     pub accept_score: f32,
-    /// Smallest gap between the peak and the strongest separate peak.
+    /// Smallest gap between the subject's fit and a separate peak that is
+    /// its rival, and the most by which a place may fit better than it did
+    /// on the frame the subject was last known on and still be old news
+    /// (the tracker's module docs, "Trust").
     pub ambiguity_margin: f32,
     /// Highest confidence reported for an ambiguous match.
     pub ambiguous_confidence: f32,
@@ -48,6 +66,16 @@ pub struct TemplateTrackerConfig {
     pub max_dt: f64,
     /// Smallest box side accepted by `start`, in working pixels.
     pub min_box_px: f64,
+    /// Seconds of recent frames remembered at the working resolution, so a
+    /// subject started on an old frame (a detector's answer is a quarter of
+    /// a second to a few seconds late) can be walked to the present. It
+    /// should cover the oldest answer the caller applies. `0` remembers
+    /// nothing: a late start is then matched on the newest frame in one
+    /// step, and frames are converted only while subjects are tracked.
+    pub history_s: f64,
+    /// Most remembered frames a late subject is walked through before it
+    /// steps onto the newest frame. `0` takes the single step.
+    pub catch_up_steps: u32,
 }
 
 impl Default for TemplateTrackerConfig {
@@ -71,16 +99,31 @@ impl Default for TemplateTrackerConfig {
             nominal_dt: 1.0 / 30.0,
             max_dt: 0.5,
             min_box_px: 4.0,
+            history_s: 2.5,
+            catch_up_steps: 12,
         }
     }
 }
 
 impl TemplateTrackerConfig {
+    /// This tuning with a memory long enough for a subject started on a
+    /// frame up to `oldest` old (the oldest detector answer the caller
+    /// applies): `history_s` is raised to `oldest` plus half a second when
+    /// it is shorter, and never above the 10 s the tracker accepts. A
+    /// memory that is switched off (`history_s = 0`) stays off.
+    pub fn covering(mut self, oldest: std::time::Duration) -> Self {
+        if self.history_s > 0.0 {
+            let needed = oldest.as_secs_f64() + HISTORY_MARGIN_S;
+            self.history_s = self.history_s.max(needed).min(MAX_HISTORY_S);
+        }
+        self
+    }
+
     /// Checks that every value is in range.
     pub fn validate(&self) -> Result<(), VisionError> {
         let unit = |v: f32| (0.0..=1.0).contains(&v);
         let unit64 = |v: f64| (0.0..=1.0).contains(&v);
-        let checks: [(bool, &str); 14] = [
+        let checks: [(bool, &str); 16] = [
             (self.work_width >= 16, "work_width must be at least 16"),
             (
                 (4..=128).contains(&self.template_size),
@@ -133,6 +176,14 @@ impl TemplateTrackerConfig {
             (
                 self.min_box_px.is_finite() && self.min_box_px >= 2.0,
                 "min_box_px must be >= 2",
+            ),
+            (
+                (0.0..=MAX_HISTORY_S).contains(&self.history_s),
+                "history_s must be in 0..=10",
+            ),
+            (
+                self.catch_up_steps <= MAX_CATCH_UP_STEPS,
+                "catch_up_steps must be <= 64",
             ),
         ];
         match checks.iter().find(|(ok, _)| !ok) {

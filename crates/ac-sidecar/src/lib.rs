@@ -22,7 +22,8 @@
 //!   configurable longest side (1008 px by default), but never with its
 //!   shorter side below the model's input side from its hello.
 //! * [`host`]: [`SamHost`], the single owner of one child process, its pipe
-//!   threads, its deadlines (60 s for the hello, one per request), its
+//!   threads, its deadlines (60 s for the hello, one per request, and 30 s
+//!   before a pass that is still running counts as a hung process), its
 //!   stale-reply filter and its restart backoff.
 //! * [`service`]: [`SidecarService`], a thread that owns the host so every
 //!   source's detector shares one process (one SAM process per machine,
@@ -44,10 +45,12 @@
 //!
 //! Every piece of state has one owner; threads exchange messages over
 //! bounded channels; the log ring is the only shared structure, and its
-//! lock is never held across I/O. One request is in flight at a time.
-//! Every frame sent and every answer carries the source id, sequence
-//! number and PTS of the frame it describes; an answer that does not match
-//! the outstanding request is dropped and counted.
+//! lock is never held across I/O. One request is in flight at a time: a
+//! request that missed its deadline is still in flight until its late
+//! answer comes, and requests are refused meanwhile. Every frame sent and
+//! every answer carries the source id, sequence number and PTS of the
+//! frame it describes; an answer that does not match the outstanding
+//! request is dropped and counted.
 //!
 //! # Not here (yet)
 //!
@@ -66,8 +69,8 @@ pub mod service;
 
 pub use detector::{DEFAULT_REQUEST_TIMEOUT, DEFAULT_THRESHOLD, DetectorConfig, SidecarDetector};
 pub use host::{
-    DetectReply, DetectRequest, Freshness, HostConfig, HostError, HostState, HostStats, HostStatus,
-    SamHost, StopHandle,
+    DEFAULT_HANG_TIMEOUT, DetectReply, DetectRequest, Freshness, HostConfig, HostError, HostState,
+    HostStats, HostStatus, SamHost, StopHandle,
 };
 pub use prep::{DEFAULT_SEND_SIDE, RgbImage, prepare, send_size};
 pub use protocol::{Capabilities, Found, Hello, Phrase, ProtocolError};
