@@ -1,8 +1,9 @@
-//! Tests for old news ([`super::track`]): a place that fitted the
-//! template as well while the subject was known to be somewhere else is
-//! not the subject. First the judging of a window's peaks on score maps
-//! written by hand, then the tracker on scenes with a look-alike: a second
-//! square with the subject's texture.
+//! Tests for old news ([`place`](super::super::place)): a place that shows
+//! what it showed, or fitted the template as well, while the subject was
+//! known to be somewhere else is not the subject. First the judging of a
+//! window's peaks on score maps written by hand, then the tracker on scenes
+//! with a look-alike: a second square with the subject's texture. The
+//! subject that stands where it stood is in [`super::still_there`].
 
 use std::collections::HashMap;
 
@@ -128,7 +129,7 @@ fn a_window_full_of_look_alikes_is_given_up() {
 }
 
 /// A window wide enough to hold a square beside the subject's.
-fn wide() -> TemplateTrackerConfig {
+pub(super) fn wide() -> TemplateTrackerConfig {
     TemplateTrackerConfig {
         search_fraction: 1.5,
         max_search_radius: 48,
@@ -137,23 +138,23 @@ fn wide() -> TemplateTrackerConfig {
 }
 
 /// The subject's square at `cx`.
-fn subject(cx: f64) -> Square {
+pub(super) fn subject(cx: f64) -> Square {
     square(cx, 180.0, 48.0)
 }
 
 /// The look-alike: the subject's texture, standing still to its right.
-fn look_alike() -> Square {
+pub(super) fn look_alike() -> Square {
     subject(380.0)
 }
 
 /// A frame of the noise background with `squares`, the last one in front.
-fn scene(seq: u64, squares: &[Square]) -> VideoFrame {
+pub(super) fn scene(seq: u64, squares: &[Square]) -> VideoFrame {
     render(seq, Background::Noise, squares)
 }
 
 /// A tracker with the [`wide`] window and subject 1 started on frame 0 of
 /// `squares`, on the square `on`.
-fn started_on(squares: &[Square], on: Square) -> TemplateTracker {
+pub(super) fn started_on(squares: &[Square], on: Square) -> TemplateTracker {
     let mut tracker = TemplateTracker::new(wide()).unwrap();
     tracker
         .start(&scene(0, squares), SubjectId(1), on.rect())
@@ -162,63 +163,128 @@ fn started_on(squares: &[Square], on: Square) -> TemplateTracker {
 }
 
 /// Whether `o` is a trusted report of a subject at `s`.
-fn holds(o: &TrackObservation, s: Square) -> bool {
+pub(super) fn holds(o: &TrackObservation, s: Square) -> bool {
     o.confidence > 0.8 && dist(o.bbox.center(), s.center()) < 0.006
 }
 
 #[test]
 fn a_look_alike_that_was_there_all_along_is_no_rival() {
+    // The subject steps aside on every other frame, so that it is found
+    // by its fit there and not by standing where it stood.
     let s = subject(320.0);
+    let at = |seq: u64| subject(if seq % 2 == 1 { 330.0 } else { 320.0 });
     let mut tracker = started_on(&[look_alike(), s], s);
     for seq in 1..6 {
-        let o = tracker.update(&scene(seq, &[look_alike(), s]))[0];
-        assert!(holds(&o, s), "frame {seq}: {o:?}");
+        let o = tracker.update(&scene(seq, &[look_alike(), at(seq)]))[0];
+        assert!(holds(&o, at(seq)), "frame {seq}: {o:?}");
     }
 }
 
 #[test]
-fn a_look_alike_that_comes_into_view_slowly_is_no_rival() {
-    // The square to the right turns into the subject's look-alike over
-    // forty frames. Its fit rises by less than the margin from one frame
-    // to the next, and each frame the subject is believed on is the
-    // frame it is known on: by the time the look-alike fits as well as
-    // the subject, it did so a frame ago.
-    let s = subject(320.0);
-    let turning = |seq: u64| Square {
-        fade: (1.0 - 0.025 * seq as f64).max(0.0),
-        ..look_alike()
-    };
-    let mut tracker = started_on(&[turning(0), s], s);
-    for seq in 1..=45 {
-        let o = tracker.update(&scene(seq, &[turning(seq), s]))[0];
-        assert!(holds(&o, s), "frame {seq}: {o:?}");
-    }
-}
-
-#[test]
-fn a_look_alike_that_fits_better_than_it_did_is_fresh() {
-    let s = subject(320.0);
-    // Old news is a fit that was as good before, within the margin. The
-    // square to the right was a little off the subject's look when the
-    // subject was last known, and is its look-alike now.
-    for (fade, rival) in [(0.15, false), (0.29, true)] {
+fn a_place_is_old_news_while_it_shows_what_it_showed() {
+    // The square to the right was off the subject's look on the frame the
+    // subject was started on, and is its look-alike now. The subject has
+    // stepped aside, so it is not simply still there. A place is old news
+    // while it shows the picture it showed then, also where the template
+    // fits it better than it did by more than the margin (the middle
+    // case). A square that has changed more than that came into view, and
+    // is a rival.
+    let (s, moved) = (subject(320.0), subject(330.0));
+    for (fade, rival) in [(0.15, false), (0.29, false), (0.4, true)] {
         let before = Square {
             fade,
             ..look_alike()
         };
         let mut tracker = started_on(&[before, s], s);
-        let o = tracker.update(&scene(1, &[look_alike(), s]))[0];
+        let o = tracker.update(&scene(1, &[look_alike(), moved]))[0];
         assert_eq!(o.confidence <= 0.3, rival, "{fade}: {o:?}");
-        assert_eq!(holds(&o, s), !rival, "{fade}: {o:?}");
+        assert_eq!(holds(&o, moved), !rival, "{fade}: {o:?}");
     }
 }
 
 #[test]
-fn a_look_alike_that_arrives_is_a_rival_until_the_subject_is_started_again() {
+fn what_fitted_as_well_before_is_old_news_though_it_looks_different() {
+    // The look-alike was there on the frame the subject was started on.
+    // Now it and the subject both look a little different, alike still:
+    // its place no longer shows the same picture, but the template fitted
+    // it better then than it does now. The subject, a step aside at its
+    // known place, is believed.
     let s = subject(320.0);
+    let changed = |q: Square| Square { fade: 0.4, ..q };
+    let moved = changed(subject(330.0));
+    let mut tracker = started_on(&[look_alike(), s], s);
+    let o = tracker.update(&scene(1, &[changed(look_alike()), moved]))[0];
+    assert!(o.confidence >= 0.5, "{o:?}");
+    assert!(dist(o.bbox.center(), moved.center()) < 0.006, "{o:?}");
+}
+
+#[test]
+fn as_well_as_before_is_within_the_margin() {
+    // The look-alike has changed its look, and the template fits it
+    // better than on the frame the subject was started on. With a margin
+    // of 0.1, a fit that was lower then by less than the margin is as
+    // good as before, and old news; one that was lower by more is not,
+    // and the look-alike is a rival. The second was lower by less than
+    // twice the margin.
+    let (s, moved) = (subject(320.0), subject(330.0));
+    let now = Square {
+        fade: -0.3,
+        ..look_alike()
+    };
+    for (before, rival) in [(0.3, false), (0.36, true)] {
+        let then = Square {
+            fade: before,
+            ..look_alike()
+        };
+        let config = TemplateTrackerConfig {
+            ambiguity_margin: 0.1,
+            ..wide()
+        };
+        let mut tracker = TemplateTracker::new(config).unwrap();
+        tracker
+            .start(&scene(0, &[then, s]), SubjectId(1), s.rect())
+            .unwrap();
+        let o = tracker.update(&scene(1, &[now, moved]))[0];
+        assert_eq!(o.confidence <= 0.3, rival, "{before}: {o:?}");
+        assert_eq!(holds(&o, moved), !rival, "{before}: {o:?}");
+    }
+}
+
+#[test]
+fn what_the_start_frame_knows_stays_old_news_though_it_was_hidden() {
+    // The look-alike was there when the subject was started. Then
+    // something else covers it, for long enough that the remembered frame
+    // shows the cover; and it shows again as the subject steps aside. The
+    // frame the subject was started on still knows it.
+    let (s, moved) = (subject(320.0), subject(330.0));
+    let cover = Square {
+        seed: 99,
+        ..look_alike()
+    };
+    let config = TemplateTrackerConfig {
+        settle_s: 0.2,
+        ..wide()
+    };
+    let mut tracker = TemplateTracker::new(config).unwrap();
+    tracker
+        .start(&scene(0, &[look_alike(), s]), SubjectId(1), s.rect())
+        .unwrap();
+    for seq in 1..15 {
+        let o = tracker.update(&scene(seq, &[cover, s]))[0];
+        assert!(holds(&o, s), "frame {seq}: {o:?}");
+    }
+    let o = tracker.update(&scene(15, &[look_alike(), moved]))[0];
+    assert!(holds(&o, moved), "{o:?}");
+}
+
+#[test]
+fn a_look_alike_that_arrives_is_a_rival_until_the_subject_is_started_again() {
+    let (s, moved) = (subject(320.0), subject(330.0));
     let mut tracker = started_on(&[s], s);
+    // The subject steps aside as its look-alike comes into view: no frame
+    // it remembers has seen the look-alike.
     for seq in 1..4 {
-        let o = tracker.update(&scene(seq, &[look_alike(), s]))[0];
+        let o = tracker.update(&scene(seq, &[look_alike(), moved]))[0];
         assert!(o.confidence <= 0.3, "frame {seq}: {o:?}");
         assert!(
             dist(o.bbox.center(), s.center()) < 0.01,
@@ -226,12 +292,13 @@ fn a_look_alike_that_arrives_is_a_rival_until_the_subject_is_started_again() {
         );
     }
     // Whoever started the subject starts it again, on a frame that shows
-    // both: from there the look-alike is old news.
-    let both = [look_alike(), s];
+    // both: from there the look-alike is old news, wherever the subject
+    // steps.
+    let both = [look_alike(), moved];
     tracker
-        .start(&scene(4, &both), SubjectId(1), s.rect())
+        .start(&scene(4, &both), SubjectId(1), moved.rect())
         .unwrap();
-    let o = tracker.update(&scene(5, &both))[0];
+    let o = tracker.update(&scene(5, &[look_alike(), s]))[0];
     assert!(holds(&o, s), "{o:?}");
 }
 
@@ -272,13 +339,42 @@ fn a_subject_that_leaves_is_not_found_at_its_look_alike() {
 
 #[test]
 fn a_subject_that_walks_past_its_look_alike_is_followed() {
-    // From the left of the look-alike, across it in front, and on.
-    let walker = |seq: u64| subject(300.0 + 2.0 * seq as f64);
+    // From the left of the look-alike, across it in front, and on. On the
+    // one frame on which the subject covers its look-alike exactly, the
+    // place shows what it showed while the subject was elsewhere, and
+    // cannot be told from scenery: that frame is uncertain, and the box
+    // goes on at the subject's speed.
+    let walker = |seq: u64| subject(300.0 + 4.0 * seq as f64);
     let mut tracker = started_on(&[look_alike(), walker(0)], walker(0));
-    for seq in 1..=80 {
+    for seq in 1..=40 {
         let o = tracker.update(&scene(seq, &[look_alike(), walker(seq)]))[0];
-        assert!(holds(&o, walker(seq)), "frame {seq}: {o:?}");
+        let off = dist(o.bbox.center(), walker(seq).center());
+        assert!(off < 0.006, "frame {seq}: {o:?}, {off} from the subject");
+        assert_eq!(o.confidence > 0.8, seq != 20, "frame {seq}: {o:?}");
     }
+}
+
+#[test]
+fn a_subject_is_known_where_it_was_last_found_and_not_where_the_box_coasted() {
+    // The subject runs, is hidden for three frames, and shows again where
+    // it was last found. The box has coasted on by more than half its
+    // width, and a look-alike that was there all along fits as well: the
+    // subject is believed, because the place is its known one.
+    let s = |seq: u64| subject(224.0 + 12.0 * seq.min(8) as f64);
+    let twin = subject(400.0);
+    let mut tracker = started_on(&[twin, s(0)], s(0));
+    for seq in 1..=8 {
+        let o = tracker.update(&scene(seq, &[twin, s(seq)]))[0];
+        assert!(holds(&o, s(seq)), "frame {seq}: {o:?}");
+    }
+    for seq in 9..=11 {
+        let o = tracker.update(&scene(seq, &[twin]))[0];
+        assert!(o.confidence <= 0.3, "frame {seq}: {o:?}");
+    }
+    let coasted = dist(tracker.tracks[&SubjectId(1)].center, s(8).center());
+    assert!(coasted > 0.035, "{coasted}");
+    let o = tracker.update(&scene(12, &[twin, s(8)]))[0];
+    assert!(holds(&o, s(8)), "{o:?}");
 }
 
 #[test]

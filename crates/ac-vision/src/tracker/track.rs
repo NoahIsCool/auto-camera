@@ -2,67 +2,33 @@
 //!
 //! The per-frame work of the [template tracker](super) on a single subject:
 //! predict the centre, match the appearance template on the pyramid level
-//! that fits the box, and either move to the peak or coast. Everything here
-//! is a pure function of the subject's state and one frame's pyramid, which
-//! is what lets the tracker run subjects in parallel and walk one subject
-//! through several remembered frames in a row (the catch-up, see
+//! that fits the box, and either move to the match or coast. Everything
+//! here is a pure function of the subject's state and one frame's pyramid,
+//! which is what lets the tracker run subjects in parallel and walk one
+//! subject through several remembered frames in a row (the catch-up, see
 //! [`super::history`]).
 //!
-//! # Old news
+//! # A step
 //!
-//! A small template fits more than one place. On a stage a speaker a few
-//! pixels wide looks, to the correlation, like a guitar on its stand and
-//! like a patch of the backdrop, and those places fit as well on every
-//! frame, whether the speaker is near or not. They are told apart by what
-//! the subject cannot do: have been somewhere before it got there. The
-//! subject remembers the frame it was last known on, the one of its start
-//! or of its latest trusted match, and where it was on it
-//! ([`Reference`]). A placement away from that place which fitted that
-//! frame as well as it fits this one (within `ambiguity_margin`) shows
-//! what it showed while the subject was elsewhere: it is old news, and
-//! never the subject ([`Place`], [`contend`]). The subject is the best
-//! fit that is not old news, and when there is none the box coasts.
-//!
-//! Old news clears the subject's own place and nothing else. A fit where
-//! the subject was last known to be is believed although a look-alike
-//! fits as well or better: the look-alike did so all along. A fit
-//! anywhere else is a move, and a move is judged as it was before there
-//! was a memory: it has to beat every other fit in the window by the
-//! margin, old news included. What the template fits by accident says
-//! how little a fit of that strength means, so a place that only now
-//! fits as well as the guitar always did is not believed either.
-//!
-//! What it costs: a subject the tracker did not follow there (it was
-//! hidden, or frames were skipped) that shows up right in front of its
-//! look-alike is not believed. The box coasts, and the subject has to be
-//! found again by whoever started it. A jump to the look-alike has the
-//! same end, seconds later, in which the box sits on the wrong thing
-//! with a good score. One score on the remembered frame is computed for
-//! each peak away from the known place that is judged, at most
-//! [`MAX_CONTENDERS`] a step.
-//!
-//! And a still patch that has look-alikes is held like any other still
-//! patch. A box that was started on a patterned backdrop with nothing in
-//! it used to be uncertain from its first frame, by accident; now it is
-//! reported with a good score for as long as the picture there stays the
-//! same, as a box on a patch like no other always was. The tracker
-//! cannot know that nothing is there: whoever started the subject has to
-//! say so (the engine stops believing a tracker whose subject the
-//! detector no longer finds).
-//!
-//! What it leaves as it was:
-//!
-//! * A look-alike that comes into view is a rival, and stays one until
-//!   the subject is started again: while the match is uncertain the
-//!   remembered frame does not move, and that frame does not show it.
-//!   The same goes for a look-alike the subject itself uncovers in a
-//!   hurry. Someone who passes in front of their look-alike at more than
-//!   about a box width and a half a second uncovers it by more than the
-//!   margin from one frame to the next, and it is fresh; at a stroll it
-//!   is old news all the way, and they are followed past it.
-//! * A subject that passes behind its look-alike comes closer to it than
-//!   the exclusion radius, where the two are one peak: the box may go
-//!   over to the look-alike there, as it did before.
+//! 1. **Predict.** The centre moves on with the velocity, `c' = c + v dt`.
+//! 2. **Locate** ([`super::place`]). On the pyramid level where the box's
+//!    longer side fits the template, the subject is looked for in a window
+//!    of whole-pixel placements around the prediction. A subject that is
+//!    where a frame it remembers had it, the picture there unchanged, is
+//!    *still there*, and nothing else is weighed. Otherwise the window's
+//!    peaks contend, and what the subject remembers says which of them are
+//!    *old news*: places that fitted as well while the subject was
+//!    somewhere else. The answer is a placement, to a fraction of a pixel,
+//!    with its score and whether it is uncertain.
+//! 3. **Refine.** A placement that is trusted (at least `accept_score`,
+//!    and certain) is looked at again: the image is resampled around it at
+//!    three sizes, which refines the position and follows the size.
+//! 4. **Move or coast.** A trusted match moves the box, updates the
+//!    velocity (to zero, when the subject is still there: it stands),
+//!    lets the template learn when the score reaches `update_score`, and
+//!    moves the subject's memory on. Any other step coasts: the box goes
+//!    to the prediction, the velocity decays, and the confidence says how
+//!    little was found.
 //!
 //! # Invariants
 //!
@@ -72,10 +38,9 @@
 //!   uncertain; otherwise the box coasts on its decaying velocity.
 //! * The appearance template learns only from a match of at least
 //!   `update_score` whose box lies fully inside the frame.
-//! * The [`Reference`] is the frame and the place of the start or of the
-//!   latest step that moved the box; a step that coasts leaves it alone.
-//! * A placement within the exclusion radius of the reference's place is
-//!   never old news: there the subject itself is what fitted before.
+//! * What the subject remembers ([`Track::anchor`], [`Track::remembered`],
+//!   [`Track::waiting`], [`Track::known`]) changes only in a step that
+//!   moves the box; a step that coasts leaves it alone.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,17 +48,15 @@ use std::time::Duration;
 use ac_core::{Point, Rect};
 
 use super::TemplateTrackerConfig;
+use super::place::{Memory, Reference, locate, settle};
 use crate::boxes::clamp_box;
 use crate::image::GrayImage;
-use crate::ncc::{Level, Peak, Pyramid, ScoreMap, Template};
+use crate::ncc::{Level, Pyramid, ScoreMap, Template};
 
 /// Smallest template side, in pixels, used for matching.
 const MIN_TEMPLATE_SIDE: usize = 3;
 /// Largest widening of the search window after skipped frames.
 const MAX_WINDOW_GROWTH: f64 = 3.0;
-/// Most peaks of one window that are judged ([`contend`]). A window with
-/// more look-alikes than this is a pattern, and no place in it is trusted.
-const MAX_CONTENDERS: usize = 8;
 
 /// What one step of a subject onto a frame searches.
 ///
@@ -130,16 +93,6 @@ const FOLLOW_WINDOW: f64 = 0.5;
 /// Radius, in pixels, of the grid of centres probed at each scale.
 const SCALE_PROBE_RADIUS: usize = 1;
 
-/// Where a subject was last known to be (module docs, "Old news").
-#[derive(Debug, Clone)]
-pub(super) struct Reference {
-    /// The pyramid of the frame: the one the subject was started on, or
-    /// the latest one a trusted match moved its box on.
-    pub pyramid: Arc<Pyramid>,
-    /// The box centre on that frame, normalized.
-    pub center: Point,
-}
-
 /// Per-subject tracking state.
 #[derive(Debug, Clone)]
 pub(super) struct Track {
@@ -157,8 +110,17 @@ pub(super) struct Track {
     pub seq: u64,
     /// Presentation time of the last frame applied.
     pub pts: Duration,
-    /// The frame and place the subject was last known on.
-    pub reference: Reference,
+    /// Box centre after the start or the latest step that moved the box:
+    /// [`Track::center`] goes on from there while the box coasts.
+    pub known: Point,
+    /// The frame the subject was started on, and where: the word of
+    /// whoever started it.
+    pub anchor: Reference,
+    /// A frame of a second or two ago that a trusted match moved the box
+    /// on, and where the subject was on it.
+    pub remembered: Reference,
+    /// The frame that is remembered next, once it has stood long enough.
+    pub waiting: Reference,
 }
 
 impl Track {
@@ -176,80 +138,21 @@ impl Track {
 
 /// Result of matching one subject on one frame.
 #[derive(Debug, Clone, Copy)]
-struct Match {
+pub(super) struct Match {
     /// Matched centre in pixels of the matching level.
-    cx: f64,
+    pub cx: f64,
     /// Matched centre in pixels of the matching level.
-    cy: f64,
+    pub cy: f64,
     /// Scale relative to the previous box size.
-    scale: f64,
+    pub scale: f64,
     /// Peak NCC.
-    score: f32,
+    pub score: f32,
     /// The match is uncertain: a separate peak that may be the subject
     /// came within the ambiguity margin, or no peak may be the subject.
-    ambiguous: bool,
-}
-
-/// What the place of a peak says about it (module docs, "Old news").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Place {
-    /// Where the subject was last known to be: its own fit, seen again.
-    Known,
-    /// Elsewhere, and as good a fit on the frame the subject was last
-    /// known on: what was there all along, and not the subject.
-    OldNews,
-    /// Elsewhere, and a fit that frame did not have: a subject that moved
-    /// looks like this, and so does a look-alike that came into view.
-    Fresh,
-}
-
-/// The peak of `map` the subject is taken to be at, and whether that is
-/// uncertain.
-///
-/// The window's separate peaks (farther than `exclusion` pixels apart)
-/// are judged from the strongest down, each by its `place`. Old news is
-/// passed over, and the first peak that is not old news is the
-/// subject's. It is uncertain
-///
-/// * when it is [`Place::Fresh`] and old news was passed over on the way
-///   to it, or
-/// * when a later peak comes within `margin` of it, unless the subject's
-///   peak is [`Place::Known`] and the later one old news, or
-/// * when the judging was cut short after [`MAX_CONTENDERS`] peaks.
-///
-/// When every peak is old news the answer is the strongest, uncertain.
-/// `None` for a map without a valid placement. With every place fresh
-/// this is the plain rule: the best placement, uncertain when the
-/// strongest separate peak comes within `margin` of it.
-pub(super) fn contend(
-    map: &ScoreMap,
-    exclusion: usize,
-    margin: f32,
-    place: impl Fn(Peak) -> Place,
-) -> Option<(Peak, bool)> {
-    let best = map.best()?;
-    let mut judged = Vec::with_capacity(MAX_CONTENDERS);
-    let mut subject: Option<(Peak, Place)> = None;
-    let mut next = Some(best);
-    while let Some(peak) = next {
-        match subject {
-            Some((s, _)) if peak.score <= s.score - margin => return Some((s, false)),
-            Some((s, Place::Known)) if place(peak) != Place::OldNews => return Some((s, true)),
-            Some((_, Place::Known)) => {}
-            Some((s, _)) => return Some((s, true)),
-            None => match place(peak) {
-                Place::OldNews => {}
-                Place::Fresh if !judged.is_empty() => return Some((peak, true)),
-                at => subject = Some((peak, at)),
-            },
-        }
-        judged.push(peak);
-        if judged.len() == MAX_CONTENDERS {
-            return Some((subject.map_or(best, |(s, _)| s), true));
-        }
-        next = map.next_peak(&judged, exclusion);
-    }
-    Some(subject.map_or((best, true), |(s, _)| (s, false)))
+    pub ambiguous: bool,
+    /// The subject is where a frame it remembers had it, the picture
+    /// there unchanged ([`super::place`], "Still there"): it stands.
+    pub still: bool,
 }
 
 /// Index of the finest level on which a box of normalized `size` has a longer
@@ -284,13 +187,13 @@ pub(super) fn interval(config: &TemplateTrackerConfig, from: Duration, to: Durat
 
 /// Matches `appearance` for a box of `bw x bh` level pixels predicted at
 /// `(pcx, pcy)` on `level`, in a window `growth` times the ordinary radius,
-/// with the second stage when `refine` is set. `known` is the same level
-/// of the frame the subject was last known on, with the centre of its box
-/// there in level pixels; without it every placement is [`Place::Fresh`].
+/// with the second stage when `refine` is set. `memory` is what the
+/// subject remembers on this level; without it every placement is fresh
+/// ([`super::place`]).
 ///
 /// Two stages: an integer-offset search with the template at the current box
-/// size finds the subject's peak and whether it is uncertain
-/// ([`contend`]); then, if the peak is trusted and
+/// size finds the subject's placement and whether it is uncertain
+/// ([`locate`]); then, if the placement is trusted and
 /// the enlarged box fits inside the image, the image itself is resampled at
 /// scales `1 - step`, `1` and `1 + step` on a 3x3 grid of centres around the
 /// peak. Resampling the image (rather than resizing the template to whole
@@ -298,7 +201,7 @@ pub(super) fn interval(config: &TemplateTrackerConfig, from: Duration, to: Durat
 fn match_on_level(
     config: &TemplateTrackerConfig,
     level: &Level,
-    known: Option<(&Level, (f64, f64))>,
+    memory: Option<Memory>,
     appearance: &GrayImage,
     (pcx, pcy): (f64, f64),
     (bw, bh): (f64, f64),
@@ -319,38 +222,21 @@ fn match_on_level(
     let floor = config.min_search_radius as f64;
     let radius = ((config.search_fraction * bw.max(bh)).max(floor) * growth).max(floor);
     let radius = radius.min(config.max_search_radius as f64).ceil() as usize;
-    let map = ScoreMap::compute(level, &template, ox, oy, radius, config.min_visible);
-    let exclusion = (tw.min(th) / 2).max(2);
-    let place = |peak: Peak| {
-        let Some((then, (kx, ky))) = known else {
-            return Place::Fresh;
-        };
-        let (x, y) = (ox + peak.dx, oy + peak.dy);
-        let (cx, cy) = (x as f64 + tw as f64 / 2.0, y as f64 + th as f64 / 2.0);
-        if (cx - kx).abs().max((cy - ky).abs()) <= exclusion as f64 {
-            return Place::Known;
-        }
-        match template.ncc_at(then, x, y, config.min_visible) {
-            Some(before) if before >= peak.score - config.ambiguity_margin => Place::OldNews,
-            _ => Place::Fresh,
-        }
-    };
-    let (peak, ambiguous) = contend(&map, exclusion, config.ambiguity_margin, place)?;
-    let (sx, sy) = map.subpixel(peak);
-    let coarse = Match {
-        cx: (ox + peak.dx) as f64 + sx + tw as f64 / 2.0,
-        cy: (oy + peak.dy) as f64 + sy + th as f64 / 2.0,
-        scale: 1.0,
-        score: peak.score,
-        ambiguous,
-    };
+    let coarse = locate(
+        config,
+        level,
+        memory,
+        &template,
+        ((ox, oy), radius),
+        (tw, th),
+    )?;
     let grown = (1.0 + config.scale_step) * bw.max(bh) / 2.0 + SCALE_PROBE_RADIUS as f64 + 1.0;
     let (lw, lh) = (level.img.width as f64, level.img.height as f64);
     let inside = coarse.cx - grown >= 0.0
         && coarse.cy - grown >= 0.0
         && coarse.cx + grown <= lw
         && coarse.cy + grown <= lh;
-    if !refine || ambiguous || peak.score < config.accept_score || !inside {
+    if !refine || coarse.ambiguous || coarse.score < config.accept_score || !inside {
         return Some(coarse);
     }
     let mut best = coarse;
@@ -382,6 +268,7 @@ fn match_on_level(
                 scale: s,
                 score: p.score,
                 ambiguous: false,
+                still: coarse.still,
             };
         }
     }
@@ -389,8 +276,8 @@ fn match_on_level(
 }
 
 /// Advances `track` to the frame described by `pyramid`, `seq` and `pts`,
-/// searching as far as `reach` says. A step that moves the box makes the
-/// frame the subject's [`Reference`].
+/// searching as far as `reach` says. A step that moves the box moves the
+/// subject's memory on ([`settle`]).
 pub(super) fn step(
     config: &TemplateTrackerConfig,
     track: &mut Track,
@@ -415,16 +302,11 @@ pub(super) fn step(
     let level = &pyramid.levels[index];
     let (lw, lh) = (level.img.width as f64, level.img.height as f64);
     let (bw, bh) = (track.size.0 * lw, track.size.1 * lh);
-    // The same level of the frame the subject was last known on. A frame
-    // of another size (the picture changed) says nothing about this one.
-    let was = &track.reference;
-    let same_size = |then: &&Level| (then.img.width, then.img.height) == (lw as usize, lh as usize);
-    let known = was.pyramid.levels.get(index).filter(same_size);
-    let known = known.map(|then| (then, (was.center.x * lw, was.center.y * lh)));
+    let memory = Memory::of(track, index, level);
     let found = match_on_level(
         config,
         level,
-        known,
+        memory,
         &track.appearance,
         (predicted.x * lw, predicted.y * lh),
         (bw, bh),
@@ -437,15 +319,17 @@ pub(super) fn step(
                 y: (m.cy / lh).clamp(0.0, 1.0),
             };
             let a = config.velocity_smoothing;
-            track.velocity = (
-                (1.0 - a) * track.velocity.0 + a * (center.x - track.center.x) / dt,
-                (1.0 - a) * track.velocity.1 + a * (center.y - track.center.y) / dt,
-            );
-            track.center = center;
-            track.reference = Reference {
-                pyramid: pyramid.clone(),
-                center,
+            track.velocity = if m.still {
+                // It stands, though the box may have been off it.
+                (0.0, 0.0)
+            } else {
+                (
+                    (1.0 - a) * track.velocity.0 + a * (center.x - track.center.x) / dt,
+                    (1.0 - a) * track.velocity.1 + a * (center.y - track.center.y) / dt,
+                )
             };
+            track.center = center;
+            track.known = center;
             let base = &pyramid.levels[0].img;
             let (min_w, min_h) = (
                 config.min_box_px / base.width as f64,
@@ -460,6 +344,7 @@ pub(super) fn step(
             if m.score >= config.update_score && Rect::FULL.contains_rect(&full) {
                 learn(config, track, level);
             }
+            settle(config, track, pyramid, pts);
         }
         other => {
             track.center = predicted;

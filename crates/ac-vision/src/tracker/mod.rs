@@ -33,17 +33,27 @@
 //!
 //! The confidence is the NCC of the placement the subject is taken to be at,
 //! in `0..=1`. The box moves there only when that score is at least
-//! `accept_score` *and* the match is certain. It is uncertain when a separate
-//! local maximum comes within `ambiguity_margin` of it, with one exception. A
-//! small template fits more than one place, and a place that fitted as well
-//! on the frame the subject was last known on, while the subject was
-//! somewhere else, is *old news*: it is never the subject, however well it
-//! fits, and it does not make a fit at the subject's own place uncertain
-//! ([`track`], "Old news"). A subject that is not found, or not for certain,
-//! is considered occluded or ambiguous: the box coasts on its decaying
-//! velocity instead of jumping to a distractor, and an uncertain match
-//! reports at most `ambiguous_confidence`. The appearance template learns the
-//! new look with `learning_rate` only when the confidence reaches
+//! `accept_score` *and* the match is certain. A small template fits more
+//! than one place, so the fit alone does not say which place is the subject.
+//! What does is what the subject remembers ([`place`]): the frame it was
+//! started on and a frame of a second or two ago, each with where the
+//! subject was on it. A place that shows the same picture as on one of them
+//! holds what it held then.
+//!
+//! * Where the subject was at that place then, it is *still there*, for
+//!   certain, whatever else fits: a double that walks past a standing
+//!   subject does not get its box.
+//! * Where the subject was somewhere else then, the place is *old news*:
+//!   scenery, never the subject, however well it fits, and it does not make
+//!   a fit at the subject's own place uncertain. A place the template fitted
+//!   as well on such a frame is old news too.
+//!
+//! Any other match is uncertain when a separate local maximum comes within
+//! `ambiguity_margin` of it. A subject that is not found, or not for
+//! certain, is considered occluded or ambiguous: the box coasts on its
+//! decaying velocity instead of jumping to a distractor, and an uncertain
+//! match reports at most `ambiguous_confidence`. The appearance template
+//! learns the new look with `learning_rate` only when the confidence reaches
 //! `update_score` and the box is fully inside the frame, so occluders and the
 //! frame border are not learned. The tracker never drops a subject by itself.
 //!
@@ -95,15 +105,18 @@
 //!   `tw, th ≤ template_size` and `r ≤ max_search_radius`, plus 27 resampled
 //!   scale probes of `tw · th` bilinear samples each. With the defaults (32 px
 //!   templates, `r ≤ 16` at 30 fps) that is at most about 1.1 M multiply-adds
-//!   plus 28 k bilinear samples, typically a quarter of that. Telling old news
-//!   apart adds one placement on the remembered frame for each peak away from
-//!   the subject's place that is judged, at most eight. Subjects run in
-//!   parallel with rayon.
-//! * Memory: each subject holds the pyramid of the frame it was last known
-//!   on. For subjects matched on the newest frame that is the one the
-//!   tracker keeps of it anyway; a subject that has not been found since
-//!   holds an older one, shared with whoever else was last found on that
-//!   frame, at about 0.5 to 2 MB each at the default working size.
+//!   plus 28 k bilinear samples, typically a quarter of that. What the
+//!   subject remembers adds up to three window comparisons of `tw · th`
+//!   pixels a step. A subject that is still there is then scored on 49
+//!   placements in place of the window; when the peaks contend, each peak
+//!   that is judged, at most eight, takes up to four more sums of that
+//!   size ([`place`], "What it costs"). Subjects run in parallel with
+//!   rayon.
+//! * Memory: each subject holds up to three pyramids, of the frame it was
+//!   started on, of the frame it remembers and of the one in waiting.
+//!   Subjects started by one detection batch share the first, and a pyramid
+//!   is about 0.5 to 2 MB at the default working size, so twelve subjects
+//!   hold at most about 70 MB.
 //!
 //! The cost per subject does not depend on the source resolution, and only
 //! weakly on the subject size, because larger subjects are matched on coarser
@@ -133,9 +146,9 @@
 //! * The memory outlives the subjects: stopping the last one keeps it, so
 //!   the next subject on an empty stage can catch up.
 //! * Reported boxes are the visible part of the subject, inside the frame.
-//! * A place counts as old news only against the frame the subject itself
-//!   was last known on, never against another subject's or an older one:
-//!   what a subject remembers changes with its own trusted matches alone.
+//! * What a subject remembers is its own: the frame it was started on and
+//!   frames on which its own trusted matches moved its box, never another
+//!   subject's. It changes with a new start and with those matches alone.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -153,15 +166,19 @@ use crate::ncc::{Pyramid, Template};
 
 mod config;
 mod history;
+mod place;
 #[cfg(test)]
 mod tests;
 mod track;
 
 pub use config::TemplateTrackerConfig;
 use history::{FrameKey, History};
+use place::Reference;
 #[cfg(test)]
-use track::{Place, contend, interval};
-use track::{Reach, Reference, Track, canonical_size, level_for, step};
+use place::{Place, contend};
+#[cfg(test)]
+use track::interval;
+use track::{Reach, Track, canonical_size, level_for, step};
 
 /// Shorter side, in pixels, below which no further pyramid level is built.
 const MIN_LEVEL_SIDE: usize = 8;
@@ -184,8 +201,8 @@ struct CatchUpFrame {
     /// The frame's presentation time.
     pts: Duration,
     /// The frame's pyramid, rebuilt from the memory. Shared, because a
-    /// subject whose box a step moves on this frame keeps it as the frame
-    /// it was last known on.
+    /// subject whose box a step moves on this frame may keep it as a frame
+    /// it remembers.
     pyramid: Arc<Pyramid>,
 }
 
@@ -399,9 +416,21 @@ impl Tracker for TemplateTracker {
                 confidence: 1.0,
                 seq: frame.seq,
                 pts: frame.pts,
-                reference: Reference {
+                known: center,
+                anchor: Reference {
                     pyramid: pyramid.clone(),
                     center,
+                    pts: frame.pts,
+                },
+                remembered: Reference {
+                    pyramid: pyramid.clone(),
+                    center,
+                    pts: frame.pts,
+                },
+                waiting: Reference {
+                    pyramid: pyramid.clone(),
+                    center,
+                    pts: frame.pts,
                 },
             },
         );
