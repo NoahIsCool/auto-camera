@@ -1,6 +1,6 @@
 # Handoff (temporary)
 
-Updated 2026-12-22. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2026-12-24. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
@@ -80,10 +80,11 @@ prototype folder. The report and the per-run traces are on the Mac in
      and that guitar took it back a second later: two guitar subjects per
      lost microphone.
 
-Changed since, in seven rounds, all in `ac-subjects` (the reasons are in the
-module docs of `associate`, `associate/admit`, `associate/reidentify`,
-`associate/bystanders`, `associate/places`, `associate/given_up` and
-`scores`).
+Changed since, in eight rounds in `ac-subjects` and one change to the
+tracker in `ac-vision` (the reasons are in the module docs of `associate`,
+`associate/admit`, `associate/reidentify`, `associate/bystanders`,
+`associate/places`, `associate/given_up`, `associate/one_thing`, `trail`
+and `scores`, and of `tracker/track`).
 
 The first round (`b5149b0`):
 
@@ -514,7 +515,7 @@ or three numbers in most minutes.
   the microphone, and the microphone's own box was left over for four
   looks at a time.
 
-The seventh round (the head of the branch) is that cause:
+The seventh round (`4111a39`) is that cause:
 
 - **What the detector finds right beside a tracker's box takes the
   subject along.** A subject whose tracker runs, and which a look did not
@@ -666,9 +667,163 @@ footage; the tables are above):
   person goes on being found and gets no subject back. Five are two
   guitars taking turns by score.
 
+What the Mac found next on `4111a39`, asked and answered on 2026-12-24
+(Parts H to J of its report):
+
+- **A walk onto an empty picture, from footage for the first time.** The
+  sermon clip cropped to a window that the speaker walks into and out
+  of: all 20 entries got a subject, half of them within 0.4 s of the
+  speaker being halfway in, the slowest after 2.7 s. "Not found" did not
+  happen. Cropped like this the speaker fills a fifth of the picture, so
+  it says nothing about someone small or far away, which is what Noah
+  saw on the real stage and what only footage of that stage can show.
+- **Two or three subjects on the one speaker**, in two ways. A subject
+  that was lost where the speaker now stands took one of the speaker's
+  boxes back: matching offered a look's boxes to lost and tracking
+  subjects alike, and a lost one lying exactly there is the cheaper
+  match. And the same box under "a person" and under "speaker" made two
+  subjects: each prompt's boxes were matched to that prompt's subjects
+  before any box could become an alias.
+- **Every new number of the speaker begins with the tracker leaving
+  them.** Twelve new numbers in ten minutes, and each of the twelve
+  starts with the fast tracker going from the speaker to a place where
+  they are not.
+- **Why it leaves.** The tracker's picture of the speaker is 5 to 9
+  pixels wide and 18 or 19 high (it is matched on a level of 96 by 54
+  pixels). Three still places fit that picture as well as the speaker
+  does: the guitar on its stand at 0.8 of the picture's width, a small
+  box of a person at the lower edge near 0.33, and a spot at 0.58. The
+  picture learns only from a fit of 0.8 or better and never while two
+  places fit alike, so it goes out of date as the speaker turns, until a
+  look-alike fits better than they do: some frames reported as
+  ambiguous (five or six at the median, 28 at most), then an accepted
+  jump. Two five-minute runs list 50 such jumps, 42 different ones. In
+  41 of the 50 the place jumped to had fitted just as well on the last
+  frame on which the tracker still had the speaker, and in all 41 the
+  speaker's own place still fitted well enough to be accepted (0.56 or
+  better) and went on doing so for 30 and 24 frames at the median of
+  the two runs. One of the 41 may have been a right move. Among the
+  other nine: three times the tracker rightly caught up with the
+  speaker, two jumps to the guitar whose fit had crept up by a hundredth
+  more than the margin, and three short moves.
+
+The eighth round (subject store, `6da4b5b`) closes the two ways to a
+second subject, and stops guessing where a box had been:
+
+- **A box that a tracked subject is on is that subject's.** It is not
+  offered to a lost subject that lies there, in matching, in aliasing or
+  at admission. "On" is half an overlap with the box the subject had on
+  the look's frame, for a box of its own prompts, and more than 0.8 with
+  the same extent for another prompt's. A subject speaks for one box,
+  the one it is most on, and for a box under another prompt that
+  coincides with that one (`associate/one_thing.rs`).
+- **The same box of one look under two prompts is one thing.** A box
+  that coincides with one this look has already given to a subject is
+  that subject, seen under another prompt, before the subjects of its
+  own prompt are asked. The exception is a subject on air, pinned or
+  hidden that is tracked on the box and answers its prompt: it keeps the
+  box of its own prompt, so a pair the operator holds lives on for as
+  long as it is held.
+- **The store remembers where each box was.** It keeps every subject's
+  boxes of the last four seconds (`trail.rs`) and answers "where was it
+  on the look's frame" from them, instead of taking the newest box back
+  along the speed of the last third of a second. Whoever stopped,
+  started or turned since the look's frame is compared with where they
+  were.
+- **A person's box does not leap.** A confident report of the tracker
+  that lands clear of the subject's box, further than twice a walk
+  covers since that box (six widths a second sideways, six heights up
+  or down), is refused and the tracker is stopped. The next look then
+  finds the subject where it is, by overlap or by the walk since. It
+  catches a jump only when the two boxes do not touch. Things are
+  exempt: what a hand holds moves as fast as the hand.
+
+Measured on the simulated stages (the Mac's run with it was asked for
+when this was written; the harnesses and logs are with the research
+notes, see "Checked in the cloud" below): all 246 static stages are
+within 0.03 subjects a minute of the seventh round, and the stages with
+hidden performers, walk-ons and short hides, the rebuilt real stage (its
+first minutes and after 310 looks) and the stuck-tracker stages with a
+microphone, a row of seats and false boxes are the same to the last
+digit. On the stage with a pacing
+speaker whose tracker sticks, with sixteen slots and at two box widths
+a second, the number on the speaker changes 1.9 and 4.7 times a minute
+instead of 3.2 and 7.0 (the two rows of that stage), and two subjects
+are on the speaker on 0.1 and 0.7 % of the looks instead of 2.2 and
+4.5 %. At one width a second it is 0.12 and 0.48 changes a minute
+instead of 0.24 and 0.92. The cost shows on the same stage: 1.6 and 3.2
+new subjects a minute instead of 1.2 and 1.8, because a lost subject no
+longer takes the speaker's box back, so its number is not used again.
+With twelve slots nothing changes there. None of these stages has a
+tracker that jumps to a look-alike. That is the tracker's own fix:
+
+**The tracker (`76084a4`): a place that fitted as well while the
+subject was somewhere else is not the subject** (`tracker/track.rs`,
+"Old news").
+Each subject remembers the frame it was last known on, the one of its
+start or of its latest trusted match, and where it was on that frame. A
+placement away from there that fitted that frame as well as it fits the
+new one, within the ambiguity margin, shows what was there all along. It
+is never the subject, and it no longer makes a fit at the subject's own
+place ambiguous. A fit anywhere else is a move and is judged as before:
+it has to beat every other fit in the window, look-alikes included.
+
+- By the Mac's listing the rule refuses the 41 jumps above and lets the
+  three right catch-ups through, and 117 of the 136 frames reported as
+  ambiguous would have been plain matches. That is reckoned from the
+  scores the old tracker printed, not measured: the run with the rule
+  in place was asked for when this was written.
+- In the tracker's tests, beside a look-alike that was there all along:
+  a subject is followed with full confidence where the old tracker
+  reported 0.3 on every frame; one that no longer looks like its picture
+  stays where it is, with a fit of 0.5 to 0.8, where the old tracker
+  jumped to the look-alike and reported 0.998 from it; one that leaves
+  is reported as not found, not from the look-alike; and someone who
+  strolls past their look-alike in front of it is followed.
+- What stays as it was: a look-alike that comes into view from one
+  frame to the next is a rival until the subject is started again (one
+  that turns up slowly is not, because every trusted match renews the
+  remembered frame). So is one that the subject itself uncovers by
+  passing in front of it: with a square 48 pixels wide the tracker held
+  on at one and two pixels a frame, and from three it was not sure from
+  the frame that uncovered the look-alike. And a subject that passes
+  behind its look-alike comes so close that the two are one peak: at
+  one pixel a frame the box went over to the look-alike with a good
+  fit, and from two the tracker reported that it was not sure. Where it
+  does go over, the seventh round has to bring the subject back.
+- What it costs: one more score for each peak that is judged, at most
+  eight a step, and a subject that is not found on the newest frame
+  keeps the frame it was last known on in memory. And a still patch that
+  has look-alikes is now held like any other still patch. A box that the
+  detector put on a patterned backdrop with nothing in it used to be
+  reported as ambiguous from its first frame, by accident, and its
+  subject was lost a second after the detector stopped finding it. Now
+  the tracker reports it with a good fit, and the subject is lost when
+  the engine stops believing a tracker the detector no longer vouches
+  for, three seconds later. One window test stood on that accident (the
+  lost-subject caption in `ui/console/tests/settle.rs`, whose stage
+  shows no person at all); it now waits for the engine's rule. The Mac
+  was asked to count, for each build, the looks on which a subject is
+  tracked where no look finds its kind.
+
+In the cloud the eighth round passes 2,780 tests and the tracker's rule
+on top of it 2,800, with 205 and 225 detector tests, and every other
+manual gate. The tracker's benchmark (`examples/track_bench.rs`) cannot
+tell the two apart: 5.2 to 5.4 ms and 5.4 to 5.7 ms for a 1080p frame
+with eight subjects, three runs each. Neither has run on the Mac.
+
 Known and left as they are, each written down under "Limits" in
 `associate/reidentify.rs`, `associate/bystanders.rs`,
-`associate/places.rs`, `associate/given_up.rs` or `associate/admit.rs`:
+`associate/places.rs`, `associate/given_up.rs` or `associate/admit.rs`,
+or in the module docs of `associate/one_thing.rs` and
+`tracker/track.rs`:
+
+- A subject that was lost where a tracked performer now stands stays
+  lost, pinned or not: the store cannot know that it is the same
+  person. When it was, their old number is not used again.
+- A performer who is found under two prompts and held by the operator
+  as two subjects stays two for as long as one of them is on air,
+  pinned or hidden.
 
 - A thing found now and then still has two rounds: twice it takes a
   slot, and costs the subject it displaces its number, before its place
@@ -719,30 +874,38 @@ Known and left as they are, each written down under "Limits" in
 - With `reidentify_s` set to 0 a subject that one look admitted is retired
   by the next pass that misses it, as before the second round.
 
-Next, what the Mac's numbers for the seventh round ask for. Asked of the
-Mac on 2026-12-24 and not answered when this was written: the frames
-around the moment where the tracker is back at the old place after a
-move, every pair of subjects on one thing and how the second came to be
-there, the reason for every new number of the speaker, fifteen minutes
-of the band minute by minute, and where the looped minute's two extra
-retirements fall. The answers decide between these:
+Next. Asked of the Mac on 2026-12-24 and not answered when this was
+written: the seventh round, the eighth, and the eighth with the
+tracker's rule, side by side on both clips, on the looped minute and on
+the walk-on clip, counting for each the speaker's numbers, the pairs of
+subjects on one thing, the tracker's jumps and its frames reported as
+ambiguous. Part I was also asked for fifteen minutes of the band and
+for where the looped minute's extra retirements fall; what it found is
+in the Mac's report (`scratch/mac-checks-pr39.md` in the Mac checkout)
+and is not worked into this document. What the run shows decides
+between these:
 
 - **The speaker's numbers come first.** One person pacing a stage with
   two or three numbers in most minutes is what an operator notices
-  before anything else. Three suspects. The tracker that is restarted on
-  the speaker and is back where it was a second later (above). Two
-  subjects on one thing under two prompts (above): a rule to try is that
-  a box which coincides with one already given to a subject on this look
-  belongs to that subject whatever other subject its prompt would match,
-  so that the other one goes unfound and is demoted as a shadow. And the
-  store's guess of where a subject's box was on the look's frame: it
-  takes the newest box back along the speed of the last third of a
-  second (`SubjectRecord::predicted`), though it was handed the
-  tracker's box on every frame in between and could keep a few seconds
-  of them. Whoever stopped, started or turned since the look's frame is
-  compared with a place they were not at. Under half an overlap the
-  tracker is restarted for nothing, under 0.3 the box matches nothing
-  and the seventh round moves the subject, and an alias wants 0.8.
+  before anything else. If jumps remain, the listing says of which kind.
+  Four things to try, none of them built:
+  - The tracker's picture of a subject is renewed when a look finds the
+    subject where the tracker has it. Today it learns only from a fit of
+    0.8 or better, so whoever turns stops being learned exactly when
+    their picture goes out of date, which is what lets a look-alike fit
+    better in the first place.
+  - A good fit at the place the subject was last known at is believed
+    over a look-alike that has just come into view: the subject cannot
+    be in two places. Today the two are rivals and the tracker reports
+    that it is not sure. The risk is the person who walks off and
+    uncovers someone who looks like them.
+  - A second remembered frame, a second or so older, for a look-alike
+    whose fit creeps up while the tracker is not sure: that is how the
+    two jumps to the guitar above got past the rule.
+  - A finer picture for narrow subjects. The level is chosen so that
+    the box's longer side fits `template_size` (32 pixels), which leaves
+    a standing person 5 to 9 pixels wide. One level finer doubles both
+    sides, at a higher cost for each match.
 - **The reach.** The walk since the detector last found the subject,
   instead of one width for a tracker that reports, would have kept the
   number in the 7 and 8 cases above. What it would have done on the
@@ -790,7 +953,15 @@ again. Its cost is a good shot dropping out of the suggestions for one
 look whenever the detector misses a performer.
 
 Checked in the cloud: every rule switched off or bent in turn fails a
-test (339 single changes; four more change nothing the app can show:
+test. For the eighth round that is 89 single changes, of which one
+changes nothing (guessing backwards from a subject's newest box, which
+is never asked for: the memory of boxes answers for every time up to
+it). The first run of them found a hole, since closed: an older lost
+subject lying in exactly the speaker's box still got it in the aliasing
+phase, by its lower number. For the tracker's rule it is 38 changes, of
+which one changes nothing (a window's edge is no peak by two rules at
+once). For the seven rounds before: 339 single changes; four more
+change nothing the app can show:
 running the places phase after the shadow check instead of before it,
 what `followed` says before a subject was ever lost, and two ways of
 reckoning the seventh round's reach that differ only when two looks are
@@ -803,7 +974,10 @@ with a subject whose shots are hidden, which only its place finds.
 detector says (`associate/tests/random.rs`), the reviews' scenarios are
 tests (`associate/tests/flicker.rs`, `associate/tests/places.rs` and
 `associate/tests/given_up.rs`), the two faults the Mac's prints showed
-are played in `associate/tests/stayed_behind.rs`, and the measured stage
+are played in `associate/tests/stayed_behind.rs`, the eighth round's in
+`associate/tests/one_thing.rs`, `spoken_for.rs`, `seen_under.rs` and
+`leaps.rs`, the tracker's look-alikes in
+`ac-vision/src/tracker/tests/old_news.rs`, and the measured stage
 is rebuilt in `associate/tests/crowded.rs`. The reviews' simulated stages themselves
 are scratch harnesses and not in the repository. They are kept with
 their logs, and how to run them, in the project's files, which cloud
