@@ -1,9 +1,11 @@
 //! The scorer binary end to end on the demo studio (synthetic, with the
 //! scripted detector: no camera, model, network or ffmpeg): a run and the
 //! replay of its detection log score to the same report, byte for byte; a
-//! trace that is worse than its baseline exits with 1 and says where; and
-//! input that cannot be used exits with 2, naming the file and the line,
-//! and writes nothing.
+//! trace in which a fault count rose above its baseline's exits with 1
+//! and says where; a report of other input exits with 3; a trace without
+//! the tracker's confidences is compared without the counts made from
+//! them; and input that cannot be used exits with 2, naming the file and
+//! the line, and writes nothing.
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -12,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ac_eval::consistency::Report;
-use ac_eval::trace::{TraceRecord, parse_trace};
+use ac_eval::trace::{TraceRecord, parse_confidences, parse_trace};
 use ac_vision::parse_pass_log;
 
 /// The runner built with these tests.
@@ -157,9 +159,18 @@ fn a_replay_of_the_demo_studio_scores_like_the_live_run() {
         stdout.starts_with("60 ticks over 2.0 s: "),
         "the table: {stdout}"
     );
-    assert!(stdout.contains("\nat the looks ") && stdout.contains("\nin the trace "));
+    assert!(stdout.contains("\nfaults ") && stdout.contains("\ninformation "));
     assert_eq!(stdout.matches("\nstage / person ").count(), 2, "{stdout}");
     assert!(!stdout.contains("against"), "no baseline, no comparison");
+    // What uncovered means is under the table, and no share is in it.
+    assert!(
+        stdout.contains("\n\nuncovered: things a look found that no tracking subject"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\nit includes things with no subject by design: "));
+    assert!(!stdout.contains('%'), "{stdout}");
+    // The runner's trace carries the trackers' confidences.
+    assert!(!stdout.contains("no tracker confidence"), "{stdout}");
     // The replay, scored against the log it recorded in turn, with the
     // live run's report as its baseline.
     let replay_report = dir.join("replay.json");
@@ -174,7 +185,7 @@ fn a_replay_of_the_demo_studio_scores_like_the_live_run() {
         ],
     );
     assert_eq!(code, Some(0), "{stderr}");
-    let verdict = format!("\nagainst {}: equal\n", live_report.display());
+    let verdict = format!("\nagainst {}: no count differs\n", live_report.display());
     assert!(stdout.ends_with(&verdict), "{stdout}");
     assert_eq!(read(&live_report), read(&replay_report), "byte for byte");
     // The report is of what the log holds, and the run did have faults
@@ -188,23 +199,31 @@ fn a_replay_of_the_demo_studio_scores_like_the_live_run() {
         (total.looks, total.looks_unplaced),
         (passes.len() as u64, 0)
     );
-    assert_eq!(
-        (total.detections, total.detections_ignored),
-        (boxes as u64, 0)
-    );
+    // The demo has one prompt, so every box is a thing.
+    assert_eq!((total.things, total.boxes_ignored), (boxes as u64, 0));
     assert!(passes.len() >= 10 && boxes >= 3 * passes.len(), "{boxes}");
     assert_eq!(total.created, 3, "the studio's three subjects");
-    assert!(total.uncovered >= 3 && total.uncovered < total.detections);
+    assert!(total.uncovered >= 3 && total.uncovered < total.things);
     assert!(total.chains >= 3, "{total:?}");
+    // The trackers ran, and their confidences were counted.
+    assert!(report.certain());
+    assert!(
+        total.tracked > 0 && total.unsure_on_a_thing <= total.unsure,
+        "{total:?}"
+    );
+    assert!(total.corrections + total.wrong_jumps <= total.jumps);
     let stage = report.source("stage").expect("the demo's source");
     assert_eq!(stage.ticks, 60);
     assert_eq!(stage.query("person"), Some(&total));
 }
 
 /// `trace` with the lowest-numbered subject of its first source taken out
-/// of every record from the middle on: a subject the store gave up.
+/// of every record from the middle on: a subject the store gave up. The
+/// other subjects keep the confidences the trace carries for them.
 fn damaged(trace: &str) -> String {
     let mut records: Vec<TraceRecord> = parse_trace(trace).expect("the trace reads");
+    let confidences = parse_confidences(trace).expect("its confidences read");
+    assert!(!confidences.is_empty(), "the runner writes them");
     let half = records.len() / 2;
     let gone = records[half].sources[0]
         .subjects
@@ -215,11 +234,22 @@ fn damaged(trace: &str) -> String {
     for record in &mut records[half..] {
         record.sources[0].subjects.retain(|s| s.id != gone);
     }
-    records.iter().map(TraceRecord::to_json_line).collect()
+    let lines = records.iter().map(|r| r.to_json_line_with(&confidences));
+    lines.collect()
+}
+
+/// The lines of `stdout` that tell a change of `metric` with `word`.
+fn told<'a>(stdout: &'a str, word: &str, metric: &str) -> Vec<&'a str> {
+    let begins = format!("  {word} ");
+    let names = format!("  {metric}  ");
+    stdout
+        .lines()
+        .filter(|line| line.starts_with(&begins) && line.contains(&names))
+        .collect()
 }
 
 #[test]
-fn a_run_worse_than_its_baseline_exits_with_1_and_says_where() {
+fn a_run_in_which_a_fault_count_rose_exits_with_1_and_says_where() {
     let dir = TempDir::new("worse");
     let (live, log) = record(&dir);
     let baseline = dir.join("baseline.json");
@@ -239,26 +269,39 @@ fn a_run_worse_than_its_baseline_exits_with_1_and_says_where() {
         ],
     );
     assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert_eq!(stderr, "", "worse is an answer, not an error");
-    let verdict = format!("\nagainst {}: worse (", baseline.display());
-    assert!(stdout.contains(&verdict), "{stdout}");
-    // The subject that went is a retirement, and its thing is uncovered
-    // at every look from then on; each is told once, in its query's row.
-    for metric in ["retired", "uncovered"] {
-        let told: Vec<&str> = stdout
-            .lines()
-            .filter(|line| line.starts_with("  worse ") && line.contains(metric))
-            .collect();
-        assert_eq!(told.len(), 1, "{metric}: {stdout}");
-        assert!(told[0].contains("stage / person"), "{}", told[0]);
-    }
+    assert_eq!(stderr, "", "a count that rose is an answer, not an error");
+    // The first line of the comparison says what was counted.
+    let against = format!("against {}: ", baseline.display());
+    let first = stdout.lines().find_map(|line| line.strip_prefix(&against));
+    let first = first.unwrap_or_else(|| panic!("no comparison in: {stdout}"));
+    assert!(
+        first.contains(" fault count rose, ") || first.contains(" fault counts rose, "),
+        "{first}"
+    );
+    assert!(!first.contains("worse") && !first.contains("not the same"));
+    // The subject that went leaves its thing uncovered at every look
+    // from then on: a fault count that rose, told once, in its query's
+    // row. Its retirement is information.
+    let uncovered = told(&stdout, "rose", "uncovered");
+    assert_eq!(uncovered.len(), 1, "{stdout}");
+    assert!(uncovered[0].contains("stage / person"), "{}", uncovered[0]);
+    let retired = told(&stdout, "info", "retired");
+    assert_eq!(retired.len(), 1, "{stdout}");
+    assert!(retired[0].contains("stage / person"), "{}", retired[0]);
     // The report is written all the same, for whoever looks into it.
     let scored = Report::from_json(&read(&report)).expect("the report reads back");
     let before = Report::from_json(&read(&baseline)).expect("the baseline reads back");
     assert_eq!(scored.total.retired, before.total.retired + 1);
     assert!(scored.total.uncovered > before.total.uncovered);
-    assert_eq!(scored.total.detections, before.total.detections);
-    // Tolerances wide enough for both let it pass.
+    assert_eq!(scored.total.things, before.total.things);
+    assert!(scored.certain() && before.certain());
+    // A tolerance wide enough for the fault count lets it pass; the
+    // retirement needs none.
+    let rose: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("  rose "))
+        .collect();
+    assert_eq!(rose, uncovered, "nothing else rose");
     let (code, stdout, stderr) = score(
         &worse,
         &log,
@@ -267,12 +310,12 @@ fn a_run_worse_than_its_baseline_exits_with_1_and_says_where() {
             baseline.as_os_str(),
             OsStr::new("--tolerance"),
             OsStr::new("uncovered=1000"),
-            OsStr::new("retired=1"),
         ],
     );
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(!stdout.contains("  worse "), "{stdout}");
-    // One of them is not enough.
+    assert!(!stdout.contains("\n  rose "), "{stdout}");
+    assert_eq!(told(&stdout, "info", "retired").len(), 1, "{stdout}");
+    // A tolerance for the information changes nothing about the fault.
     let (code, stdout, _) = score(
         &worse,
         &log,
@@ -280,20 +323,86 @@ fn a_run_worse_than_its_baseline_exits_with_1_and_says_where() {
             OsStr::new("--baseline"),
             baseline.as_os_str(),
             OsStr::new("--tolerance"),
-            OsStr::new("uncovered=1000"),
+            OsStr::new("retired=1"),
         ],
     );
     assert_eq!(code, Some(1), "{stdout}");
-    // The other way round the run is better than its baseline: it passes.
+    assert!(told(&stdout, "info", "retired").is_empty(), "{stdout}");
+    // The other way round the fault count fell: it passes, and says so.
     let (code, stdout, stderr) =
         score(&live, &log, &[OsStr::new("--baseline"), report.as_os_str()]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    let verdict = format!("\nagainst {}: better (", report.display());
+    let verdict = format!("\nagainst {}: no fault count rose, ", report.display());
     assert!(stdout.contains(&verdict), "{stdout}");
+    assert_eq!(told(&stdout, "fell", "uncovered").len(), 1, "{stdout}");
 }
 
 #[test]
-fn a_report_of_other_input_does_not_pass() {
+fn a_trace_without_confidences_is_compared_without_the_counts_made_from_them() {
+    let dir = TempDir::new("plain");
+    let (live, log) = record(&dir);
+    let baseline = dir.join("baseline.json");
+    let (code, _, stderr) = score(&live, &log, &[OsStr::new("--out"), baseline.as_os_str()]);
+    assert_eq!(code, Some(0), "{stderr}");
+    // The same run as a build before the confidences wrote it, and as
+    // the app's `--trace` writes it: the engine's records alone.
+    let records = parse_trace(&read(&live)).expect("the trace reads");
+    let plain_text: String = records.iter().map(TraceRecord::to_json_line).collect();
+    assert_ne!(plain_text, read(&live));
+    assert!(!plain_text.contains("\"confidence\""));
+    let plain = dir.join("plain.jsonl");
+    std::fs::write(&plain, &plain_text).unwrap();
+    let report = dir.join("plain.json");
+    let (code, stdout, stderr) = score(
+        &plain,
+        &log,
+        &[
+            OsStr::new("--baseline"),
+            baseline.as_os_str(),
+            OsStr::new("--out"),
+            report.as_os_str(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    // The table says that nothing was counted from confidences, and the
+    // comparison that those counts were left out: every other count is
+    // the same.
+    assert!(
+        stdout.contains("\nno tracker confidence in the trace: "),
+        "{stdout}"
+    );
+    let verdict = format!(
+        "\nagainst {}: no count differs\n  not compared: unsure_on_a_thing, tracked, unsure \
+         (this run's trace carried no tracker confidence)\n",
+        baseline.display()
+    );
+    assert!(stdout.ends_with(&verdict), "{stdout}");
+    let scored = Report::from_json(&read(&report)).expect("the report reads back");
+    let before = Report::from_json(&read(&baseline)).expect("the baseline reads back");
+    assert!(before.certain() && !scored.certain());
+    assert_eq!(
+        (
+            scored.total.tracked,
+            scored.total.unsure,
+            scored.total.unsure_on_a_thing
+        ),
+        (0, 0, 0)
+    );
+    let mut same = before.total;
+    (same.tracked, same.unsure, same.unsure_on_a_thing) = (0, 0, 0);
+    assert_eq!(scored.total, same);
+    // The other way round it is the baseline that lacks them.
+    let (code, stdout, stderr) =
+        score(&live, &log, &[OsStr::new("--baseline"), report.as_os_str()]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("(the baseline's trace carried no tracker confidence)\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_report_of_other_input_exits_with_3() {
     let dir = TempDir::new("changed");
     let (live, log) = record(&dir);
     let baseline = dir.join("baseline.json");
@@ -309,10 +418,12 @@ fn a_report_of_other_input_does_not_pass() {
         &log,
         &[OsStr::new("--baseline"), baseline.as_os_str()],
     );
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(code, Some(3), "{stdout}{stderr}");
+    assert_eq!(stderr, "", "other input is an answer, not an error");
     let verdict = format!("\nagainst {}: not the same input (", baseline.display());
     assert!(stdout.contains(&verdict), "{stdout}");
-    assert!(stdout.contains("  changed "), "{stdout}");
+    assert!(stdout.contains("\n  differs  "), "{stdout}");
+    assert_eq!(told(&stdout, "differs", "ticks").len(), 1, "{stdout}");
     assert!(
         stdout.contains("passes on no frame of the trace, left out: "),
         "{stdout}"
@@ -349,12 +460,16 @@ fn unusable_input_exits_with_2_and_names_the_file_and_the_line() {
     let empty = write("empty.jsonl", "");
     let newer = write(
         "newer.json",
-        &read(&baseline).replace("\"version\": 1", "\"version\": 2"),
+        &read(&baseline).replace("\"version\": 2", "\"version\": 3"),
     );
-    let not_json = write("not.json", "{\n  \"version\": 1,\n  nothing\n}\n");
+    let older = write(
+        "older.json",
+        &read(&baseline).replace("\"version\": 2", "\"version\": 1"),
+    );
+    let not_json = write("not.json", "{\n  \"version\": 2,\n  nothing\n}\n");
     let name = |path: &Path| path.display().to_string();
     // What is scored, the baseline if any, and what the message says.
-    let cases: [(&Path, &Path, Option<&Path>, Vec<String>); 10] = [
+    let cases: [(&Path, &Path, Option<&Path>, Vec<String>); 11] = [
         (
             &missing,
             &log,
@@ -405,9 +520,20 @@ fn unusable_input_exits_with_2_and_names_the_file_and_the_line() {
             &log,
             Some(&newer),
             vec![format!(
-                "{}: format version 2 is not supported",
+                "{}: format version 3 is not supported (this build reads 2)",
                 name(&newer)
             )],
+        ),
+        (
+            // A baseline of the version before: its counts were other
+            // counts, and the message says what to do.
+            &live,
+            &log,
+            Some(&older),
+            vec![
+                format!("{}: format version 1 is not supported", name(&older)),
+                "score that run again with this build".into(),
+            ],
         ),
         (
             &live,

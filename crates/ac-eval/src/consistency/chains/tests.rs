@@ -1,15 +1,37 @@
-//! Chains of detections and the numbers they had, look by look.
+//! Chains of things and the numbers they had, look by look.
 
 use super::*;
-use crate::consistency::testkit::{mic, person};
+use crate::consistency::Tally;
+use crate::consistency::testkit::{PERSON, SPEAKER, mic, person};
+use crate::consistency::things::things;
 
-/// One look for a query: its tracking subjects (id and box) and the
-/// boxes it found.
-type At = (Vec<(u32, Rect)>, Vec<Rect>);
+/// One look: the prompts it looked for, the source's tracking subjects
+/// (id and box) and the boxes it found, each with its prompt.
+#[derive(Debug, Clone)]
+struct At {
+    /// The prompts looked for.
+    queried: Vec<&'static str>,
+    /// The tracking subjects.
+    subjects: Vec<(u32, Rect)>,
+    /// The boxes found.
+    found: Vec<(&'static str, Rect)>,
+}
 
-/// A look at which `subjects` were tracking and that found `found`.
+/// A look for `queried` at which `subjects` were tracking and that found
+/// `found`.
+fn at_of(queried: &[&'static str], subjects: &[(u32, Rect)], found: &[(&'static str, Rect)]) -> At {
+    At {
+        queried: queried.to_vec(),
+        subjects: subjects.to_vec(),
+        found: found.to_vec(),
+    }
+}
+
+/// A look for [`PERSON`] at which `subjects` were tracking and that
+/// found `found`.
 fn at(subjects: &[(u32, Rect)], found: &[Rect]) -> At {
-    (subjects.to_vec(), found.to_vec())
+    let found: Vec<(&str, Rect)> = found.iter().map(|b| (PERSON, *b)).collect();
+    at_of(&[PERSON], subjects, &found)
 }
 
 /// The subjects `(id, box)` as [`Chains::look`] takes them.
@@ -17,16 +39,63 @@ fn subjects(list: &[(u32, Rect)]) -> Vec<(SubjectId, Rect)> {
     list.iter().map(|(id, b)| (SubjectId(*id), *b)).collect()
 }
 
-/// Runs `looks` by `rules`, and returns the chains counted and their new
-/// numbers.
-fn run_by(looks: &[At], rules: &Rules) -> (u64, u64) {
-    let mut tally = Tally::default();
+/// The prompts the tests use, to borrow from.
+fn prompts() -> Vec<QueryId> {
+    ["mic", PERSON, SPEAKER].map(|q| QueryId(q.into())).to_vec()
+}
+
+/// `name` among `prompts`.
+fn prompt<'a>(prompts: &'a [QueryId], name: &str) -> &'a QueryId {
+    let found = prompts.iter().find(|q| q.0 == name);
+    found.expect("a prompt of the tests")
+}
+
+/// Runs `looks` by `rules` and returns what was counted.
+fn counted(looks: &[At], rules: &Rules) -> Counts {
+    let prompts = prompts();
+    let mut counts = Counts::default();
     let mut chains = Chains::default();
-    for (list, found) in looks {
-        chains.look(found, &subjects(list), rules, &mut tally);
+    for look in looks {
+        let queried: BTreeSet<&QueryId> = look
+            .queried
+            .iter()
+            .chain(look.found.iter().map(|(name, _)| name))
+            .map(|name| prompt(&prompts, name))
+            .collect();
+        let found: Vec<(&QueryId, Rect)> = look
+            .found
+            .iter()
+            .map(|(name, bbox)| (prompt(&prompts, name), *bbox))
+            .collect();
+        let all = things(&found, rules);
+        chains.look(
+            &queried,
+            &all,
+            &subjects(&look.subjects),
+            rules,
+            &mut counts,
+        );
     }
-    chains.finish(rules, &mut tally);
-    (tally.chains, tally.new_numbers)
+    chains.finish(rules, &mut counts);
+    counts
+}
+
+/// The chains and new numbers that `counts` holds for the source.
+fn whole(mut counts: Counts) -> (u64, u64) {
+    let whole = counts.whole();
+    (whole.chains, whole.new_numbers)
+}
+
+/// The chains and new numbers that `counts` holds in the row of `name`.
+fn row(counts: &Counts, name: &str) -> (u64, u64) {
+    let row = counts.clone().row(&QueryId(name.into())).to_owned();
+    (row.chains, row.new_numbers)
+}
+
+/// Runs `looks` by `rules`, and returns the source's chains and their
+/// new numbers.
+fn run_by(looks: &[At], rules: &Rules) -> (u64, u64) {
+    whole(counted(looks, rules))
 }
 
 /// [`run_by`] the default rules.
@@ -52,6 +121,19 @@ fn numbers(ids: &[u32]) -> Vec<At> {
     ids.iter().map(|id| held(*id)).collect()
 }
 
+/// The things of one look that found `found`, each a box of [`PERSON`],
+/// paired with `list` while their chains held `held`.
+fn paired(found: &[Rect], list: &[(u32, Rect)], held: &[Option<SubjectId>]) -> Vec<Option<u32>> {
+    let prompts = prompts();
+    let rules = Rules::default();
+    let found: Vec<(&QueryId, Rect)> = found
+        .iter()
+        .map(|bbox| (prompt(&prompts, PERSON), *bbox))
+        .collect();
+    let pairs = pair(&things(&found, &rules), &subjects(list), held, &rules);
+    pairs.into_iter().map(|id| id.map(|id| id.0)).collect()
+}
+
 #[test]
 fn a_still_thing_with_one_subject_is_one_chain_and_no_new_number() {
     assert_eq!(run(&numbers(&[1, 1, 1, 1])), (1, 0));
@@ -59,6 +141,13 @@ fn a_still_thing_with_one_subject_is_one_chain_and_no_new_number() {
     assert_eq!(run(&numbers(&[1, 1, 1])), (1, 0));
     assert_eq!(run(&numbers(&[1, 1])), (0, 0));
     assert_eq!(run(&[]), (0, 0));
+    // The chain is in the row of the prompt that boxed it, and in no
+    // other.
+    let counts = counted(&numbers(&[1, 1, 1]), &Rules::default());
+    assert_eq!(
+        (row(&counts, PERSON), row(&counts, SPEAKER)),
+        ((1, 0), (0, 0))
+    );
 }
 
 #[test]
@@ -99,7 +188,7 @@ fn a_look_that_misses_the_thing_ends_its_chain() {
 }
 
 #[test]
-fn a_chain_that_two_detections_claim_ends() {
+fn a_chain_that_two_things_claim_ends() {
     // Both of the later looks' boxes overlap the thing's last box by two
     // thirds, and each other by 0.43.
     let two = at(&[(1, thing())], &[person(0.28), person(0.32)]);
@@ -118,7 +207,7 @@ fn a_chain_that_two_detections_claim_ends() {
 }
 
 #[test]
-fn a_detection_that_could_continue_two_chains_continues_neither() {
+fn a_thing_that_could_continue_two_chains_continues_neither() {
     // Two things whose boxes overlap by 0.11, then one box between
     // them that overlaps each by 0.43.
     let apart = at(&[], &[person(0.26), person(0.34)]);
@@ -148,13 +237,11 @@ fn a_neighbour_that_leans_over_is_paired_with_its_own_thing() {
     assert_eq!(run(&looks), (2, 0));
     // The pairing itself: the neighbour's own thing takes it, as the
     // chains held their subjects and with nobody held.
-    let rules = Rules::default();
     let id = |n: u32| Some(SubjectId(n));
-    let lean = subjects(&leaning);
-    assert_eq!(pair(&[x, y], &lean, &[id(1), id(2)], &rules), [None, id(2)]);
-    assert_eq!(pair(&[x, y], &lean, &[None, None], &rules), [None, id(2)]);
+    assert_eq!(paired(&[x, y], &leaning, &[id(1), id(2)]), [None, Some(2)]);
+    assert_eq!(paired(&[x, y], &leaning, &[None, None]), [None, Some(2)]);
     // Had x's chain held subject 2, it would keep it: it is still on x.
-    assert_eq!(pair(&[x, y], &lean, &[id(2), None], &rules), [id(2), None]);
+    assert_eq!(paired(&[x, y], &leaning, &[id(2), None]), [Some(2), None]);
 }
 
 #[test]
@@ -172,48 +259,44 @@ fn a_chain_keeps_its_subject_while_that_subject_is_on_it() {
 
 #[test]
 fn pairs_are_as_many_as_can_be_and_then_the_closest() {
-    let rules = Rules::default();
     let id = |n: u32| Some(SubjectId(n));
     let (a, b) = (person(0.30), person(0.37));
     // Subject 1 is on both boxes and closer to a; subject 2 is on a
     // only. Taking the closest pair first would leave b alone.
-    let list = subjects(&[(1, person(0.32)), (2, person(0.27))]);
-    assert_eq!(pair(&[a, b], &list, &[None, None], &rules), [id(2), id(1)]);
-    // More detections than subjects, and the other way round.
-    let one = subjects(&[(7, person(0.36))]);
-    assert_eq!(pair(&[a, b], &one, &[None, None], &rules), [None, id(7)]);
-    let three = subjects(&[(1, person(0.9)), (2, a), (3, person(0.31))]);
-    assert_eq!(pair(&[a], &three, &[None], &rules), [id(2)]);
+    let list = [(1, person(0.32)), (2, person(0.27))];
+    assert_eq!(paired(&[a, b], &list, &[None, None]), [Some(2), Some(1)]);
+    // More things than subjects, and the other way round.
+    let one = [(7, person(0.36))];
+    assert_eq!(paired(&[a, b], &one, &[None, None]), [None, Some(7)]);
+    let three = [(1, person(0.9)), (2, a), (3, person(0.31))];
+    assert_eq!(paired(&[a], &three, &[None]), [Some(2)]);
     // A held subject is kept though another is closer, not when it is
     // off the box, and not when it is gone.
-    assert_eq!(pair(&[a], &three, &[id(3)], &rules), [id(3)]);
-    assert_eq!(pair(&[a], &three, &[id(1)], &rules), [id(2)]);
-    assert_eq!(pair(&[a], &three, &[id(9)], &rules), [id(2)]);
-    // A list of held subjects shorter than the detections holds nobody
-    // for the rest.
-    assert_eq!(pair(&[a], &three, &[], &rules), [id(2)]);
+    assert_eq!(paired(&[a], &three, &[id(3)]), [Some(3)]);
+    assert_eq!(paired(&[a], &three, &[id(1)]), [Some(2)]);
+    assert_eq!(paired(&[a], &three, &[id(9)]), [Some(2)]);
+    // A list of held subjects shorter than the things holds nobody for
+    // the rest.
+    assert_eq!(paired(&[a], &three, &[]), [Some(2)]);
     // Nobody on it, nobody at all, nothing found.
-    let far = subjects(&[(1, person(0.6))]);
-    assert_eq!(pair(&[a], &far, &[None], &rules), [None]);
-    assert_eq!(pair(&[a], &[], &[None], &rules), [None]);
-    assert!(pair(&[], &three, &[], &rules).is_empty());
+    assert_eq!(paired(&[a], &[(1, person(0.6))], &[None]), [None]);
+    assert_eq!(paired(&[a], &[], &[None]), [None]);
+    assert!(paired(&[], &three, &[]).is_empty());
     // A subject whose box is no box pairs with nothing.
-    let bad = subjects(&[(1, Rect::new(f64::NAN, 0.3, 0.1, 0.4))]);
-    assert_eq!(pair(&[a], &bad, &[id(1)], &rules), [None]);
+    let bad = [(1, Rect::new(f64::NAN, 0.3, 0.1, 0.4))];
+    assert_eq!(paired(&[a], &bad, &[id(1)]), [None]);
 }
 
 #[test]
 fn no_subject_is_paired_twice_at_a_look() {
-    let rules = Rules::default();
     let id = |n: u32| Some(SubjectId(n));
     // One subject on two boxes, both of whose chains held it.
     let (a, b) = (person(0.28), person(0.32));
-    let one = subjects(&[(1, person(0.30))]);
-    let paired = pair(&[a, b], &one, &[id(1), id(1)], &rules);
-    assert_eq!(paired, [id(1), None]);
+    let one = [(1, person(0.30))];
+    assert_eq!(paired(&[a, b], &one, &[id(1), id(1)]), [Some(1), None]);
     // Unheld, it goes to one of them, never to both.
-    let paired = pair(&[a, b], &one, &[None, None], &rules);
-    assert_eq!(paired.iter().flatten().count(), 1);
+    let pairs = paired(&[a, b], &one, &[None, None]);
+    assert_eq!(pairs.iter().flatten().count(), 1);
 }
 
 /// One look per box of `boxes`, each found with a subject of its own
@@ -267,27 +350,147 @@ fn a_narrow_thing_is_followed_by_nearness() {
 #[test]
 fn chains_are_counted_when_they_end_and_at_the_finish() {
     let rules = Rules::default();
-    let mut tally = Tally::default();
+    let prompts = prompts();
+    let person_prompt = prompt(&prompts, PERSON);
+    let queried = BTreeSet::from([person_prompt]);
+    let mut counts = Counts::default();
     let mut chains = Chains::default();
+    let found = things(&[(person_prompt, thing())], &rules);
     for _ in 0..3 {
-        chains.look(&[thing()], &subjects(&[(1, thing())]), &rules, &mut tally);
+        let on_it = subjects(&[(1, thing())]);
+        chains.look(&queried, &found, &on_it, &rules, &mut counts);
     }
     // Still going: not counted yet.
-    assert_eq!(tally.chains, 0);
+    assert_eq!(counts.whole().chains, 0);
     // A look that finds it elsewhere ends it and begins another.
-    chains.look(&[person(0.7)], &[], &rules, &mut tally);
-    assert_eq!(tally.chains, 1);
-    chains.finish(&rules, &mut tally);
-    assert_eq!(tally.chains, 1, "the second chain lasted one look");
+    let elsewhere = things(&[(person_prompt, person(0.7))], &rules);
+    chains.look(&queried, &elsewhere, &[], &rules, &mut counts);
+    assert_eq!(counts.whole().chains, 1);
+    chains.finish(&rules, &mut counts);
+    assert_eq!(counts.whole().chains, 1, "the second chain lasted one look");
     // Finishing twice counts nothing twice.
-    chains.finish(&rules, &mut tally);
-    assert_eq!((tally.chains, tally.new_numbers), (1, 0));
-    // Only the chain counts are touched.
+    chains.finish(&rules, &mut counts);
+    assert_eq!(whole(counts.clone()), (1, 0));
+    // Only the chain counts are touched, for the source and in the row.
+    let one = Tally {
+        chains: 1,
+        ..Tally::default()
+    };
+    assert_eq!(*counts.whole(), one);
+    assert_eq!(*counts.row(person_prompt), one);
+}
+
+/// A look for both prompts that found one person under each of the
+/// prompts of `under`, with subject `id` on them; nobody for 0.
+fn both(under: &[&'static str], id: u32) -> At {
+    let found: Vec<(&str, Rect)> = under.iter().map(|name| (*name, thing())).collect();
+    let on_it: Vec<(u32, Rect)> = (id > 0).then_some((id, thing())).into_iter().collect();
+    at_of(&[PERSON, SPEAKER], &on_it, &found)
+}
+
+#[test]
+fn a_thing_two_prompts_box_is_one_chain_in_both_their_rows() {
+    let two = [PERSON, SPEAKER];
+    let looks = [both(&two, 1), both(&two, 1), both(&two, 1)];
+    let counts = counted(&looks, &Rules::default());
+    // One chain for the source, and in the row of each prompt.
     assert_eq!(
-        tally,
-        Tally {
-            chains: 1,
-            ..Tally::default()
-        }
+        (row(&counts, PERSON), row(&counts, SPEAKER)),
+        ((1, 0), (1, 0))
     );
+    assert_eq!(whole(counts), (1, 0));
+}
+
+#[test]
+fn a_change_of_number_is_counted_once_however_many_prompts_box_the_thing() {
+    let two = [PERSON, SPEAKER];
+    // The person's subject is retired and another one made in its place,
+    // whichever prompts the two are listed under.
+    let looks = [
+        both(&two, 1),
+        both(&two, 1),
+        both(&two, 1),
+        both(&two, 2),
+        both(&two, 2),
+        both(&two, 2),
+    ];
+    let counts = counted(&looks, &Rules::default());
+    assert_eq!(
+        (row(&counts, PERSON), row(&counts, SPEAKER)),
+        ((1, 1), (1, 1))
+    );
+    assert_eq!(whole(counts), (1, 1), "once for the source");
+    // Kept under one number, the thing has none new.
+    let kept: Vec<At> = (0..6).map(|_| both(&two, 1)).collect();
+    assert_eq!(run(&kept), (1, 0));
+}
+
+#[test]
+fn a_thing_found_under_another_prompt_at_the_next_look_is_the_same_chain() {
+    // Found as a person, then as a speaker only, then as a person again:
+    // the boxes coincide, so it is one thing all along.
+    let looks = [both(&[PERSON], 1), both(&[SPEAKER], 1), both(&[PERSON], 2)];
+    let counts = counted(&looks, &Rules::default());
+    assert_eq!(
+        (row(&counts, PERSON), row(&counts, SPEAKER)),
+        ((1, 1), (1, 1))
+    );
+    assert_eq!(whole(counts), (1, 1));
+    // A speaker's box that does not coincide with the person's (0.05
+    // aside is a third) is another thing: three chains of one look.
+    let aside = at_of(&[PERSON, SPEAKER], &[], &[(SPEAKER, person(0.35))]);
+    assert_eq!(
+        run(&[both(&[PERSON], 0), aside, both(&[PERSON], 0)]),
+        (0, 0)
+    );
+}
+
+#[test]
+fn a_chain_waits_at_a_look_that_looked_for_none_of_its_prompts() {
+    // Every other look is for microphones only and says nothing about
+    // the person: their chain goes on over it, and that look is not one
+    // of its looks.
+    let other = at_of(&["mic"], &[(1, thing())], &[]);
+    let looks = [held(1), other.clone(), held(1), other.clone(), held(2)];
+    assert_eq!(run(&looks), (1, 1));
+    assert_eq!(run(&looks[..4]), (0, 0), "two looks of its own");
+    // A look for its prompt that finds nothing ends it.
+    let missed = at(&[(1, thing())], &[]);
+    let looks = [held(1), other.clone(), held(1), missed, held(1)];
+    assert_eq!(run(&looks), (0, 0));
+    // The number it held is kept over the wait: subject 1 is still on
+    // the thing, so the second subject beside it does not take it.
+    let beside = at(&[(1, person(0.33)), (2, thing())], &[thing()]);
+    assert_eq!(run(&[held(1), other, beside.clone(), beside]), (1, 0));
+}
+
+#[test]
+fn a_waiting_chain_that_two_things_claim_ends() {
+    // A look for speakers only finds two boxes on the person's last
+    // box: it did not look for the person, and still nobody can say
+    // which of the two they are.
+    let two = [(SPEAKER, person(0.30)), (SPEAKER, person(0.31))];
+    let claimed = at_of(&[SPEAKER], &[], &two);
+    let looks = [held(1), held(1), held(1), claimed, held(2), held(2)];
+    let counts = counted(&looks, &Rules::default());
+    // The person's chain of three looks ended there with one number;
+    // nothing after it lasts three looks.
+    assert_eq!(row(&counts, PERSON), (1, 0));
+    assert_eq!(whole(counts), (1, 0));
+}
+
+#[test]
+fn a_thing_is_paired_with_a_subject_on_any_of_its_boxes() {
+    let prompts = prompts();
+    let rules = Rules::default();
+    // The speaker's box is 0.03 beside the person's; the subject is on
+    // the speaker's box and a quarter over the person's.
+    let found = [
+        (prompt(&prompts, PERSON), person(0.30)),
+        (prompt(&prompts, SPEAKER), person(0.33)),
+    ];
+    let one = things(&found, &rules);
+    assert_eq!(one.len(), 1);
+    let list = subjects(&[(5, person(0.36))]);
+    assert_eq!(pair(&one, &list, &[None], &rules), [Some(SubjectId(5))]);
 }

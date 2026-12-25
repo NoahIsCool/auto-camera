@@ -1,15 +1,17 @@
 //! What the trace says by itself: each source's ticks in order, and the
-//! counts that need no look (subjects created, retired, lost, recovered,
-//! and boxes that jump).
+//! counts that need no look (subjects created, retired, lost and
+//! recovered).
 //!
 //! # Steps
 //!
 //! A source's *steps* are the records that list it, in order
-//! ([`steps`]). A step holds the source's frame and its subjects by id;
-//! of two subjects with one id in a record, which the engine never
-//! writes, the first is taken. Every count below compares a step with the
-//! one before it, so a record that leaves the source out is no step, and
-//! the steps on either side of it are compared as neighbours.
+//! ([`steps`]). A step holds the source's frame and its subjects by id,
+//! each with the confidence its tracker had in it on that tick where the
+//! trace carries one ([`crate::trace::confidence`]); of two subjects with
+//! one id in a record, which the engine never writes, the first is taken.
+//! Every count below compares a step with the one before it, so a record
+//! that leaves the source out is no step, and the steps on either side of
+//! it are compared as neighbours.
 //!
 //! # The counts
 //!
@@ -26,61 +28,50 @@
 //! * **retired**: an id on a step and not on the next. Subjects still
 //!   there on the last step are not retired.
 //! * **retired late**: the retirements on steps later than the warm-up
-//!   ([`Rules::warm_up_ns`]) after the trace's first record. In the first
-//!   minute a store fills and sorts out its slots; after it, on a stage
-//!   where nobody leaves, each retirement is a number an operator lost.
-//!   The per-minute rate ([`Report::retired_per_minute`](super::Report))
-//!   divides by the time after the warm-up, so a trace a few seconds
-//!   longer than the warm-up turns one retirement into a large rate.
+//!   ([`Rules::warm_up_ns`](super::Rules)) after the trace's first record.
+//!   In the first minute a store fills and sorts out its slots; after it,
+//!   on a stage where nobody leaves, each retirement is a number an
+//!   operator lost. The per-minute rate
+//!   ([`Report::retired_per_minute`](super::Report)) divides by the time
+//!   after the warm-up, so a trace a few seconds longer than the warm-up
+//!   turns one retirement into a large rate.
 //! * **lost**, **recovered**: an id that is tracking on one step and lost
 //!   on the next, and the other way round. A subject that is retired
 //!   while tracking was never lost.
-//! * **jumps**: an id tracking on two ticks running whose box centre
-//!   moved by more than [`Rules::jump_widths`] (half) of its width
-//!   sideways or of its height vertically, by the wider and the taller of
-//!   its two boxes. Only two steps one tick apart are compared: over a
-//!   gap in the tick numbers (records were lost) or ticks the clock
-//!   skipped, a subject may have walked that far.
+//!
+//! Boxes that jump are also read from the steps, but judged by the looks
+//! around them: see [`super::moves`].
 //!
 //! # What they do not say, and how they can be lowered
 //!
 //! * A retirement is right when a person leaves, and so is the subject
-//!   created when they come back. These counts are faults only against
-//!   the same footage: more of them than the baseline is churn.
-//!   Admitting nothing lowers created and retired; the looks then count
+//!   created when they come back. Created and retired are therefore
+//!   reported and judged by nobody; a retirement after the warm-up and a
+//!   subject lost are faults only against the same footage, where more of
+//!   them than the baseline is churn.
+//! * Admitting nothing lowers created and retired; the looks then count
 //!   everything as uncovered.
 //! * Never marking a subject lost lowers lost; its box is then on
 //!   nothing at the looks. Retiring instead of losing moves the count to
 //!   retired.
-//! * A jump is the box, not the shot: framing smooths it. It is what a
-//!   re-anchored tracker looks like, and also what the engine does by
-//!   design when it admits a subject on the frame its look saw and walks
-//!   it to the present on the next tick, and at the loop point of a
-//!   looping clip. A store that drops a drifted subject and admits a new
-//!   one in its place never jumps: it retires, creates and, where the
-//!   thing has a chain, changes the thing's number instead.
-//! * At the threshold, a correction of just under half a box is no jump
-//!   and one of just over it is; a box that shrinks as it is re-anchored
-//!   is judged by its larger size, so a small box that jumps onto a large
-//!   one is judged by the large one.
 //!
 //! # Invariants
 //!
 //! * Per query, over the steps of one source: every created subject is
 //!   retired or still there at the end, when no subject changed query.
-//! * A subject with a box that is not usable ([`super::boxes::usable`])
-//!   never jumps.
+//! * A step's subjects are in ascending id, each id once, and a
+//!   confidence is a finite number.
 //! * Nothing overflows: tick numbers and times are compared, never added
 //!   without a check.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use ac_core::{QueryId, Rect, SourceId, SubjectId, TrackState};
+use ac_core::{SourceId, SubjectId, TrackState};
 
-use super::boxes::usable;
-use super::{Rules, ScoreError, Tally};
-use crate::trace::{SubjectTrace, TraceRecord};
+use super::ScoreError;
+use super::report::Counts;
+use crate::trace::{Confidences, SubjectTrace, TraceRecord};
 
 /// One source on one record of the trace.
 #[derive(Debug)]
@@ -95,6 +86,9 @@ pub(super) struct Step<'a> {
     pub(super) frame: Option<Duration>,
     /// The source's subjects, in ascending id, each id once.
     subjects: Vec<&'a SubjectTrace>,
+    /// The tracker's confidence in each of `subjects`, where the trace
+    /// carries one.
+    confidences: Vec<Option<f32>>,
 }
 
 impl<'a> Step<'a> {
@@ -118,14 +112,29 @@ impl<'a> Step<'a> {
             .copied()
             .filter(|s| s.state == TrackState::Tracking)
     }
+
+    /// The subject `id` if it is there and tracking.
+    pub(super) fn tracked(&self, id: SubjectId) -> Option<&'a SubjectTrace> {
+        self.subject(id).filter(|s| s.state == TrackState::Tracking)
+    }
+
+    /// The tracking subjects that carry their tracker's confidence, each
+    /// with it, in ascending id.
+    pub(super) fn confident(&self) -> impl Iterator<Item = (&'a SubjectTrace, f32)> + '_ {
+        let both = self.subjects.iter().copied().zip(&self.confidences);
+        both.filter(|(s, _)| s.state == TrackState::Tracking)
+            .filter_map(|(s, c)| c.map(|c| (s, c)))
+    }
 }
 
-/// The steps of every source of `trace`, by source; see the module docs.
+/// The steps of every source of `trace`, by source, with the confidences
+/// that `confidences` has for their subjects; see the module docs.
 /// Refuses records that are not in ascending tick order or that list a
 /// source twice.
-pub(super) fn steps(
-    trace: &[TraceRecord],
-) -> Result<BTreeMap<&SourceId, Vec<Step<'_>>>, ScoreError> {
+pub(super) fn steps<'a>(
+    trace: &'a [TraceRecord],
+    confidences: &Confidences,
+) -> Result<BTreeMap<&'a SourceId, Vec<Step<'a>>>, ScoreError> {
     let mut by_source: BTreeMap<&SourceId, Vec<Step<'_>>> = BTreeMap::new();
     let mut previous: Option<u64> = None;
     for (i, record) in trace.iter().enumerate() {
@@ -151,52 +160,30 @@ pub(super) fn steps(
             for subject in &source.subjects {
                 subjects.entry(subject.id).or_insert(subject);
             }
+            let subjects: Vec<&SubjectTrace> = subjects.into_values().collect();
+            let sure = |s: &&SubjectTrace| confidences.of(record.tick, &source.id, s.id);
             by_source.entry(&source.id).or_default().push(Step {
                 tick: record.tick,
                 pts: record.pts,
                 skipped: record.skipped,
                 frame: source.frame.map(|f| f.pts),
-                subjects: subjects.into_values().collect(),
+                confidences: subjects.iter().map(sure).collect(),
+                subjects,
             });
         }
     }
     Ok(by_source)
 }
 
-/// The row of `query` in `rows`, made if it is not there.
-pub(super) fn row<'r>(rows: &'r mut BTreeMap<QueryId, Tally>, query: &QueryId) -> &'r mut Tally {
-    if !rows.contains_key(query) {
-        rows.insert(query.clone(), Tally::default());
-    }
-    rows.get_mut(query).expect("the row was just made")
-}
-
-/// Whether a box that went from `before` to `after` in one tick jumped;
-/// see the module docs.
-fn jumped(before: &Rect, after: &Rect, rules: &Rules) -> bool {
-    if !(usable(before) && usable(after)) {
-        return false;
-    }
-    let (a, b) = (before.center(), after.center());
-    (a.x - b.x).abs() > rules.jump_widths * before.w.max(after.w)
-        || (a.y - b.y).abs() > rules.jump_widths * before.h.max(after.h)
-}
-
-/// Counts what `steps`, one source's, say by themselves into `rows`, one
-/// row per query that any subject had; see the module docs. A retirement
-/// on a step later than `late_from` on the master clock is late.
-pub(super) fn lifecycle(
-    steps: &[Step<'_>],
-    late_from: Option<Duration>,
-    rules: &Rules,
-    rows: &mut BTreeMap<QueryId, Tally>,
-) {
+/// Counts what `steps`, one source's, say by themselves into `counts`,
+/// in the row of the query each subject had; see the module docs. A
+/// retirement on a step later than `late_from` on the master clock is
+/// late.
+pub(super) fn lifecycle(steps: &[Step<'_>], late_from: Option<Duration>, counts: &mut Counts) {
     let mut previous: Option<&Step<'_>> = None;
     for step in steps {
-        let next_tick =
-            previous.is_some_and(|p| p.tick.checked_add(1) == Some(step.tick) && step.skipped == 0);
         for subject in step.subjects() {
-            let tally = row(rows, &subject.query);
+            let tally = counts.row(&subject.query);
             let Some(before) = previous.and_then(|p| p.subject(subject.id)) else {
                 tally.created += 1;
                 continue;
@@ -204,17 +191,13 @@ pub(super) fn lifecycle(
             match (before.state, subject.state) {
                 (TrackState::Tracking, TrackState::Lost) => tally.lost += 1,
                 (TrackState::Lost, TrackState::Tracking) => tally.recovered += 1,
-                (TrackState::Tracking, TrackState::Tracking) => {
-                    if next_tick && jumped(&before.bbox, &subject.bbox, rules) {
-                        tally.jumps += 1;
-                    }
-                }
-                (TrackState::Lost, TrackState::Lost) => {}
+                (TrackState::Tracking, TrackState::Tracking)
+                | (TrackState::Lost, TrackState::Lost) => {}
             }
         }
         for gone in previous.map_or(&[][..], Step::subjects) {
             if step.subject(gone.id).is_none() {
-                let tally = row(rows, &gone.query);
+                let tally = counts.row(&gone.query);
                 tally.retired += 1;
                 tally.retired_late += u64::from(late_from.is_some_and(|t| step.pts > t));
             }

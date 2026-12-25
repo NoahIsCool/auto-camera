@@ -8,8 +8,9 @@
 //!
 //! The counting is `ac_eval::consistency`'s: every detector pass in the
 //! log is a *look*, taken as the truth of its frame, and the trace is
-//! counted against it (things nobody covers, things with two subjects,
-//! subjects on nothing, boxes that jump, things that change their number).
+//! counted against it (things nobody covers, subjects too many on a
+//! thing, subjects on nothing, boxes that jump onto nothing, things that
+//! change their number, trackers that doubt a subject that is there).
 //! This module is what goes around the counting, as text in and text out,
 //! so that all of it is tested without a file:
 //!
@@ -19,11 +20,36 @@
 //! * [`score`], which refuses what cannot be a run and its log (a trace
 //!   without records; a log none of whose passes is on a frame of the
 //!   trace) rather than report zeros for it;
-//! * the table a person reads ([`table`]), and the comparison with a
-//!   baseline with each change told once ([`verdicts`]).
+//! * the comparison with a baseline ([`against`]) and the exit status it
+//!   comes to ([`exit_status`]);
+//! * what a person reads ([`text`]): the table of a report, and the
+//!   comparison with each change told once.
 //!
-//! The binary (`src/bin/eval-score.rs`) owns the files and the exit
-//! status.
+//! The binary (`src/bin/eval-score.rs`) owns the files.
+//!
+//! # The exit status
+//!
+//! A nightly check acts on the status alone, so each answer has its own:
+//!
+//! * [`PASSES`] (0): scored, and there is no baseline, or no fault count
+//!   rose above the baseline's by more than its tolerance.
+//! * [`FAULT_ROSE`] (1): scored, and on the baseline's input a fault
+//!   count rose.
+//! * [`UNUSABLE`] (2): a file or an argument cannot be used, and nothing
+//!   was scored; arguments that do not parse exit with it as well.
+//! * [`OTHER_INPUT`] (3): scored, and the baseline is of other input: an
+//!   input count differs, or a source or a query is in one of the two
+//!   reports only. That says nothing about the build: the footage, the
+//!   log or the baseline is not the one the check was set up with.
+//!
+//! # Certainty
+//!
+//! A trace that `eval-runner --trace` wrote carries the fast tracker's
+//! confidence in each subject (`ac_eval::trace::confidence`), and [`score`]
+//! reads it from the same text as the records. A trace without it (the
+//! app's, or an older runner's) scores all the same; its report counts
+//! nothing as unsure, the table says so, and a comparison with a report
+//! that has those counts leaves them out and says that too.
 //!
 //! # Invariants
 //!
@@ -32,19 +58,66 @@
 //! * No text makes anything here panic. Every refusal is a message that
 //!   begins with the name of the file it is about and gives the line where
 //!   there is one.
-//! * A table shows what the report holds and nothing else; ids are shown
-//!   with their control characters replaced, so a file cannot draw on the
-//!   terminal.
+//! * The exit status is the comparison's outcome and nothing else
+//!   ([`exit_status`]); what is printed is worded from the same outcome.
 
 use std::path::PathBuf;
 
 use ac_eval::consistency::{
-    self, Comparison, Delta, Found, Look, Metric, Report, Rules, ScoreError, Side, Tally,
-    Tolerances, Verdict, compare,
+    self, Comparison, Found, Kind, Look, Metric, Outcome, Report, Rules, ScoreError, Tolerances,
+    compare,
 };
-use ac_eval::trace::parse_trace;
+use ac_eval::trace::{parse_confidences, parse_trace};
 use ac_vision::{PassLogError, PassRecord};
 use clap::Parser;
+
+pub mod text;
+
+/// The exit status of a run that was scored and passes: there is no
+/// baseline, or no fault count rose.
+pub const PASSES: u8 = 0;
+
+/// The exit status of a report in which a fault count rose above the
+/// baseline's by more than its tolerance.
+pub const FAULT_ROSE: u8 = 1;
+
+/// The exit status for a file or an argument that cannot be used.
+pub const UNUSABLE: u8 = 2;
+
+/// The exit status of a report that is not of its baseline's input.
+pub const OTHER_INPUT: u8 = 3;
+
+/// The exit status that answers for a run that was scored and, where
+/// there is a baseline, compared; see the module docs.
+pub fn exit_status(comparison: Option<&Comparison>) -> u8 {
+    match comparison.map(Comparison::outcome) {
+        None | Some(Outcome::Passes) => PASSES,
+        Some(Outcome::FaultRose) => FAULT_ROSE,
+        Some(Outcome::OtherInput) => OTHER_INPUT,
+    }
+}
+
+/// What `--help` says under the options: the exit statuses, and every
+/// metric a tolerance can be given for, by what a change of it means.
+fn after_help() -> String {
+    let names = |kind: Kind| -> String {
+        let of_kind = Metric::ALL.into_iter().filter(|m| m.kind() == kind);
+        of_kind.map(Metric::name).collect::<Vec<_>>().join(", ")
+    };
+    format!(
+        "Exit status: {PASSES} with no baseline, or when no fault count rose above the \
+         baseline's by more than its tolerance; {FAULT_ROSE} when a fault count rose; \
+         {OTHER_INPUT} when the baseline is of other input (an input count differs, or a \
+         source or a query is in one report only); {UNUSABLE} when a file or an argument \
+         cannot be used.\n\n\
+         Metrics, for --tolerance. Input, where a difference means other footage: {}. Faults, \
+         where a count that rose fails: {}. Information, compared and never failed for: {}. \
+         What each one means: docs/headless.md, \"Scoring a replay\".",
+        names(Kind::Input),
+        names(Kind::Fault),
+        names(Kind::Information)
+    )
+}
 
 /// The arguments of `eval-score`; see the module docs.
 #[derive(Debug, Clone, PartialEq, Parser)]
@@ -53,14 +126,7 @@ use clap::Parser;
     version,
     about = "Scores a run's trace against the detection log it recorded, with no labels, and \
              compares the report with a baseline",
-    after_help = "Exit status: 0 with no baseline, or when no count is worse than the \
-                  baseline's; 1 when a fault count is worse, an input count changed, or a \
-                  source or query is in one report only; 2 when a file cannot be used.\n\n\
-                  Metrics, for --tolerance: ticks, looks, looks_unplaced, detections, \
-                  detections_ignored and chains count the input, and any change of them fails; \
-                  created, retired, retired_late, lost, jumps, uncovered, doubled, on_nothing, \
-                  on_nothing_episodes, on_nothing_longest and new_numbers count faults, and \
-                  more is worse. What each one means: docs/headless.md, \"Scoring a replay\"."
+    after_help = after_help()
 )]
 pub struct ScoreCli {
     /// The run's trace, as `eval-runner --trace` or the app's `--trace`
@@ -161,16 +227,18 @@ pub fn looks(text: &str) -> Result<Vec<(usize, Look)>, PassLogError> {
 }
 
 /// Scores the run in `trace` against the passes in `passes`, by the
-/// default rules. An error names the file and the line; see the module
-/// docs for what is refused.
+/// default rules, with the trackers' confidences where the trace carries
+/// them. An error names the file and the line; see the module docs for
+/// what is refused.
 pub fn score(trace: Named<'_>, passes: Named<'_>) -> Result<Report, String> {
     let records = parse_trace(trace.text).map_err(|e| format!("{}: {e}", trace.name))?;
     if records.is_empty() {
         return Err(format!("{}: the trace has no records", trace.name));
     }
+    let confidences = parse_confidences(trace.text).map_err(|e| format!("{}: {e}", trace.name))?;
     let numbered = looks(passes.text).map_err(|e| format!("{}: {e}", passes.name))?;
     let (lines, looks): (Vec<usize>, Vec<Look>) = numbered.into_iter().unzip();
-    let report = consistency::score(&records, &looks, &Rules::default())
+    let report = consistency::score(&records, &confidences, &looks, &Rules::default())
         .map_err(|e| explain(&e, trace.name, passes.name, &lines))?;
     if report.total.looks == 0 && report.total.looks_unplaced > 0 {
         return Err(format!(
@@ -229,242 +297,8 @@ pub fn against(
     compare(&earlier, report, tolerances).map_err(|e| format!("{}: {e}", baseline.name))
 }
 
-/// `text` with its control characters replaced, for a terminal.
-fn plain(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
-}
-
-/// What a row of counts is called: `source / query`, `source / (all)` for
-/// a source's totals, `(all)` for the report's.
-fn label(source: Option<&str>, query: Option<&str>) -> String {
-    match (source, query) {
-        (Some(source), Some(query)) => format!("{} / {}", plain(source), plain(query)),
-        (Some(source), None) => format!("{} / (all)", plain(source)),
-        (None, _) => "(all)".to_string(),
-    }
-}
-
-/// `rows` as lines of columns two spaces apart: the first `left` columns
-/// flush left, the others flush right.
-fn grid(rows: &[Vec<String>], left: usize) -> String {
-    let width = |column: usize| {
-        let cells = rows.iter().filter_map(|row| row.get(column));
-        cells.map(|cell| cell.chars().count()).max().unwrap_or(0)
-    };
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let widths: Vec<usize> = (0..columns).map(width).collect();
-    let mut out = String::new();
-    for row in rows {
-        let mut line = String::new();
-        for (cell, (column, width)) in row.iter().zip(widths.iter().enumerate()) {
-            if column > 0 {
-                line.push_str("  ");
-            }
-            if column < left {
-                line.push_str(&format!("{cell:<width$}"));
-            } else {
-                line.push_str(&format!("{cell:>width$}"));
-            }
-        }
-        out.push_str(line.trim_end());
-        out.push('\n');
-    }
-    out
-}
-
-/// The rows of `report` to show, each with its label, its source's ticks
-/// and its counts: every query, a source's totals unless it has just one
-/// query, and the report's totals unless it has just one source.
-fn rows(report: &Report) -> Vec<(String, u64, &Tally)> {
-    let mut rows = Vec::new();
-    for source in &report.sources {
-        let id = Some(source.source.0.as_str());
-        for query in &source.queries {
-            let name = label(id, Some(&query.query.0));
-            rows.push((name, source.ticks, &query.counts));
-        }
-        if source.queries.len() != 1 {
-            rows.push((label(id, None), source.ticks, &source.total));
-        }
-    }
-    if report.sources.len() != 1 {
-        rows.push((label(None, None), report.ticks, &report.total));
-    }
-    rows
-}
-
-/// The report as a short table for a person: the counts taken at the
-/// looks, the counts taken from the trace alone, and a line for each
-/// thing left out of them.
-pub fn table(report: &Report) -> String {
-    let rows = rows(report);
-    let total = &report.total;
-    let seconds = report.span_ns as f64 / 1e9;
-    let mut out = format!(
-        "{} ticks over {seconds:.1} s: {} looks, {} detections\n\n",
-        report.ticks, total.looks, total.detections
-    );
-    let head = |titles: &[&str]| -> Vec<String> { titles.iter().map(|t| t.to_string()).collect() };
-    let mut at_looks = vec![head(&[
-        "at the looks",
-        "looks",
-        "detections",
-        "covered",
-        "uncovered",
-        "doubled",
-        "on_nothing",
-        "episodes",
-        "longest",
-        "chains",
-        "new_numbers",
-    ])];
-    let mut in_trace = vec![head(&[
-        "in the trace",
-        "ticks",
-        "created",
-        "retired",
-        "late",
-        "per_min",
-        "lost",
-        "recovered",
-        "jumps",
-    ])];
-    for (name, ticks, t) in &rows {
-        let covered = t.coverage().map(|c| format!("{:.1}%", 100.0 * c));
-        let per_minute = report.retired_per_minute(t).map(|r| format!("{r:.2}"));
-        let dash = || "-".to_string();
-        let mut row = vec![name.clone(), t.looks.to_string(), t.detections.to_string()];
-        row.push(covered.unwrap_or_else(dash));
-        row.extend(
-            [
-                t.uncovered,
-                t.doubled,
-                t.on_nothing,
-                t.on_nothing_episodes,
-                t.on_nothing_longest,
-                t.chains,
-                t.new_numbers,
-            ]
-            .map(|n| n.to_string()),
-        );
-        at_looks.push(row);
-        let mut row = vec![name.clone()];
-        row.extend([*ticks, t.created, t.retired, t.retired_late].map(|n| n.to_string()));
-        row.push(per_minute.unwrap_or_else(dash));
-        row.extend([t.lost, t.recovered, t.jumps].map(|n| n.to_string()));
-        in_trace.push(row);
-    }
-    out.push_str(&grid(&at_looks, 1));
-    out.push('\n');
-    out.push_str(&grid(&in_trace, 1));
-    let notes = [
-        (
-            "passes on no frame of the trace, left out",
-            total.looks_unplaced,
-        ),
-        (
-            "boxes ignored (not finite, without a size, or with a score that is no number)",
-            total.detections_ignored,
-        ),
-        (
-            "uncovered detections under a subject of another prompt",
-            total.uncovered_under_other,
-        ),
-    ];
-    if notes.iter().any(|(_, count)| *count > 0) {
-        out.push('\n');
-    }
-    for (what, count) in notes {
-        if count > 0 {
-            out.push_str(&format!("{what}: {count}\n"));
-        }
-    }
-    out
-}
-
-/// Whether `delta` only repeats a change that a row below its own shows
-/// with the same verdict: a source's total a change in one of its
-/// queries, the report's total a change in a source. A total that is
-/// worse while its rows are equal or better (each within a tolerance that
-/// their sum exceeds) repeats nothing, and is shown.
-fn repeats(delta: &Delta, all: &[Delta]) -> bool {
-    let same = all
-        .iter()
-        .filter(|other| other.metric == delta.metric && other.verdict == delta.verdict);
-    match (&delta.source, &delta.query) {
-        (Some(_), Some(_)) => false,
-        (Some(_), None) => same
-            .filter(|other| other.source == delta.source)
-            .any(|other| other.query.is_some()),
-        (None, _) => same.into_iter().any(|other| other.source.is_some()),
-    }
-}
-
-/// The comparison with the report in the file called `baseline`, in
-/// lines: the outcome, every change (once, in the row furthest down that
-/// shows it), and every row that only one of the two reports has.
-pub fn verdicts(comparison: &Comparison, baseline: &str) -> String {
-    let shown: Vec<&Delta> = comparison
-        .deltas
-        .iter()
-        .filter(|delta| !repeats(delta, &comparison.deltas))
-        .collect();
-    let count = |verdict: Verdict| shown.iter().filter(|d| d.verdict == verdict).count();
-    let (worse, changed, better) = (
-        count(Verdict::Worse),
-        count(Verdict::Changed),
-        count(Verdict::Better),
-    );
-    // The outcome is the comparison's, not the shown lines', so that the
-    // word can never say another thing than the exit status.
-    let any = |verdict: Verdict| comparison.count(verdict) > 0;
-    let outcome = if any(Verdict::Changed) || !comparison.absent.is_empty() {
-        "not the same input"
-    } else if any(Verdict::Worse) {
-        "worse"
-    } else if any(Verdict::Better) {
-        "better"
-    } else {
-        "equal"
-    };
-    let mut out = format!("against {baseline}: {outcome}");
-    if !shown.is_empty() {
-        out.push_str(&format!(
-            " ({worse} worse, {changed} changed, {better} better)"
-        ));
-    }
-    out.push('\n');
-    let lines: Vec<Vec<String>> = shown
-        .iter()
-        .map(|d| {
-            let source = d.source.as_ref().map(|s| s.0.as_str());
-            let query = d.query.as_ref().map(|q| q.0.as_str());
-            vec![
-                format!("  {}", d.verdict.name()),
-                label(source, query),
-                d.metric.name().to_string(),
-                d.baseline.to_string(),
-                "->".to_string(),
-                d.current.to_string(),
-            ]
-        })
-        .collect();
-    out.push_str(&grid(&lines, 3));
-    for absent in &comparison.absent {
-        let query = absent.query.as_ref().map(|q| q.0.as_str());
-        let only_in = match absent.from {
-            Side::Baseline => "this run",
-            Side::Current => "the baseline",
-        };
-        out.push_str(&format!(
-            "  absent   {} is only in {only_in}\n",
-            label(Some(&absent.source.0), query)
-        ));
-    }
-    out
-}
+#[cfg(test)]
+mod testkit;
 
 #[cfg(test)]
 mod tests;

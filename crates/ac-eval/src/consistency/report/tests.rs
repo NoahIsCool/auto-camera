@@ -1,29 +1,36 @@
 //! The report's sums, its derived values and its JSON.
 
 use super::*;
-use crate::consistency::testkit::{CAM, PERSON, look, made, person, report, subject, tick};
+use crate::consistency::testkit::{
+    CAM, PERSON, SPEAKER, confidences, look, made, person, report, report_with, subject, tick,
+};
 
 /// A tally whose every field has another number, counted up from `base`.
 fn every(base: u64) -> Tally {
     Tally {
         looks: base + 1,
         looks_unplaced: base + 2,
-        detections: base + 3,
-        detections_ignored: base + 4,
+        things: base + 3,
+        boxes_ignored: base + 4,
         created: base + 5,
         retired: base + 6,
         retired_late: base + 7,
         lost: base + 8,
         recovered: base + 9,
         jumps: base + 10,
-        uncovered: base + 11,
-        uncovered_under_other: base + 12,
-        doubled: base + 13,
-        on_nothing: base + 14,
-        on_nothing_episodes: base + 15,
-        on_nothing_longest: base + 16,
-        chains: base + 17,
-        new_numbers: base + 18,
+        corrections: base + 11,
+        wrong_jumps: base + 12,
+        tracked: base + 13,
+        unsure: base + 14,
+        unsure_on_a_thing: base + 15,
+        uncovered: base + 16,
+        without_own_prompt: base + 17,
+        doubled: base + 18,
+        on_nothing: base + 19,
+        on_nothing_episodes: base + 20,
+        on_nothing_longest: base + 21,
+        chains: base + 22,
+        new_numbers: base + 23,
     }
 }
 
@@ -34,23 +41,28 @@ fn a_sum_adds_every_count_and_takes_the_longest_episode() {
     let expected = Tally {
         looks: 102,
         looks_unplaced: 104,
-        detections: 106,
-        detections_ignored: 108,
+        things: 106,
+        boxes_ignored: 108,
         created: 110,
         retired: 112,
         retired_late: 114,
         lost: 116,
         recovered: 118,
         jumps: 120,
-        uncovered: 122,
-        uncovered_under_other: 124,
-        doubled: 126,
-        on_nothing: 128,
-        on_nothing_episodes: 130,
-        // The larger of 16 and 116, not their sum.
-        on_nothing_longest: 116,
-        chains: 134,
-        new_numbers: 136,
+        corrections: 122,
+        wrong_jumps: 124,
+        tracked: 126,
+        unsure: 128,
+        unsure_on_a_thing: 130,
+        uncovered: 132,
+        without_own_prompt: 134,
+        doubled: 136,
+        on_nothing: 138,
+        on_nothing_episodes: 140,
+        // The larger of 21 and 121, not their sum.
+        on_nothing_longest: 121,
+        chains: 144,
+        new_numbers: 146,
     };
     assert_eq!(sum, expected);
     sum.add(&Tally::default());
@@ -61,7 +73,7 @@ fn a_sum_adds_every_count_and_takes_the_longest_episode() {
 fn a_sum_too_large_for_its_type_stays_at_the_top() {
     // The largest tally `every` can make: its last field is the largest
     // number there is.
-    let mut sum = every(u64::MAX - 18);
+    let mut sum = every(u64::MAX - 23);
     sum.add(&every(100));
     assert_eq!(
         (sum.looks, sum.jumps, sum.uncovered, sum.new_numbers),
@@ -69,6 +81,24 @@ fn a_sum_too_large_for_its_type_stays_at_the_top() {
         "no count wraps round to a small one"
     );
     assert_eq!(sum.on_nothing_longest, u64::MAX - 2, "still the larger");
+}
+
+#[test]
+fn the_jumps_not_judged_are_those_that_are_neither_correction_nor_wrong() {
+    let of = |jumps: u64, corrections: u64, wrong_jumps: u64| Tally {
+        jumps,
+        corrections,
+        wrong_jumps,
+        ..Tally::default()
+    };
+    assert_eq!(Tally::default().jumps_unjudged(), 0);
+    assert_eq!(of(5, 2, 1).jumps_unjudged(), 2);
+    assert_eq!(of(5, 5, 0).jumps_unjudged(), 0);
+    assert_eq!(of(5, 0, 0).jumps_unjudged(), 5);
+    // A tally nobody counted, with more judged than there are: nothing
+    // is left, and nothing wraps round.
+    assert_eq!(of(1, 5, 0).jumps_unjudged(), 0);
+    assert_eq!(of(1, 1, u64::MAX).jumps_unjudged(), 0);
 }
 
 #[test]
@@ -85,11 +115,82 @@ fn a_source_counts_each_of_its_looks_once() {
     assert_eq!(cam.query(PERSON), Some(&every(100)));
     assert_eq!(cam.query("guitar"), None);
     // The looks are the source's own, not the sum of its rows (1 + 101
-    // and 2 + 102); everything else adds up.
+    // and 2 + 102); a report made by hand has nothing else under two
+    // prompts, so everything else adds up.
     assert_eq!((cam.total.looks, cam.total.looks_unplaced), (101, 102));
-    assert_eq!((cam.total.detections, cam.total.new_numbers), (106, 136));
-    assert_eq!(cam.total.on_nothing_longest, 116);
+    assert_eq!((cam.total.things, cam.total.new_numbers), (106, 146));
+    assert_eq!(cam.total.on_nothing_longest, 121);
     assert_eq!(cam.ticks, 10);
+}
+
+#[test]
+fn a_source_counts_once_what_several_prompts_share() {
+    // Three looks for both prompts found three things: one that both
+    // boxed, uncovered, in a chain that changed its number, and one more
+    // of each prompt, the person's in a chain.
+    let shared = Tally {
+        looks: 3,
+        things: 2,
+        uncovered: 1,
+        without_own_prompt: 1,
+        chains: 1,
+        new_numbers: 1,
+        ..Tally::default()
+    };
+    let mut counts = Counts::default();
+    *counts.row(&QueryId(PERSON.into())) = Tally {
+        chains: 2,
+        created: 2,
+        doubled: 1,
+        on_nothing: 2,
+        on_nothing_episodes: 1,
+        on_nothing_longest: 2,
+        ..shared
+    };
+    *counts.row(&QueryId(SPEAKER.into())) = Tally {
+        created: 1,
+        on_nothing: 1,
+        on_nothing_episodes: 1,
+        on_nothing_longest: 1,
+        ..shared
+    };
+    *counts.whole() = Tally {
+        looks: 3,
+        things: 3,
+        uncovered: 1,
+        chains: 2,
+        new_numbers: 1,
+        // Nothing else of the source's own counts is read.
+        created: 99,
+        without_own_prompt: 99,
+        doubled: 99,
+        ..Tally::default()
+    };
+    let cam = SourceScore::new(SourceId(CAM.into()), 30, counts);
+    assert_eq!(
+        cam.total,
+        Tally {
+            // The source's own: not 6, 4, 2, 3 and 2.
+            looks: 3,
+            things: 3,
+            uncovered: 1,
+            chains: 2,
+            new_numbers: 1,
+            // The sums of the rows, and the longest of them.
+            created: 3,
+            without_own_prompt: 2,
+            doubled: 1,
+            on_nothing: 3,
+            on_nothing_episodes: 2,
+            on_nothing_longest: 2,
+            ..Tally::default()
+        }
+    );
+    assert_eq!(cam.queries.len(), 2);
+    assert_eq!(cam.ticks, 30);
+    // A source nothing was counted on has no rows and no counts.
+    let idle = SourceScore::new(SourceId(CAM.into()), 0, Counts::default());
+    assert_eq!((idle.total, idle.queries.len()), (Tally::default(), 0));
 }
 
 #[test]
@@ -106,8 +207,8 @@ fn a_report_sums_its_sources() {
     assert!(report.source("stage").is_none());
     // cam has 11 looks (its row with most) and side 101.
     assert_eq!(report.total.looks, 112);
-    assert_eq!(report.total.detections, 3 + 13 + 103);
-    assert_eq!(report.total.on_nothing_longest, 116);
+    assert_eq!(report.total.things, 3 + 13 + 103);
+    assert_eq!(report.total.on_nothing_longest, 121);
     assert_eq!((report.version, report.ticks), (CONSISTENCY_VERSION, 10));
     assert_eq!(report.span_ns, 1_000_000_000);
     assert_eq!(report.rules, Rules::default());
@@ -117,20 +218,31 @@ fn a_report_sums_its_sources() {
 }
 
 #[test]
-fn coverage_is_the_share_of_detections_with_a_subject_on_them() {
-    assert_eq!(Tally::default().coverage(), None);
-    let of = |detections: u64, uncovered: u64| Tally {
-        detections,
-        uncovered,
+fn a_report_is_certain_when_its_trace_carried_a_confidence() {
+    let trace = [
+        tick(1, vec![subject(1, person(0.3))]),
+        tick(2, vec![subject(1, person(0.3))]),
+    ];
+    let looks = [look(1, &[person(0.3)])];
+    let without = report(&trace, &looks);
+    assert!(!without.certain());
+    assert_eq!((without.total.tracked, without.total.unsure), (0, 0));
+    // One confidence on one tick is enough, sure or not.
+    for confidence in [0.9, 0.1] {
+        let with = report_with(&trace, &confidences(&[(2, 1, confidence)]), &looks);
+        assert!(with.certain(), "{confidence}");
+        assert_eq!(with.total.tracked, 1);
+    }
+    // A confidence for a subject the trace does not have is none.
+    let other = report_with(&trace, &confidences(&[(2, 7, 0.9), (9, 1, 0.9)]), &looks);
+    assert!(!other.certain());
+    // A report made by hand goes by its count.
+    let tracked = Tally {
+        tracked: 1,
         ..Tally::default()
     };
-    assert_eq!(of(4, 1).coverage(), Some(0.75));
-    assert_eq!(of(4, 0).coverage(), Some(1.0));
-    assert_eq!(of(4, 4).coverage(), Some(0.0));
-    // A tally nobody counted, with more uncovered than there is: the
-    // share stays in its range.
-    assert_eq!(of(1, 5).coverage(), Some(0.0));
-    assert_eq!(of(0, 5).coverage(), None);
+    assert!(made(3, vec![(CAM, vec![(PERSON, tracked)])]).certain());
+    assert!(!made(3, vec![(CAM, vec![(PERSON, Tally::default())])]).certain());
 }
 
 #[test]
@@ -181,12 +293,17 @@ fn a_report_reads_back_equal_from_its_json() {
     assert_eq!(report(&trace, &looks).to_json(), text, "equal bytes");
     // What a reader of the file finds, by name.
     let value: serde_json::Value = serde_json::from_str(&text).expect("the report is JSON");
-    assert_eq!(value["version"], 1);
+    assert_eq!(value["version"], 2);
     assert_eq!(value["ticks"], 2);
     assert_eq!(value["span_ns"], 100_000_000);
     assert_eq!(value["rules"]["on_iou"], 0.3);
+    assert_eq!(value["rules"]["thing_iou"], 0.5);
+    assert_eq!(value["rules"]["look_reach_ns"], 3_000_000_000_u64);
+    assert_eq!(value["rules"]["unsure_below"], 0.5);
     assert_eq!(value["rules"]["warm_up_ns"], 60_000_000_000_u64);
-    assert_eq!(value["total"]["detections"], 2);
+    let rules = value["rules"].as_object().expect("the rules are an object");
+    assert_eq!(rules.len(), 9);
+    assert_eq!(value["total"]["things"], 2);
     assert_eq!(value["sources"][0]["source"], CAM);
     assert_eq!(value["sources"][0]["ticks"], 2);
     let row = &value["sources"][0]["queries"][0];
@@ -195,39 +312,103 @@ fn a_report_reads_back_equal_from_its_json() {
     assert_eq!(row["counts"]["created"], 1);
     // Every count of a tally is in the file, and nothing else.
     let counts = row["counts"].as_object().expect("the counts are an object");
-    assert_eq!(counts.len(), 18);
+    assert_eq!(counts.len(), 23);
     assert!(counts.values().all(serde_json::Value::is_u64));
 }
+
+/// The start of a report as the build before this one wrote it: version
+/// 1, whose counts were of boxes and not of things.
+const VERSION_1: &str = r#"{
+  "version": 1,
+  "rules": {
+    "on_iou": 0.3,
+    "double_iou": 0.5,
+    "narrow_width": 0.02,
+    "jump_widths": 0.5,
+    "chain_looks": 3,
+    "warm_up_ns": 60000000000
+  },
+  "ticks": 300,
+  "span_ns": 9966666567,
+  "total": {
+    "looks": 75,
+    "looks_unplaced": 0,
+    "detections": 225,
+    "detections_ignored": 0,
+    "created": 3,
+    "retired": 0,
+    "retired_late": 0,
+    "lost": 0,
+    "recovered": 0,
+    "jumps": 29,
+    "uncovered": 7,
+    "uncovered_under_other": 0,
+    "doubled": 8,
+    "on_nothing": 0,
+    "on_nothing_episodes": 0,
+    "on_nothing_longest": 0,
+    "chains": 9,
+    "new_numbers": 2
+  },
+  "sources": []
+}
+"#;
 
 #[test]
 fn a_report_of_another_version_is_refused() {
     let text = made(3, vec![(CAM, vec![(PERSON, every(0))])]).to_json();
-    assert_eq!(text.matches("\"version\": 1").count(), 1);
-    let with = |version: &str| text.replace("\"version\": 1", &format!("\"version\": {version}"));
+    assert_eq!(text.matches("\"version\": 2").count(), 1);
+    let with = |version: &str| text.replace("\"version\": 2", &format!("\"version\": {version}"));
     assert_eq!(
-        Report::from_json(&with("2")),
-        Err("format version 2 is not supported (this build reads 1)".to_string())
+        Report::from_json(&with("3")),
+        Err("format version 3 is not supported (this build reads 2)".to_string())
     );
-    assert_eq!(
-        Report::from_json(&with("0")),
-        Err("format version 0 is not supported (this build reads 1)".to_string())
-    );
+    // An older one says what to do about it: its numbers were counted
+    // by other definitions, and cannot be read as this build's.
+    let older = "its counts were defined differently, so score that run again with this build";
+    for version in ["1", "0"] {
+        assert_eq!(
+            Report::from_json(&with(version)),
+            Err(format!(
+                "format version {version} is not supported (this build reads 2): {older}"
+            ))
+        );
+    }
     // Larger than a version can be: still a version this build lacks.
     let err = Report::from_json(&with("4294967297")).unwrap_err();
     assert!(err.starts_with("format version 4294967297"), "{err}");
     // No version that is a whole number.
-    for bad in ["\"1\"", "-1", "1.5", "null", "[1]"] {
+    for bad in ["\"2\"", "-1", "1.5", "null", "[2]"] {
         assert_eq!(
             Report::from_json(&with(bad)),
             Err("no format version".to_string()),
             "{bad}"
         );
     }
-    let without = text.replace("\"version\": 1,", "");
+    let without = text.replace("\"version\": 2,", "");
     assert_eq!(
         Report::from_json(&without),
         Err("no format version".to_string())
     );
+}
+
+#[test]
+fn a_report_of_the_version_before_is_refused_for_its_version() {
+    // The file itself, as the older build wrote it: it is refused for
+    // its version, with what to do, and not for the first of its fields
+    // that this build does not know.
+    assert_eq!(
+        Report::from_json(VERSION_1),
+        Err(
+            "format version 1 is not supported (this build reads 2): its counts were defined \
+             differently, so score that run again with this build"
+                .to_string()
+        )
+    );
+    // Passed off as this build's, it is refused for what it holds.
+    let passed_off = VERSION_1.replace("\"version\": 1", "\"version\": 2");
+    let err = Report::from_json(&passed_off).unwrap_err();
+    assert!(err.contains("missing field `thing_iou`"), "{err}");
 }
 
 #[test]
@@ -240,7 +421,7 @@ fn a_report_this_build_cannot_read_is_refused_with_the_place() {
     assert!(err.contains("unknown field `glances`"), "{err}");
     assert!(err.contains("line "), "{err}");
     // A count that is not there.
-    let missing = text.replacen("\"doubled\": 13,", "", 1);
+    let missing = text.replacen("\"doubled\": 18,", "", 1);
     assert_ne!(missing, text);
     let err = Report::from_json(&missing).unwrap_err();
     assert!(err.contains("missing field `doubled`"), "{err}");
@@ -276,7 +457,7 @@ fn a_report_this_build_cannot_read_is_refused_with_the_place() {
         "[]",
         "null",
         "42",
-        "{\"version\": 1}",
+        "{\"version\": 2}",
         "\u{0}",
     ] {
         assert!(Report::from_json(bad).is_err(), "{bad:?}");

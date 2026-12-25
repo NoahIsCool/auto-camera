@@ -8,16 +8,21 @@
 //! `--out` says (refusing a file that exists, as the runner refuses to
 //! overwrite a trace) and prints the table and the comparison on stdout.
 //!
-//! The exit status is the answer a nightly check acts on:
+//! The exit status is the answer a nightly check acts on
+//! (`eval_runner::score`, "The exit status"):
 //!
-//! * 0: scored, and there is no baseline or the report passes against it;
-//! * 1: scored, and a fault count is worse than the baseline's, an input
-//!   count changed, or a source or a query is in one of the two reports
-//!   only (the report is still written and the table printed);
+//! * 0: scored, and there is no baseline or no fault count rose above
+//!   the baseline's by more than its tolerance;
+//! * 1: scored, and on the baseline's input a fault count rose;
+//! * 3: scored, and the baseline is of other input: an input count
+//!   differs, or a source or a query is in one of the two reports only;
 //! * 2: a file could not be read or is not what it should be, or the
 //!   report could not be written; the message on stderr names the file
 //!   and, where there is one, the line. Arguments that do not parse exit
 //!   with 2 as well.
+//!
+//! With 1 and 3 the report is still written and the table printed, with
+//! the comparison under it.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -27,29 +32,22 @@ use std::process::ExitCode;
 use clap::Parser;
 use eval_runner::score::{self, Named, ScoreCli};
 
-/// The exit status of a report that does not pass against its baseline.
-const WORSE: u8 = 1;
-
-/// The exit status for input that cannot be used.
-const UNUSABLE: u8 = 2;
-
 /// Parses the arguments, scores, and answers with the exit status; see
 /// the module docs.
 fn main() -> ExitCode {
     let cli = ScoreCli::parse();
     match run(&cli) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(WORSE),
+        Ok(status) => ExitCode::from(status),
         Err(message) => {
             eprintln!("eval-score: {message}");
-            ExitCode::from(UNUSABLE)
+            ExitCode::from(score::UNUSABLE)
         }
     }
 }
 
 /// Scores and compares what `cli` asks for, writes and prints the result,
-/// and returns whether the report passes; see the module docs.
-fn run(cli: &ScoreCli) -> Result<bool, String> {
+/// and returns the exit status that answers for it; see the module docs.
+fn run(cli: &ScoreCli) -> Result<u8, String> {
     let tolerances = cli.tolerances()?;
     let trace = read(&cli.trace, "trace")?;
     let passes = read(&cli.passes, "detection log")?;
@@ -79,14 +77,14 @@ fn run(cli: &ScoreCli) -> Result<bool, String> {
     if let Some(path) = &cli.out {
         write_new(path, &report.to_json())?;
     }
-    let mut text = score::table(&report);
+    let mut text = score::text::table(&report);
     if let Some((name, comparison)) = &comparison {
         text.push('\n');
-        text.push_str(&score::verdicts(comparison, name));
+        text.push_str(&score::text::verdict(comparison, name));
     }
     // A reader that went away (a closed pipe) does not change the answer.
     let _ = std::io::stdout().write_all(text.as_bytes());
-    Ok(comparison.is_none_or(|(_, comparison)| comparison.passes()))
+    Ok(score::exit_status(comparison.as_ref().map(|(_, c)| c)))
 }
 
 /// What the file at `path` is called in a message.

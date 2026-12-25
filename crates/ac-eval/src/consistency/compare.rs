@@ -1,9 +1,9 @@
-//! A report held against a baseline: which counts are worse, equal or
-//! better.
+//! A report held against a baseline: which fault counts rose and which
+//! fell, and whether the two are of the same input at all.
 //!
 //! # Theory
 //!
-//! The counts of [`super`] have no limits to keep: how many detections go
+//! The counts of [`super`] have no limits to keep: how many things go
 //! uncovered depends on the footage, the prompts and the studio's
 //! settings. What can be judged is a change. A replay of one detection
 //! log through two builds differs only by the builds, so a nightly check
@@ -11,29 +11,43 @@
 //! one that somebody looked at and accepted, the *baseline*.
 //!
 //! [`compare()`] goes through every row both reports have (the totals,
-//! each source, each query of each source) and through every [`Metric`]:
+//! each source, each query of each source) and through every [`Metric`],
+//! and keeps each count that differs by more than its tolerance as a
+//! [`Delta`]. What a delta means is its metric's [`Kind`]
+//! ([`metric`]):
 //!
-//! * A **fault** count ([`Kind::Fault`]) is [`Verdict::Worse`] when it
-//!   went up by more than the metric's tolerance, [`Verdict::Better`]
-//!   when it went down by more than that, and [`Verdict::Equal`]
-//!   otherwise.
-//! * An **input** count ([`Kind::Input`]: ticks, looks, detections,
-//!   chains) is a property of the trace's length and of the log, not of
-//!   the build. When it differs by more than its tolerance the two
-//!   reports did not count the same footage, and every fault count
-//!   beside it compares unlike with unlike. That is
-//!   [`Verdict::Changed`], which is never better: a log that does not
-//!   belong to the trace places no looks, finds nothing uncovered,
-//!   and would otherwise pass as an improvement.
+//! * A **fault** count that *rose* is what the comparison fails for. One
+//!   that *fell* is an improvement, and is listed.
+//! * An **information** count that differs is listed and decides
+//!   nothing. It is there to explain the faults: fewer wrong jumps and
+//!   more corrections is a store that puts its subjects back.
+//! * An **input** count that differs means the two reports did not count
+//!   the same footage, and every fault count beside it compares unlike
+//!   with unlike: a log that does not belong to the trace places no
+//!   looks, finds nothing uncovered, and would otherwise read as an
+//!   improvement.
 //!
 //! A source or a query that only one of the two reports has cannot be
 //! compared at all. It is listed ([`Absent`]), once (the queries of an
 //! absent source are not listed again), and never passed over.
 //!
-//! The comparison [`passes`](Comparison::passes) when nothing is worse,
-//! nothing changed and nothing is absent. So "better" passes: the
-//! baseline is then out of date, and the next regression would hide in
-//! the slack until someone replaces it.
+//! # The outcome
+//!
+//! [`Comparison::outcome`] is one of three, asked in this order:
+//!
+//! 1. [`Outcome::OtherInput`]: an input count differs or a row is absent.
+//!    Nothing is said about the build.
+//! 2. [`Outcome::FaultRose`]: on the same input, at least one fault count
+//!    rose beyond its tolerance, in any row.
+//! 3. [`Outcome::Passes`]: on the same input, no fault count rose.
+//!
+//! A fault count that rose is not made up for by others that fell: the
+//! counts measure different things, and each can be lowered at the cost
+//! of another ([`super`], "No count stands alone"). So the outcome is
+//! not "better" or "worse" but what was counted, "2 fault counts rose, 9
+//! fell", and the lines say which. A report that passes with counts that
+//! fell leaves its baseline out of date: the next regression would hide
+//! in the slack until someone replaces it.
 //!
 //! # Tolerances
 //!
@@ -46,214 +60,36 @@
 //! same for a query's row and for the totals, so a total can hide one
 //! change per row; give none where a replay is compared.
 //!
-//! # Not compared
+//! # Certainty
 //!
-//! [`Tally::recovered`] and [`Tally::uncovered_under_other`] explain
-//! other counts and have no direction of their own (more recoveries are
-//! good after as many losses and bad after more), so they are in the
-//! report and not in the comparison.
-//!
-//! Coverage ([`Tally::coverage`]) is no metric of its own either: it is
-//! the uncovered count over the detections, and the detections are an
-//! input. Where they are equal, coverage went down exactly when
-//! uncovered went up; where they are not, the comparison fails for that.
+//! The counts made from the fast tracker's confidence (`tracked`,
+//! `unsure`, `unsure_on_a_thing`) exist only where the trace carries it
+//! ([`Report::certain`]). When one of the two reports is of such a trace
+//! and the other is not, those three are not compared, in any row:
+//! against an absence a count neither rose nor fell.
+//! [`Comparison::uncertain`] names the report that lacks them, so that a
+//! reader is told; the outcome is that of the other counts.
 //!
 //! # Invariants
 //!
-//! * A report compared with itself passes with every verdict equal.
+//! * A report compared with itself passes with no delta.
 //! * Only reports of this build's version and of equal rules are
-//!   compared; anything else is an error, not a verdict.
+//!   compared; anything else is an error, not an outcome.
 //! * The result is a function of the two reports and the tolerances:
 //!   rows in sorted order, metrics in [`Metric::ALL`]'s order.
+//! * No information count changes the outcome, and no fault count that
+//!   fell does.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use ac_core::{QueryId, SourceId};
 use thiserror::Error;
 
 use super::report::{CONSISTENCY_VERSION, Report, Tally};
 
-/// What a compared count is; see the module docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// A property of the input: any change means other footage.
-    Input,
-    /// A count of faults: lower is better.
-    Fault,
-}
+pub mod metric;
 
-/// A count that [`compare()`] compares, named as in the report's JSON.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Metric {
-    /// Records of the trace (a source's, or all); not in a query's row.
-    Ticks,
-    /// [`Tally::looks`].
-    Looks,
-    /// [`Tally::looks_unplaced`].
-    LooksUnplaced,
-    /// [`Tally::detections`].
-    Detections,
-    /// [`Tally::detections_ignored`].
-    DetectionsIgnored,
-    /// [`Tally::chains`].
-    Chains,
-    /// [`Tally::created`].
-    Created,
-    /// [`Tally::retired`].
-    Retired,
-    /// [`Tally::retired_late`].
-    RetiredLate,
-    /// [`Tally::lost`].
-    Lost,
-    /// [`Tally::jumps`].
-    Jumps,
-    /// [`Tally::uncovered`].
-    Uncovered,
-    /// [`Tally::doubled`].
-    Doubled,
-    /// [`Tally::on_nothing`].
-    OnNothing,
-    /// [`Tally::on_nothing_episodes`].
-    OnNothingEpisodes,
-    /// [`Tally::on_nothing_longest`].
-    OnNothingLongest,
-    /// [`Tally::new_numbers`].
-    NewNumbers,
-}
-
-impl Metric {
-    /// Every metric, inputs first, in the order they are compared.
-    pub const ALL: [Metric; 17] = [
-        Metric::Ticks,
-        Metric::Looks,
-        Metric::LooksUnplaced,
-        Metric::Detections,
-        Metric::DetectionsIgnored,
-        Metric::Chains,
-        Metric::Created,
-        Metric::Retired,
-        Metric::RetiredLate,
-        Metric::Lost,
-        Metric::Jumps,
-        Metric::Uncovered,
-        Metric::Doubled,
-        Metric::OnNothing,
-        Metric::OnNothingEpisodes,
-        Metric::OnNothingLongest,
-        Metric::NewNumbers,
-    ];
-
-    /// The metric's name: its field in the report's JSON.
-    pub fn name(self) -> &'static str {
-        match self {
-            Metric::Ticks => "ticks",
-            Metric::Looks => "looks",
-            Metric::LooksUnplaced => "looks_unplaced",
-            Metric::Detections => "detections",
-            Metric::DetectionsIgnored => "detections_ignored",
-            Metric::Chains => "chains",
-            Metric::Created => "created",
-            Metric::Retired => "retired",
-            Metric::RetiredLate => "retired_late",
-            Metric::Lost => "lost",
-            Metric::Jumps => "jumps",
-            Metric::Uncovered => "uncovered",
-            Metric::Doubled => "doubled",
-            Metric::OnNothing => "on_nothing",
-            Metric::OnNothingEpisodes => "on_nothing_episodes",
-            Metric::OnNothingLongest => "on_nothing_longest",
-            Metric::NewNumbers => "new_numbers",
-        }
-    }
-
-    /// The metric named `name`, if there is one.
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.name() == name)
-    }
-
-    /// Whether the metric counts input or faults.
-    pub fn kind(self) -> Kind {
-        match self {
-            Metric::Ticks
-            | Metric::Looks
-            | Metric::LooksUnplaced
-            | Metric::Detections
-            | Metric::DetectionsIgnored
-            | Metric::Chains => Kind::Input,
-            _ => Kind::Fault,
-        }
-    }
-
-    /// The metric's value in `tally`; `None` for [`Metric::Ticks`], which
-    /// is not a tally's.
-    fn of(self, tally: &Tally) -> Option<u64> {
-        Some(match self {
-            Metric::Ticks => return None,
-            Metric::Looks => tally.looks,
-            Metric::LooksUnplaced => tally.looks_unplaced,
-            Metric::Detections => tally.detections,
-            Metric::DetectionsIgnored => tally.detections_ignored,
-            Metric::Chains => tally.chains,
-            Metric::Created => tally.created,
-            Metric::Retired => tally.retired,
-            Metric::RetiredLate => tally.retired_late,
-            Metric::Lost => tally.lost,
-            Metric::Jumps => tally.jumps,
-            Metric::Uncovered => tally.uncovered,
-            Metric::Doubled => tally.doubled,
-            Metric::OnNothing => tally.on_nothing,
-            Metric::OnNothingEpisodes => tally.on_nothing_episodes,
-            Metric::OnNothingLongest => tally.on_nothing_longest,
-            Metric::NewNumbers => tally.new_numbers,
-        })
-    }
-}
-
-impl fmt::Display for Metric {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-/// What became of one count; see the module docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Verdict {
-    /// A fault count went up by more than its tolerance.
-    Worse,
-    /// An input count differs by more than its tolerance.
-    Changed,
-    /// Within the tolerance.
-    Equal,
-    /// A fault count went down by more than its tolerance.
-    Better,
-}
-
-impl Verdict {
-    /// The verdict in a word.
-    pub fn name(self) -> &'static str {
-        match self {
-            Verdict::Worse => "worse",
-            Verdict::Changed => "changed",
-            Verdict::Equal => "equal",
-            Verdict::Better => "better",
-        }
-    }
-
-    /// The verdict on a count of `kind` that was `baseline` and is
-    /// `current`, with `tolerance`.
-    pub fn of(kind: Kind, baseline: u64, current: u64, tolerance: u64) -> Self {
-        if baseline.abs_diff(current) <= tolerance {
-            Verdict::Equal
-        } else if kind == Kind::Input {
-            Verdict::Changed
-        } else if current > baseline {
-            Verdict::Worse
-        } else {
-            Verdict::Better
-        }
-    }
-}
+pub use metric::{Kind, Metric};
 
 /// The tolerance of each metric; 0 for one not set. See the module docs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -277,7 +113,8 @@ impl Tolerances {
     }
 }
 
-/// One count that is not equal in the two reports.
+/// One count that differs between the two reports by more than its
+/// tolerance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta {
     /// The source of the row; `None` for the report's totals.
@@ -290,8 +127,19 @@ pub struct Delta {
     pub baseline: u64,
     /// Its value in the report compared.
     pub current: u64,
-    /// The verdict, never [`Verdict::Equal`].
-    pub verdict: Verdict,
+}
+
+impl Delta {
+    /// What the count is: input, fault or information.
+    pub fn kind(&self) -> Kind {
+        self.metric.kind()
+    }
+
+    /// Whether the count rose; it fell otherwise, since a delta is never
+    /// of two equal values.
+    pub fn rose(&self) -> bool {
+        self.current > self.baseline
+    }
 }
 
 /// One of the two reports of a comparison.
@@ -314,45 +162,66 @@ pub struct Absent {
     pub from: Side,
 }
 
+/// What a comparison comes to; see the module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The same input, and no fault count rose beyond its tolerance.
+    Passes,
+    /// The same input, and at least one fault count rose beyond its
+    /// tolerance.
+    FaultRose,
+    /// Not the same input: an input count differs, or a source or a
+    /// query is in one report only.
+    OtherInput,
+}
+
 /// A report compared with its baseline; see the module docs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Comparison {
     /// Counts compared, equal ones included.
     pub compared: u64,
-    /// The counts that are not equal: rows in sorted order (the totals,
-    /// then each source's totals and its queries), metrics in
-    /// [`Metric::ALL`]'s order.
+    /// The counts that differ by more than their tolerance: rows in
+    /// sorted order (the totals, then each source's totals and its
+    /// queries), metrics in [`Metric::ALL`]'s order.
     pub deltas: Vec<Delta>,
     /// What only one report has, sorted by source and query.
     pub absent: Vec<Absent>,
+    /// The report whose trace did not carry the tracker's confidence
+    /// when the other's did: the counts made from it were not compared.
+    pub uncertain: Option<Side>,
 }
 
 impl Comparison {
-    /// How many counts got `verdict`.
-    pub fn count(&self, verdict: Verdict) -> u64 {
-        if verdict == Verdict::Equal {
-            self.compared.saturating_sub(self.deltas.len() as u64)
+    /// The deltas of the counts of `kind`.
+    pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Delta> + '_ {
+        self.deltas.iter().filter(move |delta| delta.kind() == kind)
+    }
+
+    /// How many counts of `kind` rose.
+    pub fn rose(&self, kind: Kind) -> u64 {
+        self.of(kind).filter(|delta| delta.rose()).count() as u64
+    }
+
+    /// How many counts of `kind` fell.
+    pub fn fell(&self, kind: Kind) -> u64 {
+        self.of(kind).filter(|delta| !delta.rose()).count() as u64
+    }
+
+    /// What the comparison comes to; see the module docs.
+    pub fn outcome(&self) -> Outcome {
+        if !self.absent.is_empty() || self.of(Kind::Input).next().is_some() {
+            Outcome::OtherInput
+        } else if self.rose(Kind::Fault) > 0 {
+            Outcome::FaultRose
         } else {
-            self.deltas.iter().filter(|d| d.verdict == verdict).count() as u64
+            Outcome::Passes
         }
     }
 
-    /// Whether the report is at least as good as its baseline on the same
-    /// input: nothing worse, nothing changed, nothing absent.
+    /// Whether the report is of the baseline's input and no fault count
+    /// rose: [`Outcome::Passes`].
     pub fn passes(&self) -> bool {
-        self.absent.is_empty() && self.count(Verdict::Worse) + self.count(Verdict::Changed) == 0
-    }
-
-    /// The comparison in one verdict: worse when it does not pass,
-    /// better when it passes with a count that is better, else equal.
-    pub fn verdict(&self) -> Verdict {
-        if !self.passes() {
-            Verdict::Worse
-        } else if self.deltas.is_empty() {
-            Verdict::Equal
-        } else {
-            Verdict::Better
-        }
+        self.outcome() == Outcome::Passes
     }
 }
 
@@ -396,12 +265,23 @@ pub fn compare(
             baseline.rules, current.rules
         )));
     }
-    let mut out = Comparison::default();
+    let uncertain = match (baseline.certain(), current.certain()) {
+        (true, false) => Some(Side::Current),
+        (false, true) => Some(Side::Baseline),
+        _ => None,
+    };
+    let mut out = Comparison {
+        uncertain,
+        ..Comparison::default()
+    };
     let mut row = |source: Option<&SourceId>,
                    query: Option<&QueryId>,
                    ticks: Option<(u64, u64)>,
                    tallies: (&Tally, &Tally)| {
         for metric in Metric::ALL {
+            if uncertain.is_some() && metric.of_certainty() {
+                continue;
+            }
             let values = match metric {
                 Metric::Ticks => ticks,
                 _ => metric.of(tallies.0).zip(metric.of(tallies.1)),
@@ -410,15 +290,13 @@ pub fn compare(
                 continue;
             };
             out.compared += 1;
-            let verdict = Verdict::of(metric.kind(), before, now, tolerances.of(metric));
-            if verdict != Verdict::Equal {
+            if before.abs_diff(now) > tolerances.of(metric) {
                 out.deltas.push(Delta {
                     source: source.cloned(),
                     query: query.cloned(),
                     metric,
                     baseline: before,
                     current: now,
-                    verdict,
                 });
             }
         }

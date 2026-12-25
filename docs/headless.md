@@ -154,33 +154,55 @@ it rather than leave the source offline.
 
 Stage footage has no label file. `eval-score`, the runner's second binary,
 scores a run from its trace and the detection log it recorded: each pass
-is taken as the truth of its frame, and the trace is counted against it.
-It prints a table, writes the report with `--out` (never over a file that
-exists) and, with `--baseline`, compares it with an earlier report:
+is a *look*, taken as the truth of its frame, and the trace is counted
+against it. What is counted is a *thing*: boxes of different prompts that
+one look puts on the same place (IoU 0.5) are one thing found under
+several prompts, and a subject of any prompt covers it. It prints a table,
+writes the report with `--out` (never over a file that exists) and, with
+`--baseline`, compares it with an earlier report:
 
 ```sh
 cargo run -p eval-runner --bin eval-score -- --trace /tmp/replay.jsonl \
   --passes /tmp/passes.jsonl --out /tmp/report.json --baseline baseline.json
 ```
 
-| Count | What it counts |
-| --- | --- |
-| `uncovered` | detections with no tracking subject of their prompt on them (IoU 0.3; for narrow boxes such as microphones, near) |
-| `doubled` | subjects too many: plainly on a detection (IoU 0.5) that another subject already has |
-| `on_nothing` | tracking subjects with no detection near them at a look, nor at the look before; also as episodes and the longest one |
-| `jumps` | ticks on which a tracking subject's box moved by more than half its size |
-| `new_numbers` | subject ids beyond the first on a thing the detector found at three or more looks running (`chains`) |
-| `created`, `retired`, `lost` | subject ids that appeared, went, and went from tracking to lost; `retired_late` after the first minute |
+The fault counts decide the outcome:
 
-The exit status is 0 without a baseline or when nothing is worse; 1 when
-one of these counts is worse, the input differs (`ticks`, `looks`,
-`detections`, `chains`), or a source or prompt is in one report only; 2
-when a file cannot be used, with the file and the line in the message. A
-replay is exact, so nothing may differ unless `--tolerance uncovered=2`
-(any count's name) allows it. Passes are matched to frames by PTS: score a
-run against the log that same run wrote (`--record-detections` works on a
-replay too). The counts take the detector's word, so a thing it misses or
-makes up counts against the build, a walk-on is uncovered until admitted,
-and people who stand in each other's boxes break the chains `new_numbers`
-needs. What each count assumes and where it misleads is in the docs of
-`ac_eval::consistency`.
+| Fault | What it counts |
+| --- | --- |
+| `uncovered` | things with no tracking subject of any prompt on them (IoU 0.3; for narrow boxes such as microphones, near) |
+| `doubled` | subjects too many: plainly on a thing (IoU 0.5) that another subject, of any prompt, already has |
+| `on_nothing` | tracking subjects with nothing where they are at a look, nor at the look before; also as `on_nothing_episodes` and `on_nothing_longest` |
+| `new_numbers` | subject ids beyond the first on a thing found at three or more looks running, once however many prompts box it |
+| `wrong_jumps` | ticks on which a tracking subject's box moved by more than half its size (a narrow box counts as 0.02 of the frame wide) and landed on nothing |
+| `lost`, `retired_late` | changes from tracking to lost; subject ids that went after the first minute |
+| `unsure_on_a_thing` | ticks on which the fast tracker's confidence in a tracking subject was below 0.5 while a thing was on its box |
+
+The rest is information, reported and compared and never failed for:
+`created`, `retired`, `recovered`; `jumps`, and those that landed on a
+thing, `corrections`; `tracked` and `unsure` (the ticks with a tracker
+confidence, and those below 0.5); `chains`; and `without_own_prompt`
+(things with no subject listed under the prompt that boxed them). A jump is
+judged by the newest look before its tick and the first one on or after
+it, a doubt by the nearer of the two, each at most 3 s away. `uncovered` is
+not "not followed": it includes things that have no subject by design
+(below the store's score floor, beyond its capacity), so the table shows
+no share of it, and only its change on the same footage means anything.
+
+The comparison says what was counted (`2 fault counts rose, 9 fell`) and
+lists each count that differs. The exit status is 0 without a baseline or
+when no fault count rose; 1 when one rose; 3 when the baseline is of other
+input (`ticks`, `looks`, `looks_unplaced`, `things` or `boxes_ignored`
+differs, or a source or prompt is in one report only); 2 when a file
+cannot be used, with the file and the line in the message. A replay is
+exact, so nothing may differ unless `--tolerance uncovered=2` (any count's
+name) allows it. A report written before things were counted (version 1)
+is refused: score that run again for a new baseline. The three counts of
+certainty need `eval-runner`'s trace; against a report without them they
+are left out, and the comparison says so. Passes are matched to frames by
+PTS: score a run against the log that same run wrote
+(`--record-detections` works on a replay too). The counts take the
+detector's word, so a thing it misses or makes up counts against the
+build, a walk-on is uncovered until admitted, and people who stand in each
+other's boxes break the chains `new_numbers` needs. What each count
+assumes and where it misleads is in the docs of `ac_eval::consistency`.

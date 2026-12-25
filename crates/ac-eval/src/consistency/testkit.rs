@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use ac_core::{QueryId, Rect, SourceId, SubjectId, TrackState};
 
-use super::report::Placed;
+use super::report::Counts;
 use super::{Found, Look, Report, Rules, SourceScore, Tally, score};
 use crate::trace::{
-    FrameTag, SourceTrace, SubjectTrace, SwitcherTrace, TRACE_VERSION, TraceRecord,
+    Confidences, FrameTag, SourceTrace, SubjectTrace, SwitcherTrace, TRACE_VERSION, TraceRecord,
 };
 
 /// The source of every record that names no other.
@@ -24,6 +24,9 @@ pub const CAM: &str = "cam";
 
 /// The query of [`subject`] and [`look`].
 pub const PERSON: &str = "person";
+
+/// A second query, whose boxes are on the same people.
+pub const SPEAKER: &str = "speaker";
 
 /// The time of tick `n`, and the PTS of the frame it shows.
 pub fn at(n: u64) -> Duration {
@@ -124,23 +127,46 @@ pub fn look(n: u64, found: &[Rect]) -> Look {
     look_on(CAM, at(n), &[PERSON], &found)
 }
 
-/// The report of `trace` and `looks` by the default rules.
+/// The confidences `(tick, subject, confidence)` of subjects of [`CAM`].
+pub fn confidences(entries: &[(u64, u32, f32)]) -> Confidences {
+    let mut confidences = Confidences::new();
+    for (tick, id, confidence) in entries {
+        confidences.set(*tick, &SourceId(CAM.into()), SubjectId(*id), *confidence);
+    }
+    confidences
+}
+
+/// The report of `trace`, which carries `sure`, and `looks` by the
+/// default rules.
+pub fn report_with(trace: &[TraceRecord], sure: &Confidences, looks: &[Look]) -> Report {
+    score(trace, sure, looks, &Rules::default()).expect("the run scores")
+}
+
+/// The report of `trace`, which carries no confidences, and `looks` by
+/// the default rules.
 pub fn report(trace: &[TraceRecord], looks: &[Look]) -> Report {
-    score(trace, looks, &Rules::default()).expect("the run scores")
+    report_with(trace, &Confidences::new(), looks)
+}
+
+/// The counts of `query` on [`CAM`] in `report`.
+pub fn row(report: &Report, query: &str) -> Tally {
+    *report
+        .source(CAM)
+        .and_then(|s| s.query(query))
+        .expect("the query's row is in the report")
 }
 
 /// The counts of [`PERSON`] on [`CAM`] in the report of `trace` and
 /// `looks` by the default rules.
 pub fn counts(trace: &[TraceRecord], looks: &[Look]) -> Tally {
-    *report(trace, looks)
-        .source(CAM)
-        .and_then(|s| s.query(PERSON))
-        .expect("the person row is in the report")
+    row(&report(trace, looks), PERSON)
 }
 
 /// A report made by hand, by the default rules: a trace of `ticks`
 /// records, each listing every source, and per source its queries'
-/// tallies. A source's looks are those of the query that has most.
+/// tallies. Of what a source counts once, its totals are the sums of its
+/// rows, as if nothing were under two prompts, except its looks, which
+/// are those of the query that has most.
 pub fn made(ticks: u64, sources: Vec<(&str, Vec<(&str, Tally)>)>) -> Report {
     let mut sources: Vec<SourceScore> = sources
         .into_iter()
@@ -149,11 +175,7 @@ pub fn made(ticks: u64, sources: Vec<(&str, Vec<(&str, Tally)>)>) -> Report {
                 .into_iter()
                 .map(|(query, tally)| (QueryId(query.into()), tally))
                 .collect();
-            let looks = Placed {
-                placed: rows.values().map(|t| t.looks).max().unwrap_or(0),
-                unplaced: rows.values().map(|t| t.looks_unplaced).max().unwrap_or(0),
-            };
-            SourceScore::new(SourceId(id.into()), ticks, looks, rows)
+            SourceScore::new(SourceId(id.into()), ticks, Counts::of_rows(rows))
         })
         .collect();
     sources.sort_by(|a, b| a.source.cmp(&b.source));

@@ -8,11 +8,13 @@
 
 use std::collections::BTreeMap;
 
-use ac_core::{QueryId, Rect, TrackState};
+use ac_core::{QueryId, Rect, SourceId, TrackState};
 
 use crate::consistency::testkit::*;
-use crate::consistency::{Look, Report, Rules, Tally, Tolerances, Verdict, compare, score};
-use crate::trace::{SubjectTrace, TraceRecord};
+use crate::consistency::{
+    Kind, Look, Outcome, Report, Rules, Side, Tally, Tolerances, compare, score,
+};
+use crate::trace::{Confidences, SubjectTrace, TraceRecord};
 
 /// A small generator of numbers (xorshift64*): the same runs every time,
 /// and no crate to add for them.
@@ -68,9 +70,9 @@ fn any_box(dice: &mut Dice) -> Rect {
 }
 
 /// What a generated run's looks mostly find, and its subjects are mostly
-/// made on: two people apart, a singer where one of them stands, and a
-/// microphone.
-fn things() -> [(&'static str, Rect); 4] {
+/// made on: two people apart, a singer where one of them stands (one
+/// thing under two prompts), and a microphone.
+fn usual() -> [(&'static str, Rect); 4] {
     [
         (PERSON, person(0.10)),
         (PERSON, person(0.31)),
@@ -79,12 +81,18 @@ fn things() -> [(&'static str, Rect); 4] {
     ]
 }
 
+/// A generated run: its trace, the confidences the trace carries, and
+/// its looks.
+type Run = (Vec<TraceRecord>, Confidences, Vec<Look>);
+
 /// A generated run: up to sixty ticks of up to three sources whose
 /// subjects come, go, move, change state and now and then change query,
-/// with looks at some of the frames and at some frames the trace lacks.
-fn any_run(seed: u64) -> (Vec<TraceRecord>, Vec<Look>) {
+/// some of them with a tracker's confidence, with looks at some of the
+/// frames and at some frames the trace lacks.
+fn any_run(seed: u64) -> Run {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (mut trace, mut looks) = (Vec::new(), Vec::new());
+    let mut sure = Confidences::new();
     let mut showing: BTreeMap<&str, u64> = BTreeMap::new();
     let mut subjects: BTreeMap<&str, Vec<SubjectTrace>> = BTreeMap::new();
     let mut n = dice.below(3);
@@ -124,14 +132,20 @@ fn any_run(seed: u64) -> (Vec<TraceRecord>, Vec<Look>) {
                 let (query, bbox) = if dice.once_in(2) {
                     (dice.pick(&QUERIES), any_box(&mut dice))
                 } else {
-                    dice.pick(&things())
+                    dice.pick(&usual())
                 };
                 list.push(subject_of(query, new, bbox));
+            }
+            for subject in list.iter() {
+                if dice.once_in(2) {
+                    let confidence = dice.pick(&[0.1, 0.4, 0.5, 0.9, f32::NAN]);
+                    sure.set(n, &SourceId(id.into()), subject.id, confidence);
+                }
             }
             if frame == Some(n) && dice.once_in(3) {
                 let queries: Vec<&str> = QUERIES.into_iter().filter(|_| !dice.once_in(4)).collect();
                 let mut found: Vec<(&str, Rect)> =
-                    things().into_iter().filter(|_| !dice.once_in(4)).collect();
+                    usual().into_iter().filter(|_| !dice.once_in(4)).collect();
                 for _ in 0..dice.below(3) {
                     found.push((dice.pick(&QUERIES), any_box(&mut dice)));
                 }
@@ -150,55 +164,108 @@ fn any_run(seed: u64) -> (Vec<TraceRecord>, Vec<Look>) {
     if dice.once_in(4) {
         looks.push(look_on("d", at(1), &QUERIES, &[]));
     }
-    (trace, looks)
+    (trace, sure, looks)
 }
 
-/// Checks what must hold between the counts of one query's row.
-fn check_row(row: &Tally, rules: &Rules, seed: u64) {
-    let context = format!("seed {seed}: {row:?}");
-    assert!(row.uncovered <= row.detections, "{context}");
-    // A subject too many is on a detection, which is then covered.
-    assert!(
-        row.doubled == 0 || row.uncovered < row.detections,
-        "{context}"
-    );
-    assert!(row.uncovered_under_other <= row.uncovered, "{context}");
-    assert!(row.on_nothing_episodes <= row.on_nothing, "{context}");
-    assert!(row.on_nothing_longest <= row.on_nothing, "{context}");
-    assert!(row.on_nothing_longest <= row.looks, "{context}");
+/// Checks what must hold between the counts of a row or of a total.
+fn check_counts(t: &Tally, seed: u64) {
+    let context = format!("seed {seed}: {t:?}");
+    assert!(t.uncovered <= t.things, "{context}");
+    assert!(t.on_nothing_episodes <= t.on_nothing, "{context}");
+    assert!(t.on_nothing_longest <= t.on_nothing, "{context}");
+    assert!(t.on_nothing_longest <= t.looks, "{context}");
+    assert_eq!(t.on_nothing == 0, t.on_nothing_episodes == 0, "{context}");
+    assert!(t.retired_late <= t.retired, "{context}");
+    assert!(t.corrections + t.wrong_jumps <= t.jumps, "{context}");
     assert_eq!(
-        row.on_nothing == 0,
-        row.on_nothing_episodes == 0,
+        t.jumps_unjudged(),
+        t.jumps - t.corrections - t.wrong_jumps,
         "{context}"
     );
-    assert!(row.retired_late <= row.retired, "{context}");
-    // A counted chain has a detection at each of its looks, and fewer
-    // new numbers than looks.
+    assert!(t.unsure_on_a_thing <= t.unsure, "{context}");
+    assert!(t.unsure <= t.tracked, "{context}");
+    // A counted chain has a thing of its own.
+    assert!(t.chains <= t.things, "{context}");
+}
+
+/// Checks what must hold in one query's row beyond [`check_counts`].
+fn check_row(row: &Tally, seed: u64) {
+    let context = format!("seed {seed}: {row:?}");
+    check_counts(row, seed);
+    // A thing nobody is on has no subject of the row's prompt on it.
+    assert!(row.uncovered <= row.without_own_prompt, "{context}");
+    assert!(row.without_own_prompt <= row.things, "{context}");
+}
+
+/// Checks what must hold in a source's totals beyond [`check_counts`].
+fn check_total(total: &Tally, rules: &Rules, seed: u64) {
+    let context = format!("seed {seed}: {total:?}");
+    check_counts(total, seed);
+    // A subject too many is on a thing, which is then covered.
     assert!(
-        row.chains * rules.chain_looks <= row.detections,
+        total.doubled == 0 || total.uncovered < total.things,
         "{context}"
     );
-    assert!(row.new_numbers + row.chains <= row.detections, "{context}");
+    // A counted chain has a thing at each of its looks, and fewer new
+    // numbers than looks.
+    assert!(
+        total.chains * rules.chain_looks <= total.things,
+        "{context}"
+    );
+    assert!(
+        total.new_numbers + total.chains <= total.things,
+        "{context}"
+    );
 }
 
 #[test]
 fn generated_runs_keep_what_must_hold() {
     let rules = Rules::default();
     let mut seen = Tally::default();
+    let mut under_two = 0;
     for seed in 0..400 {
-        let (trace, looks) = any_run(seed);
-        let scored = score(&trace, &looks, &rules).expect("a generated run scores");
+        let (trace, sure, looks) = any_run(seed);
+        let scored = score(&trace, &sure, &looks, &rules).expect("a generated run scores");
         let mut total = Tally::default();
         for source in &scored.sources {
             let mut sum = Tally::default();
+            let mut most = Tally::default();
             for query in &source.queries {
-                check_row(&query.counts, &rules, seed);
-                assert!(query.counts.looks <= source.total.looks, "seed {seed}");
-                sum.add(&query.counts);
+                let row = &query.counts;
+                check_row(row, seed);
+                sum.add(row);
+                most.looks = most.looks.max(row.looks);
+                most.looks_unplaced = most.looks_unplaced.max(row.looks_unplaced);
+                most.things = most.things.max(row.things);
+                most.uncovered = most.uncovered.max(row.uncovered);
+                most.chains = most.chains.max(row.chains);
+                most.new_numbers = most.new_numbers.max(row.new_numbers);
             }
-            // A source's looks are its own; everything else is the sum.
+            check_total(&source.total, &rules, seed);
+            // What a source counts once is at least its largest row and
+            // at most the sum of its rows; everything else is the sum.
+            let own = [
+                (most.looks, source.total.looks, sum.looks),
+                (
+                    most.looks_unplaced,
+                    source.total.looks_unplaced,
+                    sum.looks_unplaced,
+                ),
+                (most.things, source.total.things, sum.things),
+                (most.uncovered, source.total.uncovered, sum.uncovered),
+                (most.chains, source.total.chains, sum.chains),
+                (most.new_numbers, source.total.new_numbers, sum.new_numbers),
+            ];
+            for (least, own, most) in own {
+                assert!(least <= own && own <= most, "seed {seed}: {source:?}");
+            }
+            under_two += u64::from(source.total.things < sum.things);
             sum.looks = source.total.looks;
             sum.looks_unplaced = source.total.looks_unplaced;
+            sum.things = source.total.things;
+            sum.uncovered = source.total.uncovered;
+            sum.chains = source.total.chains;
+            sum.new_numbers = source.total.new_numbers;
             assert_eq!(sum, source.total, "seed {seed}");
             // Whatever went had come, and whatever came back had gone.
             assert!(sum.retired <= sum.created, "seed {seed}");
@@ -219,10 +286,31 @@ fn generated_runs_keep_what_must_hold() {
         let boxes: usize = on_trace.iter().map(|look| look.found.len()).sum();
         assert_eq!(total.looks, on_trace.len() as u64, "seed {seed}");
         assert_eq!(total.looks + total.looks_unplaced, looks.len() as u64);
-        assert_eq!(total.detections + total.detections_ignored, boxes as u64);
+        // Every box of a placed look is in its prompt's row, as a thing
+        // that prompt boxed or as a box left out.
+        let rows = scored.sources.iter().flat_map(|s| &s.queries);
+        let in_rows: u64 = rows.map(|q| q.counts.things + q.counts.boxes_ignored).sum();
+        assert_eq!(in_rows, boxes as u64, "seed {seed}");
+        // Tracked, the long way: the tracking subjects that carry a
+        // confidence on a tick.
+        let tracked: usize = trace
+            .iter()
+            .flat_map(|r| r.sources.iter().map(move |s| (r.tick, s)))
+            .map(|(tick, s)| {
+                let tracking = s
+                    .subjects
+                    .iter()
+                    .filter(|x| x.state == TrackState::Tracking);
+                let sure = tracking.filter(|x| sure.of(tick, &s.id, x.id).is_some());
+                sure.count()
+            })
+            .sum();
+        assert_eq!(total.tracked, tracked as u64, "seed {seed}");
+        assert_eq!(scored.certain(), tracked > 0, "seed {seed}");
         // The report is its own baseline, and reads back from its file.
         let same = compare(&scored, &scored, &Tolerances::exact()).expect("it compares");
         assert!(same.passes() && same.deltas.is_empty(), "seed {seed}");
+        assert_eq!(same.outcome(), Outcome::Passes);
         assert_eq!(Report::from_json(&scored.to_json()), Ok(scored.clone()));
         seen.add(&scored.total);
     }
@@ -230,17 +318,24 @@ fn generated_runs_keep_what_must_hold() {
     for (name, count) in [
         ("looks", seen.looks),
         ("unplaced", seen.looks_unplaced),
-        ("ignored", seen.detections_ignored),
+        ("ignored", seen.boxes_ignored),
         ("retired", seen.retired),
         ("lost", seen.lost),
         ("recovered", seen.recovered),
         ("jumps", seen.jumps),
+        ("corrections", seen.corrections),
+        ("wrong jumps", seen.wrong_jumps),
+        ("jumps not judged", seen.jumps_unjudged()),
+        ("tracked", seen.tracked),
+        ("unsure", seen.unsure),
+        ("unsure on a thing", seen.unsure_on_a_thing),
         ("uncovered", seen.uncovered),
-        ("under another", seen.uncovered_under_other),
+        ("without own prompt", seen.without_own_prompt),
         ("doubled", seen.doubled),
         ("on nothing", seen.on_nothing),
         ("chains", seen.chains),
         ("new numbers", seen.new_numbers),
+        ("things under two prompts", under_two),
     ] {
         assert!(count > 0, "no generated run has {name}");
     }
@@ -249,8 +344,8 @@ fn generated_runs_keep_what_must_hold() {
 #[test]
 fn the_order_of_sources_and_of_looks_changes_nothing() {
     for seed in 0..200 {
-        let (mut trace, mut looks) = any_run(seed);
-        let scored = report(&trace, &looks);
+        let (mut trace, sure, mut looks) = any_run(seed);
+        let scored = report_with(&trace, &sure, &looks);
         for record in &mut trace {
             record.sources.reverse();
         }
@@ -258,7 +353,7 @@ fn the_order_of_sources_and_of_looks_changes_nothing() {
         for i in (1..looks.len()).rev() {
             looks.swap(i, dice.below(i as u64 + 1) as usize);
         }
-        assert_eq!(report(&trace, &looks), scored, "seed {seed}");
+        assert_eq!(report_with(&trace, &sure, &looks), scored, "seed {seed}");
         // Nor does the order of a source's subjects or of a look's
         // queries.
         for source in trace.iter_mut().flat_map(|r| &mut r.sources) {
@@ -267,31 +362,62 @@ fn the_order_of_sources_and_of_looks_changes_nothing() {
         for look in &mut looks {
             look.queries.reverse();
         }
-        assert_eq!(report(&trace, &looks), scored, "seed {seed}");
+        assert_eq!(report_with(&trace, &sure, &looks), scored, "seed {seed}");
     }
 }
 
 #[test]
-fn a_comparison_turned_round_swaps_worse_and_better() {
-    use Verdict::{Better, Changed, Equal, Worse};
+fn a_comparison_turned_round_swaps_rose_and_fell() {
     let none = Tolerances::exact();
+    let (mut passed, mut failed, mut other) = (0, 0, 0);
     for seed in 0..100 {
-        let (trace, looks) = any_run(seed);
-        let (other_trace, other_looks) = any_run(seed + 1000);
-        let (a, b) = (report(&trace, &looks), report(&other_trace, &other_looks));
-        let there = compare(&a, &b, &none).expect("the reports compare");
-        let back = compare(&b, &a, &none).expect("the reports compare");
-        assert_eq!(
-            there.count(Equal) + there.deltas.len() as u64,
-            there.compared
-        );
-        assert_eq!(there.compared, back.compared, "seed {seed}");
-        assert_eq!(there.count(Worse), back.count(Better), "seed {seed}");
-        assert_eq!(there.count(Better), back.count(Worse), "seed {seed}");
-        assert_eq!(there.count(Changed), back.count(Changed), "seed {seed}");
-        assert_eq!(there.absent.len(), back.absent.len(), "seed {seed}");
-        // Both ways pass only when nothing differs at all.
-        let alike = there.deltas.is_empty() && there.absent.is_empty();
-        assert_eq!(there.passes() && back.passes(), alike, "seed {seed}");
+        let (trace, sure, looks) = any_run(seed);
+        // Another run altogether, and the same run with some of its
+        // subjects taken out, which is the same input.
+        let (other_trace, other_sure, other_looks) = any_run(seed + 1000);
+        let mut thinned = trace.clone();
+        for source in thinned.iter_mut().flat_map(|r| &mut r.sources) {
+            source.subjects.retain(|s| s.id.0 % 2 == 0);
+        }
+        let a = report_with(&trace, &sure, &looks);
+        for b in [
+            report_with(&other_trace, &other_sure, &other_looks),
+            report_with(&thinned, &sure, &looks),
+        ] {
+            let there = compare(&a, &b, &none).expect("the reports compare");
+            let back = compare(&b, &a, &none).expect("the reports compare");
+            assert_eq!(there.compared, back.compared, "seed {seed}");
+            assert_eq!(there.deltas.len(), back.deltas.len(), "seed {seed}");
+            for kind in [Kind::Input, Kind::Fault, Kind::Information] {
+                assert_eq!(there.rose(kind), back.fell(kind), "seed {seed}");
+                assert_eq!(there.fell(kind), back.rose(kind), "seed {seed}");
+            }
+            assert_eq!(there.absent.len(), back.absent.len(), "seed {seed}");
+            let turned = |side: Side| match side {
+                Side::Baseline => Side::Current,
+                Side::Current => Side::Baseline,
+            };
+            assert_eq!(there.uncertain, back.uncertain.map(turned), "seed {seed}");
+            // Other input is other input both ways, and both ways pass
+            // only when no fault count differs at all.
+            let unlike = |c: &crate::consistency::Comparison| c.outcome() == Outcome::OtherInput;
+            assert_eq!(unlike(&there), unlike(&back), "seed {seed}");
+            let faults = there.of(Kind::Fault).count();
+            assert_eq!(
+                there.passes() && back.passes(),
+                !unlike(&there) && faults == 0,
+                "seed {seed}"
+            );
+            match there.outcome() {
+                Outcome::Passes => passed += 1,
+                Outcome::FaultRose => failed += 1,
+                Outcome::OtherInput => other += 1,
+            }
+        }
     }
+    // Every outcome occurs among the comparisons.
+    assert!(
+        passed > 0 && failed > 0 && other > 0,
+        "{passed} {failed} {other}"
+    );
 }
