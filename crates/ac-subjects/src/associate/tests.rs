@@ -6,7 +6,8 @@
 //! Whose slot it is at capacity is in [`slots`], [`kept`] (a lost
 //! subject's) and [`steady`] (another prompt's); things too small for the
 //! fast tracker in [`held`], a tracker that kept a box its thing has left
-//! in [`stayed_behind`], whose a box is where a lost subject lies under a
+//! in [`stayed_behind`] (one that let go of it, found something and let
+//! go again, in [`let_go`]), whose a box is where a lost subject lies under a
 //! tracked one, or where two prompts box one thing, in [`one_thing`]
 //! (where those rules end, in [`spoken_for`] and [`seen_under`]; two
 //! things that one look told apart, in [`known_apart`]),
@@ -30,6 +31,7 @@ mod given_up;
 mod held;
 mod kept;
 mod known_apart;
+mod let_go;
 mod one_thing;
 mod own_score;
 mod places;

@@ -17,6 +17,8 @@
 //! does not, because the tracker follows the box it was started on at that
 //! box's scale, so the subject keeps the extent of its newest detection.
 
+use std::time::Duration;
+
 use ac_core::{Extent, QueryId, Rect, SubjectId};
 use serde::{Deserialize, Serialize};
 
@@ -45,14 +47,25 @@ pub struct TrackObservation {
     pub bbox: Rect,
     /// Tracker confidence in `0.0..=1.0`.
     pub confidence: f32,
+    /// Set when the tracker takes back what it reported lately: the PTS of
+    /// the frame from which on, looking back, it did not hold the subject,
+    /// though it reported it with confidence then
+    /// ([`crate::trail`], "Taken back"). It counts only with an
+    /// observation the store does not act on (one below
+    /// `track_min_confidence`, or without a usable box). `None` from a
+    /// tracker that has nothing to take back, and in older data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_since: Option<Duration>,
 }
 
 impl From<(SubjectId, Rect, f32)> for TrackObservation {
+    /// An observation that takes nothing back.
     fn from((id, bbox, confidence): (SubjectId, Rect, f32)) -> Self {
         Self {
             id,
             bbox,
             confidence,
+            unsure_since: None,
         }
     }
 }

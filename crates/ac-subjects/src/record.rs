@@ -343,6 +343,14 @@ impl SubjectRecord {
         self.found_running >= PROOF_LOOKS
     }
 
+    /// The frame of the first look that left the subject unmatched on top
+    /// of a subject it matched, while that has lasted: a likely duplicate,
+    /// which a later look loses when it is still one after `lost_after`
+    /// ([`crate::associate`], phase 7).
+    pub fn shadowed_since(&self) -> Option<Duration> {
+        self.shadowed_since
+    }
+
     /// True when nothing but the detector observes the subject: it is
     /// tracking and its fast tracker is not running (its start failed,
     /// usually because the box is too small to follow).
@@ -429,6 +437,45 @@ impl SubjectRecord {
             y: self.subject.bbox.y + v.y * dt,
             ..self.subject.bbox
         }
+    }
+
+    /// Notes that the fast tracker was unsure of the subject on the frame
+    /// at `pts` ([`crate::trail`], "Silence"). When the tracker says
+    /// `since` which frame, it takes back what it reported from that frame
+    /// on: those boxes leave the trail, except what a detection or the
+    /// operator has borne out (the anchor's frame and before). The
+    /// current box and the time the subject was last seen stay as they
+    /// are ([`crate::trail`], "Taken back").
+    pub(crate) fn unsure_at(&mut self, pts: Duration, since: Option<Duration>) {
+        let motion = &mut self.motion;
+        match since {
+            Some(since) => motion.trail.quiet_since(since, motion.anchor_pts, pts),
+            None => motion.trail.quiet(pts),
+        }
+    }
+
+    /// When the subject's tracker had let go of it on the frame at `pts`
+    /// and has let go of it now: the box it last held the subject in
+    /// before that frame, and how many seconds before. `None` otherwise:
+    /// for a tracker that held the subject on that frame, for one that
+    /// holds it now, for a subject that is not tracking, and for one
+    /// whose tracker does not run (it is on its detections alone, and is
+    /// measured as such). A frame whose box the tracker has taken back
+    /// is one on which it had let go ([`crate::trail`], "Taken back").
+    ///
+    /// Both silences are asked for because of what may lie between them.
+    /// A tracker that was unsure on a frame and is sure now has found
+    /// something again, and whether that is the subject is for a look to
+    /// say; a tracker that is unsure again has taken that back
+    /// ([`crate::associate`], re-identification, "A tracker that stayed
+    /// behind").
+    pub(crate) fn let_go_at(&self, pts: Duration) -> Option<(Rect, f64)> {
+        let trail = &self.motion.trail;
+        if !(self.is_tracking() && self.tracker_running && trail.is_quiet()) {
+            return None;
+        }
+        let (held, bbox) = trail.silent_at(pts)?;
+        Some((bbox, secs(pts) - secs(held)))
     }
 
     /// Association evidence for a box observed at `pts`: its IoU with the

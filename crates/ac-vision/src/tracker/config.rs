@@ -5,6 +5,10 @@
 //! distances are pixels at the pyramid level a subject is matched on, which
 //! keeps them independent of both source resolution and subject size.
 //!
+//! `still_steps` and `still_travel` are the two numbers of the rule that
+//! takes a picture which does not change for scenery (the tracker's module
+//! docs, "Trust").
+//!
 //! `history_s` and `catch_up_steps` shape the catch-up of a subject that is
 //! started on an old frame (see the tracker's module docs). The memory costs
 //! one byte per working pixel per remembered frame (6 MB for 2.5 s of
@@ -76,6 +80,15 @@ pub struct TemplateTrackerConfig {
     /// Most remembered frames a late subject is walked through before it
     /// steps onto the newest frame. `0` takes the single step.
     pub catch_up_steps: u32,
+    /// Trusted steps in a row, with the box standing and one score, from
+    /// which on a mediocre fit is taken for scenery and reported uncertain
+    /// (the tracker's module docs, "Trust"). `0` switches the rule off.
+    pub still_steps: u32,
+    /// How far the box must have moved in the second before such a run
+    /// began, in box widths, the lengths of its steps added up. `0` asks
+    /// for no movement: then a thing that was still all along and fits
+    /// only fairly is taken for scenery as well.
+    pub still_travel: f64,
 }
 
 impl Default for TemplateTrackerConfig {
@@ -101,6 +114,8 @@ impl Default for TemplateTrackerConfig {
             min_box_px: 4.0,
             history_s: 2.5,
             catch_up_steps: 12,
+            still_steps: 8,
+            still_travel: 0.5,
         }
     }
 }
@@ -123,7 +138,7 @@ impl TemplateTrackerConfig {
     pub fn validate(&self) -> Result<(), VisionError> {
         let unit = |v: f32| (0.0..=1.0).contains(&v);
         let unit64 = |v: f64| (0.0..=1.0).contains(&v);
-        let checks: [(bool, &str); 16] = [
+        let checks: [(bool, &str); 17] = [
             (self.work_width >= 16, "work_width must be at least 16"),
             (
                 (4..=128).contains(&self.template_size),
@@ -184,6 +199,10 @@ impl TemplateTrackerConfig {
             (
                 self.catch_up_steps <= MAX_CATCH_UP_STEPS,
                 "catch_up_steps must be <= 64",
+            ),
+            (
+                self.still_travel.is_finite() && self.still_travel >= 0.0,
+                "still_travel must be >= 0",
             ),
         ];
         match checks.iter().find(|(ok, _)| !ok) {

@@ -28,11 +28,59 @@
 //! (a tracker that was restarted on an old frame reports again only once
 //! it has caught up).
 //!
+//! # Silence
+//!
+//! A tracker reports on every frame, and on some of them it is not sure:
+//! it gives a box it does not vouch for, which moves nothing. Between two
+//! boxes of a trail there can so be frames on which the tracker had
+//! nothing to say, and a late answer about one of them must not be
+//! compared with the straight line between the boxes around it: the box
+//! after the silence is where the tracker found something again, which
+//! need not be the subject, and the line towards it is a place the
+//! subject never was. What is known on such a frame is where the subject
+//! was last held and how long before ([`Trail::silent_at`]). The caller
+//! decides what that is worth ([`crate::associate`], re-identification).
+//!
+//! A gap without a word is another matter: a tracker restarted on an old
+//! frame says nothing until it has caught up, and frames a full mailbox
+//! skipped were never looked at. Nobody was unsure on those, and the
+//! line between the boxes around them stands.
+//!
+//! # Taken back
+//!
+//! A tracker can also find out late. The piece of stage its subject
+//! walked away from passes as the subject for a quarter of a second,
+//! until the tracker sees that the picture there never changes; then it
+//! says so, and since which frame it has been reporting that picture
+//! ([`crate::TrackObservation::unsure_since`]). The boxes of those frames
+//! were reported in good faith and moved the subject; they are forgotten
+//! here ([`Trail::quiet_since`]), and the silence begins with the first
+//! of them, as if the tracker had been unsure from then on. A late answer
+//! about one of those frames then finds what it would have found had the
+//! tracker known at once: the last box it held the subject in, and how
+//! long before. (For as long as the subject is tracking, that is:
+//! re-identification's limits say what is left of it once it is lost.)
+//!
+//! What a detection has borne out is not the tracker's to take back: no
+//! box of the anchor's frame or before it goes, whatever the tracker
+//! names. Nor is the past rewritten beyond the trail: the subject's
+//! current box and the time it was last seen stay as they were, so a
+//! tracker that takes back a second on a subject that is right there
+//! costs that subject nothing.
+//!
 //! # Invariants
 //!
 //! * A trail is never empty, and its PTS ascend strictly. A box for the
 //!   newest PTS again replaces the one kept; a box for an older PTS is
 //!   ignored, because the past is not rewritten.
+//! * A silence begins after the newest box and ends with the next one:
+//!   each box knows the first frame after it on which the tracker was
+//!   unsure, if there was one before the next box. Silence reported for a
+//!   frame at or before the newest box is ignored, like a box for one.
+//! * Taking boxes back removes boxes from the newest end only, never the
+//!   oldest one kept and never one of the frame it is told to keep or of
+//!   an earlier frame. The silence it leaves begins no later than one
+//!   that already ran.
 //! * [`Trail::at`] answers for every PTS up to the newest box and for
 //!   none after it: what comes after the newest box is a prediction, and
 //!   that is the caller's business ([`crate::record`], "Motion model").
@@ -57,12 +105,25 @@ pub(crate) const SPAN: Duration = Duration::from_secs(4);
 /// early, and an answer about it is compared with the oldest box kept.
 pub(crate) const MAX_BOXES: usize = 256;
 
+/// One box of a trail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    /// PTS of the frame the box was observed on.
+    pts: Duration,
+    /// The box.
+    bbox: Rect,
+    /// PTS of the first frame after this one on which the tracker was
+    /// unsure, when there was one before the next box (module docs,
+    /// "Silence").
+    quiet_from: Option<Duration>,
+}
+
 /// The boxes a subject had lately, each with the PTS of the frame it was
 /// observed on; see the module docs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trail {
-    /// `(pts, box)` in strictly ascending PTS order; never empty.
-    boxes: VecDeque<(Duration, Rect)>,
+    /// In strictly ascending PTS order; never empty.
+    boxes: VecDeque<Seen>,
 }
 
 /// The box a fraction `f` of the way from `a` to `b`.
@@ -80,8 +141,13 @@ impl Trail {
     /// A trail that begins with `bbox` on the frame at `pts`: nothing is
     /// known of the subject before.
     pub(crate) fn starting(pts: Duration, bbox: Rect) -> Self {
+        let first = Seen {
+            pts,
+            bbox,
+            quiet_from: None,
+        };
         Self {
-            boxes: VecDeque::from([(pts, bbox)]),
+            boxes: VecDeque::from([first]),
         }
     }
 
@@ -89,12 +155,16 @@ impl Trail {
     /// forgets what is older than the span or more than the bound.
     pub(crate) fn push(&mut self, pts: Duration, bbox: Rect) {
         match self.boxes.back_mut() {
-            Some(newest) if pts < newest.0 => return,
-            Some(newest) if pts == newest.0 => newest.1 = bbox,
-            _ => self.boxes.push_back((pts, bbox)),
+            Some(newest) if pts < newest.pts => return,
+            Some(newest) if pts == newest.pts => newest.bbox = bbox,
+            _ => self.boxes.push_back(Seen {
+                pts,
+                bbox,
+                quiet_from: None,
+            }),
         }
         let start = pts.saturating_sub(SPAN);
-        while self.boxes.len() > 1 && self.boxes[1].0 <= start {
+        while self.boxes.len() > 1 && self.boxes[1].pts <= start {
             self.boxes.pop_front();
         }
         while self.boxes.len() > MAX_BOXES {
@@ -102,19 +172,77 @@ impl Trail {
         }
     }
 
+    /// Remembers that the tracker was unsure of the subject on the frame
+    /// at `pts`: a silence begins there, unless one already runs. A frame
+    /// at or before the newest box is ignored.
+    pub(crate) fn quiet(&mut self, pts: Duration) {
+        if let Some(newest) = self.boxes.back_mut()
+            && pts > newest.pts
+            && newest.quiet_from.is_none()
+        {
+            newest.quiet_from = Some(pts);
+        }
+    }
+
+    /// Takes back what the tracker reported from the frame at `since` on,
+    /// on its own word, given on the frame at `pts` (module docs, "Taken
+    /// back"): the boxes of those frames are forgotten, and a silence
+    /// begins with the first of them, unless one already runs from an
+    /// earlier frame. Boxes of the frame at `kept` and before stay
+    /// whatever `since` says, and so does the oldest box: a trail is
+    /// never empty. With nothing to take back this is [`Self::quiet`].
+    pub(crate) fn quiet_since(&mut self, since: Duration, kept: Duration, pts: Duration) {
+        let taken = |b: &Seen| b.pts >= since && b.pts > kept;
+        let mut from = pts;
+        while self.boxes.len() > 1 && self.boxes.back().is_some_and(taken) {
+            if let Some(gone) = self.boxes.pop_back() {
+                from = gone.pts;
+            }
+        }
+        let Some(newest) = self.boxes.back_mut() else {
+            return;
+        };
+        // The tracker's own word for where the silence begins, where the
+        // box before it is still there to say what was held.
+        if since > newest.pts {
+            from = from.min(since);
+        }
+        if from > newest.pts {
+            newest.quiet_from = Some(newest.quiet_from.map_or(from, |was| was.min(from)));
+        }
+    }
+
+    /// True when the tracker has been unsure of the subject since its
+    /// newest box.
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.boxes.back().is_some_and(|b| b.quiet_from.is_some())
+    }
+
     /// Where the box was on the frame at `pts`, or `None` when that is
     /// after the newest box kept.
     pub(crate) fn at(&self, pts: Duration) -> Option<Rect> {
-        let after = self.boxes.partition_point(|&(at, _)| at < pts);
-        let &(t1, b1) = self.boxes.get(after)?;
+        let after = self.boxes.partition_point(|b| b.pts < pts);
+        let b1 = self.boxes.get(after)?;
         let before = after.checked_sub(1).and_then(|i| self.boxes.get(i));
-        let Some(&(t0, b0)) = before.filter(|_| t1 > pts) else {
+        let Some(b0) = before.filter(|_| b1.pts > pts) else {
             // The tracker reported on this very frame, or nothing older
             // is kept.
-            return Some(b1);
+            return Some(b1.bbox);
         };
-        let f = (pts - t0).as_secs_f64() / (t1 - t0).as_secs_f64();
-        Some(between(&b0, &b1, f))
+        let f = (pts - b0.pts).as_secs_f64() / (b1.pts - b0.pts).as_secs_f64();
+        Some(between(&b0.bbox, &b1.bbox, f))
+    }
+
+    /// When the tracker was unsure of the subject on the frame at `pts`:
+    /// the PTS and the box of the last frame before on which it held the
+    /// subject (module docs, "Silence"). `None` when the frame has a box,
+    /// when nobody was unsure on it, and for a frame before the oldest box
+    /// kept.
+    pub(crate) fn silent_at(&self, pts: Duration) -> Option<(Duration, Rect)> {
+        let after = self.boxes.partition_point(|b| b.pts <= pts);
+        let held = self.boxes.get(after.checked_sub(1)?)?;
+        let quiet = held.quiet_from.is_some_and(|from| from <= pts);
+        quiet.then_some((held.pts, held.bbox))
     }
 
     /// How many boxes are kept.
@@ -125,116 +253,4 @@ impl Trail {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `s` seconds of media time.
-    fn at(s: f64) -> Duration {
-        Duration::from_secs_f64(s)
-    }
-
-    /// A box 0.1 wide and 0.2 high whose left edge is at `x`.
-    fn boxed(x: f64) -> Rect {
-        Rect::new(x, 0.4, 0.1, 0.2)
-    }
-
-    /// Someone who walks right at 0.1 a second for a second, a frame every
-    /// tenth of it, and then stands.
-    fn walked_and_stood() -> Trail {
-        let mut trail = Trail::starting(Duration::ZERO, boxed(0.1));
-        for n in 1..=20u32 {
-            let s = f64::from(n) / 10.0;
-            trail.push(at(s), boxed(0.1 + 0.1 * s.min(1.0)));
-        }
-        trail
-    }
-
-    #[test]
-    fn a_frame_the_tracker_reported_on_gives_its_box() {
-        let trail = walked_and_stood();
-        assert_eq!(trail.at(at(0.5)), Some(boxed(0.1 + 0.1 * 0.5)));
-        assert_eq!(trail.at(at(2.0)), Some(boxed(0.2)));
-        assert_eq!(trail.at(Duration::ZERO), Some(boxed(0.1)));
-    }
-
-    #[test]
-    fn a_frame_between_two_reports_lies_on_the_line_between_them() {
-        let mut trail = Trail::starting(at(1.0), Rect::new(0.1, 0.4, 0.1, 0.2));
-        trail.push(at(2.0), Rect::new(0.3, 0.5, 0.2, 0.4));
-        let mid = trail.at(at(1.25)).unwrap();
-        for (got, want) in [(mid.x, 0.15), (mid.y, 0.425), (mid.w, 0.125), (mid.h, 0.25)] {
-            assert!((got - want).abs() < 1e-9, "{mid:?}");
-        }
-    }
-
-    /// The case the guess got wrong: they stopped, and the answer is about
-    /// a frame on which they still walked.
-    #[test]
-    fn whoever_stopped_since_the_frame_is_where_they_were_on_it() {
-        let trail = walked_and_stood();
-        let was = trail.at(at(0.75)).unwrap();
-        assert!((was.x - 0.175).abs() < 1e-9, "{was:?}");
-    }
-
-    #[test]
-    fn nothing_is_known_after_the_newest_box_and_the_oldest_stands_for_before() {
-        let mut trail = Trail::starting(at(1.0), boxed(0.1));
-        trail.push(at(2.0), boxed(0.3));
-        assert_eq!(trail.at(at(2.001)), None);
-        assert_eq!(trail.at(at(0.5)), Some(boxed(0.1)));
-        assert_eq!(trail.at(Duration::ZERO), Some(boxed(0.1)));
-    }
-
-    #[test]
-    fn the_newest_frame_again_replaces_its_box_and_an_older_one_is_ignored() {
-        let mut trail = Trail::starting(at(1.0), boxed(0.1));
-        trail.push(at(2.0), boxed(0.3));
-        trail.push(at(2.0), boxed(0.5));
-        assert_eq!((trail.len(), trail.at(at(2.0))), (2, Some(boxed(0.5))));
-        trail.push(at(1.5), boxed(0.9));
-        assert_eq!(trail.len(), 2);
-        let mid = trail.at(at(1.5)).unwrap();
-        assert!((mid.x - 0.3).abs() < 1e-9, "{mid:?}");
-    }
-
-    #[test]
-    fn boxes_older_than_the_span_are_forgotten_but_for_one() {
-        let mut trail = Trail::starting(Duration::ZERO, boxed(0.0));
-        for n in 1..=100u32 {
-            trail.push(at(f64::from(n) / 10.0), boxed(f64::from(n) / 1000.0));
-        }
-        // Ten seconds went by at ten frames a second: the span from 6.0 s
-        // on is kept whole, 41 boxes with the one at its start.
-        assert_eq!(trail.len(), 41);
-        assert_eq!(trail.at(at(6.0)), Some(boxed(0.06)));
-        // Before the span the oldest box kept stands for all that was.
-        assert_eq!(trail.at(at(3.0)), Some(boxed(0.06)));
-        let inside = trail.at(at(6.05)).unwrap();
-        assert!((inside.x - 0.0605).abs() < 1e-9, "{inside:?}");
-        // A span that starts between two boxes keeps the one before its
-        // start: the time in between still lies between two boxes.
-        trail.push(at(10.05), boxed(0.1));
-        assert_eq!(trail.len(), 42);
-        let inside = trail.at(at(6.05)).unwrap();
-        assert!((inside.x - 0.0605).abs() < 1e-9, "{inside:?}");
-    }
-
-    #[test]
-    fn the_number_of_boxes_is_bounded_at_any_frame_rate() {
-        let mut trail = Trail::starting(Duration::ZERO, boxed(0.0));
-        for n in 1..=2000u64 {
-            trail.push(Duration::from_millis(n), boxed(0.0));
-        }
-        assert_eq!(trail.len(), MAX_BOXES);
-        assert_eq!(trail.at(Duration::from_millis(2000)), Some(boxed(0.0)));
-        assert_eq!(trail.at(Duration::from_millis(2001)), None);
-    }
-
-    #[test]
-    fn a_trail_of_one_box_answers_with_it_up_to_its_frame() {
-        let trail = Trail::starting(at(1.0), boxed(0.1));
-        assert_eq!(trail.at(at(1.0)), Some(boxed(0.1)));
-        assert_eq!(trail.at(at(0.2)), Some(boxed(0.1)));
-        assert_eq!(trail.at(at(1.5)), None);
-    }
-}
+mod tests;

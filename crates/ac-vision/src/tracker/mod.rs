@@ -47,6 +47,15 @@
 //! `update_score` and the box is fully inside the frame, so occluders and the
 //! frame border are not learned. The tracker never drops a subject by itself.
 //!
+//! One more match is uncertain: a fit at the subject's own place that has
+//! shown one picture for a while. The place where a subject was last known
+//! to be needs only `accept_score`, and a picture a few pixels wide fits
+//! the stage its subject walked away from as well as that. Scenery gives
+//! itself away by not changing: a box that had been moving and then stands
+//! with one mediocre score for `still_steps` steps is reported uncertain,
+//! and the report says from which frame on the tracker takes back what it
+//! reported ([`TrackObservation::unsure_since`]; [`still`]).
+//!
 //! # Starting on an old frame
 //!
 //! A detector's box is true on the frame the detector looked at, which is
@@ -153,12 +162,14 @@ use crate::ncc::{Pyramid, Template};
 
 mod config;
 mod history;
+mod still;
 #[cfg(test)]
 mod tests;
 mod track;
 
 pub use config::TemplateTrackerConfig;
 use history::{FrameKey, History};
+use still::Still;
 #[cfg(test)]
 use track::{Place, contend, interval};
 use track::{Reach, Reference, Track, canonical_size, level_for, step};
@@ -236,6 +247,7 @@ impl TemplateTracker {
                 id,
                 bbox: t.visible_box(),
                 confidence: t.confidence,
+                unsure_since: t.unsure_since,
             })
             .collect()
     }
@@ -403,6 +415,8 @@ impl Tracker for TemplateTracker {
                     pyramid: pyramid.clone(),
                     center,
                 },
+                still: Still::starting(center, frame.pts),
+                unsure_since: None,
             },
         );
         self.source = Some(frame.source.clone());

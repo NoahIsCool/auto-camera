@@ -13,6 +13,9 @@
 //! * one look takes nobody's slot: a detection batch displaces a subject,
 //!   or evicts a lost one that is still expected back, only for a thing
 //!   an earlier batch had seen, whose subject is confirmed from the start;
+//!   and a batch evicts a subject that was tracking only when it lost it
+//!   on one of the two roads a batch has for that: for want of a second
+//!   look, or as a double that an earlier batch had marked;
 //! * the store never exceeds its capacity: a detection batch never takes
 //!   the slots in use above `max_subjects` (nor above what the operator
 //!   left them at), at most `max_subjects` subjects are set aside after a
@@ -80,6 +83,16 @@ enum Op {
     RemoveQuery(usize),
     /// The engine could not start a subject's tracker.
     TrackerFailed(u32),
+    /// A subject's tracker is unsure at the current time, and takes back
+    /// what it reported in the last `back_ms`.
+    TakeBack {
+        /// Clock advance before the call.
+        advance_ms: u64,
+        /// The subject.
+        id: u32,
+        /// How far back the tracker takes its boxes.
+        back_ms: u64,
+    },
 }
 
 /// A box on a coarse grid so that random boxes often overlap.
@@ -154,6 +167,7 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
                     id: SubjectId(id),
                     bbox: cell(c, j),
                     confidence,
+                    unsure_since: None,
                 })
                 .collect();
             store.ingest_tracks(ms(model.now), &obs)
@@ -194,7 +208,45 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
             }
             Vec::new()
         }
+        Op::TakeBack {
+            advance_ms,
+            id,
+            back_ms,
+        } => {
+            model.now += advance_ms;
+            let ob = TrackObservation {
+                id: SubjectId(*id),
+                bbox: cell(0, 0),
+                confidence: 0.2,
+                unsure_since: Some(ms(model.now.saturating_sub(*back_ms))),
+            };
+            store.ingest_tracks(ms(model.now), &[ob])
+        }
     }
+}
+
+/// Strategy for one operation of a stage whose trackers also take boxes
+/// back: [`op`], and now and then a tracker that says since when it has
+/// been unsure. (A strategy of its own, so that the cases recorded for
+/// [`op`] in the regressions file stay the cases they were.)
+fn op_or_take_back() -> impl Strategy<Value = Op> {
+    let take_back =
+        (0u64..200, 1u32..12, 0u64..3_000).prop_map(|(advance_ms, id, back_ms)| Op::TakeBack {
+            advance_ms,
+            id,
+            back_ms,
+        });
+    prop_oneof![6 => op(), 1 => take_back]
+}
+
+/// The PTS of the frame a detection batch `op` is about, at the model's
+/// time; the model's time for any other call.
+fn batch_pts(model: &Model, op: &Op) -> Duration {
+    let lag_ms = match op {
+        Op::Detect { lag_ms, .. } => *lag_ms,
+        _ => 0,
+    };
+    Duration::from_millis(model.now.saturating_sub(lag_ms))
 }
 
 /// Checks the `events` that `op` returned against the model and the store
@@ -229,10 +281,16 @@ fn check(
                             !rec.subject.pinned && !rec.hidden,
                             "retained {id:?} retired"
                         );
-                        // Lost before the batch, or by it for want of a
-                        // second look.
+                        // Lost before the batch, or by it: for want of a
+                        // second look, or as the double of a subject that
+                        // looks a second apart have both found in its
+                        // place.
+                        let unconfirmed = rec.is_untracked() && !rec.confirmed;
+                        let double = rec.shadowed_since().is_some_and(|since| {
+                            batch_pts(model, op) >= since + store.config().lost_after
+                        });
                         prop_assert!(
-                            !rec.is_tracking() || (rec.is_untracked() && !rec.confirmed),
+                            !rec.is_tracking() || unconfirmed || double,
                             "{id:?} was not lost"
                         );
                     }
@@ -282,7 +340,7 @@ fn check(
         let aside = store.records().filter(|r| r.is_set_aside()).count();
         prop_assert!(aside <= cap, "{aside} set aside");
     }
-    if let Op::Detect { lag_ms, .. } = op {
+    if let Op::Detect { .. } = op {
         // Admission fills free slots and replaces; it never adds beyond.
         let allowed = cap.max(before.slots_used());
         prop_assert!(
@@ -293,12 +351,13 @@ fn check(
         // One look takes nobody's slot: for every subject the batch
         // displaced, and every lost one it evicted while that was still
         // expected back, it admitted one for a thing seen before.
-        let pts = Duration::from_millis(model.now.saturating_sub(*lag_ms));
+        let pts = batch_pts(model, op);
         let grace = store.config().reidentify_within;
         let kept = |id: SubjectId| {
             let rec = before.record(id).expect("retired subject was live");
             let expected = |since: Duration| pts.saturating_sub(since) < grace;
-            rec.confirmed && rec.lost_since.is_some_and(expected)
+            // One the batch itself lost has been lost for no time at all.
+            rec.confirmed && (rec.is_tracking() || rec.lost_since.is_some_and(expected))
         };
         let taken = events.iter().filter(|e| match **e {
             StoreEvent::Retired { id, reason } => match reason {
@@ -358,6 +417,29 @@ proptest! {
         let mut replay_model = Model::default();
         for (op, events) in ops.iter().zip(&log) {
             prop_assert_eq!(&apply(&mut replay, &mut replay_model, op), events);
+        }
+    }
+
+    /// The same invariants on a stage whose trackers take boxes back: a
+    /// tracker's second thoughts move nothing, emit nothing, and never
+    /// make, lose or revive a subject by themselves.
+    #[test]
+    fn identity_invariants_hold_when_trackers_take_boxes_back(
+        ops in prop::collection::vec(op_or_take_back(), 1..80),
+    ) {
+        let mut store = fresh();
+        let mut model = Model::default();
+        for op in &ops {
+            let before = store.clone();
+            let events = apply(&mut store, &mut model, op);
+            if let Op::TakeBack { .. } = op {
+                prop_assert!(events.is_empty(), "{:?}", events);
+                let boxes = |s: &SubjectStore| -> Vec<_> {
+                    s.records().map(|r| (r.subject.clone(), r.last_seen)).collect()
+                };
+                prop_assert_eq!(boxes(&store), boxes(&before));
+            }
+            check(&store, &mut model, &before, op, &events)?;
         }
     }
 }
@@ -428,7 +510,7 @@ proptest! {
         // after the PTS of the next pass, which sees the entity unchanged.
         for frame in 1..=30 + lag_frames {
             let pts = Duration::from_secs_f64(f64::from(frame) / 30.0);
-            let ob = TrackObservation { id, bbox: tracked, confidence: 0.9 };
+            let ob: TrackObservation = (id, tracked, 0.9).into();
             store.ingest_tracks(pts, &[ob]);
         }
         let ev = store.ingest_detections(Duration::from_secs(1), &boxes_of_the_entity(&pass));

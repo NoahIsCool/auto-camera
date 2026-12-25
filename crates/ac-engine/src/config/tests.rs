@@ -69,6 +69,26 @@ fn the_tracker_remembers_as_far_back_as_the_oldest_answer_applied() {
 }
 
 #[test]
+fn the_still_picture_rule_is_tuned_and_switched_off_in_the_tracker_table() {
+    let c = StudioConfig::parse(MINIMAL, false).unwrap();
+    assert_eq!(c.tracker.still_steps, 8, "the tracker's own default");
+    assert_eq!(c.tracker.still_travel, 0.5, "the tracker's own default");
+    let tuned = format!("{MINIMAL}\n[tracker]\nstill_steps = 12\nstill_travel = 0.25\n");
+    let c = StudioConfig::parse(&tuned, false).unwrap();
+    c.validate().unwrap();
+    assert_eq!(c.tracker_config().still_steps, 12);
+    assert_eq!(c.tracker_config().still_travel, 0.25);
+    // Zero steps switch the rule off; zero travel asks for no movement.
+    let off = format!("{MINIMAL}\n[tracker]\nstill_steps = 0\nstill_travel = 0\n");
+    let c = StudioConfig::parse(&off, false).unwrap();
+    c.validate().unwrap();
+    assert_eq!(c.tracker_config().still_steps, 0);
+    let bad = format!("{MINIMAL}\n[tracker]\nstill_travel = -1\n");
+    let problems = StudioConfig::parse(&bad, false).unwrap().validate();
+    assert!(problems.unwrap_err().to_string().contains("still_travel"));
+}
+
+#[test]
 fn full_config_parses_every_section() {
     let text = r#"
 [[sources]]

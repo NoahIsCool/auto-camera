@@ -69,7 +69,10 @@
 //! * [`step`] always advances the subject's frame number and time to the
 //!   frame it was given, whether or not the match was trusted.
 //! * A match moves the box only when it is at least `accept_score` and not
-//!   uncertain; otherwise the box coasts on its decaying velocity.
+//!   uncertain; otherwise the box coasts on its decaying velocity. A match
+//!   that would move it and is taken for scenery ([`super::still`]) is
+//!   uncertain like any other, and the step says since when
+//!   ([`Track::unsure_since`]).
 //! * The appearance template learns only from a match of at least
 //!   `update_score` whose box lies fully inside the frame.
 //! * The [`Reference`] is the frame and the place of the start or of the
@@ -83,6 +86,7 @@ use std::time::Duration;
 use ac_core::{Point, Rect};
 
 use super::TemplateTrackerConfig;
+use super::still::{Seen, Still};
 use crate::boxes::clamp_box;
 use crate::image::GrayImage;
 use crate::ncc::{Level, Peak, Pyramid, ScoreMap, Template};
@@ -159,6 +163,13 @@ pub(super) struct Track {
     pub pts: Duration,
     /// The frame and place the subject was last known on.
     pub reference: Reference,
+    /// How the box has moved lately and for how long its picture has been
+    /// the same: what tells scenery from the subject ([`super::still`]).
+    pub still: Still,
+    /// Set by a step whose match was taken for scenery: the PTS of the
+    /// frame from which on the tracker, looking back, did not hold the
+    /// subject. `None` after every other step.
+    pub unsure_since: Option<Duration>,
 }
 
 impl Track {
@@ -390,7 +401,9 @@ fn match_on_level(
 
 /// Advances `track` to the frame described by `pyramid`, `seq` and `pts`,
 /// searching as far as `reach` says. A step that moves the box makes the
-/// frame the subject's [`Reference`].
+/// frame the subject's [`Reference`]. A match that would move it but shows
+/// the picture the box has shown for a while, unchanged, is scenery: the
+/// step coasts like an uncertain one ([`super::still`]).
 pub(super) fn step(
     config: &TemplateTrackerConfig,
     track: &mut Track,
@@ -430,6 +443,28 @@ pub(super) fn step(
         (bw, bh),
         search,
     );
+    track.unsure_since = None;
+    let found = found.map(|m| {
+        if m.score < config.accept_score || m.ambiguous {
+            return m;
+        }
+        let seen = Seen {
+            from: track.center,
+            center: Point {
+                x: (m.cx / lw).clamp(0.0, 1.0),
+                y: (m.cy / lh).clamp(0.0, 1.0),
+            },
+            score: m.score,
+            pts,
+            level: (lw, lh),
+            width: bw,
+        };
+        track.unsure_since = track.still.judge(config, seen);
+        Match {
+            ambiguous: track.unsure_since.is_some(),
+            ..m
+        }
+    });
     match found {
         Some(m) if m.score >= config.accept_score && !m.ambiguous => {
             let center = Point {

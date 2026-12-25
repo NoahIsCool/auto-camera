@@ -227,7 +227,12 @@ impl SourceVision {
         for o in self.tracker.update(frame) {
             self.confidence.insert(o.id, o.confidence);
             if self.vouched(o.id) {
-                observations.push((o.id, o.bbox, o.confidence).into());
+                observations.push(ac_subjects::TrackObservation {
+                    id: o.id,
+                    bbox: o.bbox,
+                    confidence: o.confidence,
+                    unsure_since: o.unsure_since,
+                });
             } else {
                 self.stats.unvouched_observations += 1;
             }
