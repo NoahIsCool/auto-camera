@@ -3,11 +3,13 @@
 //! the blocks' timestamps. A fresh pacer takes audio beyond the target for
 //! audio from before its session ([`start`]), so the cases about a lead or
 //! a burst later in a show begin with a pacer whose audio has started
-//! ([`started`]).
+//! ([`started`]). The lines that the rules about silence owed and credit
+//! draw, to the frame and to the tick, are in [`debt`].
 
 use super::*;
 use ac_core::SourceId;
 
+mod debt;
 mod start;
 
 /// Sample rate of the tests.
