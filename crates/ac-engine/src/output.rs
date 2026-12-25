@@ -152,6 +152,10 @@ pub struct OutputController {
     encoder: Option<ProgramEncoder>,
     /// Program audio pacing for the running session.
     pacer: Option<AudioPacer>,
+    /// How far behind its due time the latest tick took its audio: what a
+    /// session that begins on the next tick starts short by
+    /// ([`AudioPacer::starts_short_by`]).
+    taken_late: Duration,
     /// The session's sound offset where it holds the pictures back
     /// ([`delay`]), from the encoder's start.
     picture: PictureDelay,
@@ -228,6 +232,7 @@ impl OutputController {
             session: 0,
             encoder: None,
             pacer: None,
+            taken_late: Duration::ZERO,
             picture: PictureDelay::new(0),
             sound: SoundPath::default(),
             audio: None,
@@ -468,6 +473,11 @@ impl OutputController {
                     self.record_path = encoder.config().record_path.clone();
                     self.recording_failed = recording_lost;
                     self.encoder = Some(encoder);
+                    // The next audio pushed is the session's first, and
+                    // the tick before took its own this late.
+                    if let Some(pacer) = &mut self.pacer {
+                        pacer.starts_short_by(self.taken_late);
+                    }
                     self.running_since = self.ticks;
                     if self.stop_after_start {
                         self.state = OutputState::Stopping;

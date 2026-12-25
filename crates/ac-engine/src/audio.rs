@@ -77,6 +77,49 @@
 //!   that started more than about half the slack behind the target is
 //!   aligned to the target by a gap and its recovery, as by a resume: the
 //!   cut stops there.
+//! * **Starting.** The formula takes the session's first audio for the
+//!   audio of its first frame, and a bad start breaks that either way,
+//!   for the rest of the show:
+//!   * *Short.* The audio the tick before the session took is not the
+//!     session's (with no encoder running it is thrown away), and a tick
+//!     takes its audio some time after it is due (`D`, above): that tick
+//!     took, with its own share, the first `D` of the session's audio. The
+//!     session's first audio comes short by as much, within the slack no
+//!     gap is filled, and nothing later says that audio is missing: the
+//!     sound plays that much early, by up to the slack when that tick ran
+//!     late. The engine knows that `D` and says so
+//!     ([`AudioPacer::starts_short_by`]): when it is more than
+//!     [`RECOVERY_TOLERANCE`], the session begins with silence of that
+//!     length. The silence is not owed: no backlog exists for it.
+//!   * *Over.* A source that is late when the output starts (a decoder
+//!     that is still starting, a stall) delivers, with its backlog, the
+//!     audio it owed from before the session's first frame. No silence
+//!     was inserted for that audio, so cutting the silence owed leaves it
+//!     in, and the limit on bursts leaves the program up to `max_lead`
+//!     late. A source on time has made `target + D` by any tick, so more
+//!     than that, before the session has pushed a lead of its own, is
+//!     older than the session. So until the session's audio has started,
+//!     audio still more than [`RECOVERY_TOLERANCE`] beyond `target + D`
+//!     once the silence owed is repaid is cut down to it, oldest first
+//!     and to the frame: the newest audio lands on the tick's own time.
+//!     The start is over at the first tick that brings audio of which
+//!     nothing is cut, with no silence owed: at once for a source on
+//!     time. After a cut during the start, to repay silence or of older
+//!     audio, the backlog may still be arriving, and the start is over
+//!     [`RECOVERY_WINDOW`] after the latest one instead: a backlog that
+//!     comes slowly is cut each time it passes the tolerance.
+//!
+//!   Two starts are not covered. A source late by less than the slack, so
+//!   that no silence went in, whose backlog then comes more slowly than
+//!   the tolerance a tick: its first audio looks on time, and what it
+//!   brings from before the session stays in, within `max_lead` as
+//!   before. And the silence a drift corrector puts in for a timestamp
+//!   that strays ([`crate::program_audio`]) is not told from older audio
+//!   while the start lasts: it is cut, and once the corrector has taken
+//!   its silence out again the audio plays early by the stray, which is
+//!   within the slack. (A stray that began just before the session and is
+//!   taken back during it does the same without this rule: its silence
+//!   was thrown away with the audio before the session.)
 //! * **Bursts.** Otherwise, whole blocks that would put the lead above
 //!   `max_lead` are dropped, oldest first, so the newest audio is always
 //!   kept and no burst can leave audio more than `max_lead` late. Whole
@@ -159,11 +202,12 @@ pub enum PacedAudio {
 pub struct AudioPacerStats {
     /// Sample frames of source audio pushed.
     pub pushed: u64,
-    /// Sample frames of silence pushed: gaps filled, and credit given
-    /// back.
+    /// Sample frames of silence pushed: what a session began short by,
+    /// gaps filled, and credit given back.
     pub silence: u64,
     /// Sample frames of source audio dropped: late backlog cut to repay
-    /// silence, and bursts beyond the lead limit.
+    /// silence, audio from before the session's first frame, and bursts
+    /// beyond the lead limit.
     pub dropped: u64,
     /// Blocks dropped because their format did not match.
     pub mismatched_blocks: u64,
@@ -171,6 +215,20 @@ pub struct AudioPacerStats {
     /// milliseconds: positive while audio runs ahead (and, on a tick the
     /// engine ran late, by its lateness too).
     pub lead_ms: i64,
+}
+
+/// How far a session's audio has got in starting; see *Starting* in the
+/// module docs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// No audio has come yet of which nothing was cut with no silence
+    /// owed: audio beyond the target is older than the session.
+    Open,
+    /// Late audio was cut during the start, and more of its backlog may
+    /// come: the start is over once the target has passed this one.
+    Late(u64),
+    /// The session's audio has started: the lead is its own.
+    Over,
 }
 
 /// Keeps program audio in step with program video; see the module docs.
@@ -200,6 +258,13 @@ pub struct AudioPacer {
     /// The latest tick inserted silence and had no audio: the next audio
     /// that arrives resumes the stream.
     starved: bool,
+    /// Whether the session's audio is still starting.
+    start: Start,
+    /// Sample frames of silence the session begins with and has not pushed
+    /// yet, in place of the audio the tick before it took (*Starting*).
+    short: u64,
+    /// Whether anything was planned yet: the session has begun.
+    begun: bool,
     /// Sample frames dropped beyond the lead limit and not yet given back
     /// as silence.
     credit: u64,
@@ -225,6 +290,9 @@ impl AudioPacer {
             owed_until: 0,
             repaying: 0,
             starved: false,
+            start: Start::Open,
+            short: 0,
+            begun: false,
             credit: 0,
             credit_until: 0,
             stats: AudioPacerStats::default(),
@@ -234,6 +302,19 @@ impl AudioPacer {
     /// The counters.
     pub fn stats(&self) -> AudioPacerStats {
         self.stats
+    }
+
+    /// Tells a pacer whose session has not begun that the tick before it
+    /// took the source's audio `late` after it was due: the session's
+    /// first audio is that much short, and beyond the tolerance the
+    /// session begins with silence in its place (*Starting* in the module
+    /// docs). The latest word counts; once the session has begun, none
+    /// does.
+    pub fn starts_short_by(&mut self, late: Duration) {
+        if !self.begun {
+            let short = frames_in(self.rate, late);
+            self.short = if short > self.tolerance { short } else { 0 };
+        }
     }
 
     /// Sample frames that belong with `video_frames` frames of video.
@@ -259,6 +340,9 @@ impl AudioPacer {
         if target > self.credit_until {
             self.credit = 0;
         }
+        if matches!(self.start, Start::Late(until) if target > until) {
+            self.start = Start::Over;
+        }
         let mut kept = Vec::with_capacity(blocks.len());
         for block in blocks {
             if block.sample_rate != self.rate || block.channels != self.channels {
@@ -267,11 +351,19 @@ impl AudioPacer {
                 kept.push(block);
             }
         }
+        let mut out = Vec::with_capacity(kept.len() + 2);
+        // A session that starts short begins with the silence that stands
+        // in for what it lacks.
+        self.begun = true;
+        if self.short > 0 {
+            out.push(PacedAudio::Silence(self.short));
+            self.stats.silence += self.short;
+            self.short = 0;
+        }
         let mut have = self.stats.pushed + self.stats.silence;
         let mut incoming: u64 = kept.iter().map(|b| b.frames() as u64).sum();
         let resuming = self.starved && incoming > 0;
         let tolerated = if resuming { 0 } else { self.slack };
-        let mut out = Vec::with_capacity(kept.len() + 1);
         if have + incoming + tolerated < target {
             // Silence for a gap gives back the credit first: only the rest
             // is owed by late audio.
@@ -310,6 +402,27 @@ impl AudioPacer {
                 self.owed -= n;
                 self.repaying = self.repaying.saturating_sub(n);
                 self.owed_until = target.saturating_add(self.recovery);
+                // A cut while the session's audio is starting says that a
+                // backlog is arriving (*Starting*).
+                if self.start != Start::Over {
+                    self.start = Start::Late(target.saturating_add(self.recovery));
+                }
+            }
+            // While the session's audio is starting, what is still beyond
+            // what a source on time has made by now (the target, and the
+            // engine's own lateness) is older than the session's first
+            // frame.
+            if incoming > 0 && self.start != Start::Over {
+                let on_time = target.saturating_add(frames_in(self.rate, behind));
+                let old = (have + incoming).saturating_sub(on_time).min(incoming);
+                if old > self.tolerance {
+                    cut_start(&mut kept, old);
+                    incoming -= old;
+                    self.stats.dropped += old;
+                    self.start = Start::Late(target.saturating_add(self.recovery));
+                } else if self.owed == 0 && self.start == Start::Open {
+                    self.start = Start::Over;
+                }
             }
             // Credit given back, all at once, where it leaves the lead
             // within half the limit.

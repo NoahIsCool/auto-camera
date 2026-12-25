@@ -1,7 +1,7 @@
 //! Helpers shared by the integration tests: scratch directories, process
 //! checks, synthetic media, ffprobe queries, a retrying `start`, and for
 //! the tests that stream, a loopback RTMP receiver and a feed that pushes
-//! frames on time.
+//! frames on time and counts the ones it could not ([`Feed::late`]).
 //!
 //! The receiver is a second ffmpeg (`-listen 1`) that accepts one
 //! publisher on `127.0.0.1` and throws away what it gets. A test binds a
@@ -198,11 +198,24 @@ pub fn free_port() -> u16 {
 
 /// Pushes program frames to an encoder on time, at its configured rate
 /// and size.
+///
+/// On time is the feed's intent, and the machine's to grant: a feed that
+/// is kept off the CPU for longer than a frame lasts pushes the frames it
+/// owes back to back when it runs again, faster than the program's rate,
+/// as the engine does with the ticks it fell behind by. The encoder's
+/// queue holds four frames, so such a burst can overflow it whatever
+/// ffmpeg does, and the encoder then drops and repeats as designed. The
+/// feed counts those frames ([`Feed::late`]), so that a test can tell
+/// drops the feed brought about itself from drops that mean ffmpeg did not
+/// take frames at the program's rate.
 pub struct Feed<'a> {
     /// The encoder.
     pub enc: &'a ProgramEncoder,
     /// Frames pushed so far.
     pub frames: u32,
+    /// Frames pushed more than one frame period after they were due, when
+    /// the next frame was due already: the feed had fallen behind.
+    pub late: u32,
     /// When the first frame was due.
     started: Instant,
     /// The picture of frame `index`: `(width, height, index)`.
@@ -221,21 +234,26 @@ impl<'a> Feed<'a> {
         Self {
             enc,
             frames: 0,
+            late: 0,
             started: Instant::now(),
             picture,
         }
     }
 
-    /// Waits until the next frame is due and pushes it; an error when
-    /// ffmpeg takes no more frames.
+    /// Waits until the next frame is due and pushes it, counting it as
+    /// late when that is more than a frame period after it was due; an
+    /// error when ffmpeg takes no more frames.
     pub fn push(&mut self) -> Result<(), OutputError> {
         let config = self.enc.config();
+        let period = Duration::from_secs_f64(1.0 / f64::from(config.fps));
         let due =
             self.started + Duration::from_secs_f64(f64::from(self.frames) / f64::from(config.fps));
         thread::sleep(due.saturating_duration_since(Instant::now()));
         let picture = (self.picture)(config.width, config.height, self.frames);
+        let late = Instant::now().saturating_duration_since(due) > period;
         self.enc.push_video(&picture)?;
         self.frames += 1;
+        self.late += u32::from(late);
         Ok(())
     }
 

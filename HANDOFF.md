@@ -113,6 +113,30 @@ none). What is built now:
   waits its half second; a term for activity (who moves or speaks); turns
   by subject rather than by shot.
 
+## Sound at the start of a session, 2026-12-25
+
+A show's sound could sit out of step with its picture from the first frame
+to the last, either way, with nothing later to correct it. Both are cured
+in the pacer (`crates/ac-engine/src/audio.rs`, "Starting"):
+
+- **Late.** A source that was late when the output started (a file's audio
+  decoder still starting, a stall) brought, with its backlog, audio from
+  before the session's first frame, and it stayed in up to the lead limit:
+  every beep of an end-to-end show whose audio decoder starts a second
+  late was 133 ms late. That audio is now cut, to the frame.
+- **Early.** On a busy machine the tick before the session's first took
+  its audio late, the session began that much short, and within the 100 ms
+  slack no silence made it up. The output controller now tells the pacer
+  how late that tick was, and beyond 20 ms the session begins with silence
+  of that length.
+- Not covered (the module docs say why): a source less than 100 ms late
+  whose backlog then trickles in, and a sound board's timestamp glitch
+  within about a tenth of a second of the output's start.
+- The end-to-end shows and the stalled-drive test no longer fail on a busy
+  machine for what the design allows there. They read the run's own counts
+  of late ticks and dropped frames, keep the exact claims for a run that
+  had its CPU, and bound the rest.
+
 ## Production pass, 2026-12-21 and 22
 
 Branch `claude/project-thread-ihvhfg`, one pull request against `main`
