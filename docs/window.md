@@ -233,8 +233,9 @@ Someone who walks gets their turn like someone who stands, and a subject
 the tracker doubts for a moment keeps its place in the queue. In Auto mode
 the director takes the suggestion when the shot on air has had its time,
 waits up to half a second if the suggested camera is still travelling to
-its subject or its subject is in doubt, and cuts back to the wide when the
-shot on air has lost its subject for half a second.
+its subject or its subject is in doubt, a little longer if a better shot
+is about to take the suggestion's place, and cuts back to the wide when
+the shot on air has lost its subject for half a second.
 
 ## Settle before take
 

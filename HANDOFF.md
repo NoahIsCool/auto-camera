@@ -45,27 +45,25 @@ none). What is built now:
   other frame cost its shot every turn.
 - **Settling** (`ac-director`): a due take waits up to 0.5 s while the
   suggested camera is short of settled (0.6). Settledness is in no score.
+- **Yielding** (`ac-director` `director/take.rs`, where the take rules
+  now live): a due take does not go to a suggestion that a shot of a
+  better tier leads; it waits for that shot, one hold (0.75 s) at most.
+  Before, a cut that fell due while a subject shot was a moment from
+  replacing the wide as the suggestion went to the wide, which was left
+  for that shot at its minimum dwell.
 - Tests: `ac-director` `director/turn_tests.rs`, `doubt_tests.rs`,
-  `rotation_proptests.rs` and the oracle in `proptests.rs`; `ac-engine`
-  `catalog/score/tests.rs`, `vision/tests/sure.rs`, `core/tests/turns.rs`
+  `rotation_proptests.rs` and the oracle in `proptests.rs`; for the take
+  rules `settle_tests.rs`, `take/tests.rs` and `take/proptests.rs`
+  (random stages, every tick a due take did not go on explained);
+  `ac-engine` `catalog/score/tests.rs`, `vision/tests/sure.rs`,
+  `core/tests/turns.rs`
   (a drawn stage with a real tracker: a walker and a stander share the
   air; in `turns/doubt.rs` the tracker blinks) and
   `core/tests/settle/director.rs`. Faults planted by hand in each rule
   fail a test (the pull request lists them).
 - Known limits, in the order they are to be cured. The module docs of
-  `turn.rs` state each (*Jump cuts*, *New shots*, *Few shots*).
-  1. **A shot that is a jump cut from every other good shot is never cut
-     to.** Three people side by side on one camera with one framing each:
-     the outer two alternate, the one in the middle has no turn, whatever
-     the priorities. With two framings each the six shots share evenly
-     (`turn_tests.rs`). To build: a jump cut bars a cut, not a turn.
-     Choose a turn-holder as the suggestion is chosen now, but among all
-     good shots; when it would be a jump cut from program, suggest a
-     bridge (the best eligible shot that is no jump cut from the
-     turn-holder, the wide if need be) and take the turn-holder next.
-     `director.rs` is near the size limit: the choice wants a module of
-     its own.
-  2. **Newcomers.** The fixed credit of one window is wrong at both ends:
+  `turn.rs` state each (*New shots*, *Jump cuts*, *Few shots*).
+  1. **Newcomers.** The fixed credit of one window is wrong at both ends:
      in a round shorter than the window a subject found again under new
      numbers has a turn per number, and on a full stage a person who
      walks on waits minutes (164 s among twelve shots in the Talk
@@ -77,7 +75,23 @@ none). What is built now:
      good for a few seconds, and leaves it under a lower line; a newcomer
      is credited with the longest wait among the good shots at its first
      sight; a newcomer whose picture was on air lately under another
-     number inherits that wait.
+     number inherits that wait; and a claim does not grow while its shot
+     is not good.
+  2. **A shot that is a jump cut from every other good shot is never cut
+     to.** Three people side by side on one camera with one framing each:
+     the outer two alternate, the one in the middle has no turn, whatever
+     the priorities. With two framings each the six shots share evenly
+     (`turn_tests.rs`). The cure is built and held back: a jump cut bars
+     a cut, not a turn; the barred shot with the largest claim is owed a
+     turn and is reached by way of the wide
+     (`/mnt/project-files/handover/ways-on-main-feb26b2-2026-12-25.patch`,
+     one commit on feb26b2). Replayed on the stage clips it changed
+     nothing where every subject has two framings. On the clip of people
+     walking on it put the wide on air more (11.3 % against 9.7 % over
+     nine replays each): a shot whose claim had grown while its subject
+     was lost (limit 1) was owed a turn, the wide went on air for it, and
+     the subject was lost again before the turn came. To merge once
+     limit 1 is cured, after the same replays.
   3. **The suggestion is chosen a turn ahead**, when the shot before it
      goes on air, so a heavier shot's faster-growing claim is read a turn
      early. On a small stage a priority level counts for less than the

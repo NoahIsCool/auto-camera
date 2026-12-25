@@ -168,7 +168,8 @@ pub struct DirectorConfig {
     /// by the factor `1 + δ`, a score by δ (see the [module docs](self)).
     pub margin: f32,
     /// How long the lead must hold before the suggestion changes, and before
-    /// Auto takes a suggestion that beats program.
+    /// Auto takes a suggestion that beats program. Also the longest a due
+    /// take waits for a shot of a better tier that leads its suggestion.
     pub hold: Duration,
     /// Weights of the score and of the turns.
     pub scoring: ScoreWeights,

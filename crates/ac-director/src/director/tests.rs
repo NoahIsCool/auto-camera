@@ -159,7 +159,10 @@ fn due_take_waits_for_suggestion_on_preview() {
     assert_eq!(decision.take, None);
     assert_eq!(decision.reason, Reason::AwaitingPreview);
     let decision = d.tick(&input(tick_time(1), Some(&a), Some(&b), on_air, &cands));
-    assert_eq!(decision.take.unwrap().shot, b);
+    // A take in the ordinary course has the profile's transition, for talk
+    // a mix: only a fallback always cuts.
+    let take = decision.take.unwrap();
+    assert_eq!((take.shot, take.transition), (b, TransitionHint::Mix));
     assert_eq!(decision.reason, Reason::MaxDwell);
 }
 
