@@ -9,7 +9,9 @@
 //!   timestamps, and as many frames as the run's length asks;
 //! * the picture and the sound together: every beep within EBU R37's
 //!   window of its flash (sound at most 40 ms early and 60 ms late), and
-//!   no drift: the offsets of one file spread over less than a frame;
+//!   no drift: the offsets of one file differ by no more than the one
+//!   frame the engine may move the picture by on purpose (see
+//!   [`check_file`]);
 //! * a file that decodes without a single error.
 //!
 //! Then the same with trouble: the encoder killed mid-show (the app starts
@@ -45,6 +47,10 @@ const MAX_AUDIO_EARLY_MS: f64 = 40.0;
 
 /// ... and lag it by at most 60 ms.
 const MAX_AUDIO_LATE_MS: f64 = 60.0;
+
+/// How exactly a beep's onset is known: its samples at 8 kHz give an
+/// eighth of a millisecond, the AAC coding of an onset a millisecond or so.
+const ONSET_ERROR_MS: f64 = 2.0;
 
 /// One show at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -258,10 +264,17 @@ fn check_file(path: &Path, min_s: f64) -> Measured {
             "{name}: sound {o:.1} ms off the picture (EBU R37: -40 to +60): {offsets:?}"
         );
     }
+    // The sound is a stream and keeps its place to the sample. The picture
+    // is the source's newest at each tick, and the engine may move its
+    // ticks by half a frame to keep them off the source's frame boundary;
+    // the next such move comes with one picture shown twice, which cancels
+    // both (`ac_engine::schedule`). So the picture is at most half a frame
+    // newer against the sound, which a flash shows as one whole frame.
+    // More than that between two beeps of one file is drift.
     let spread = offsets.iter().copied().fold(f64::MIN, f64::max)
         - offsets.iter().copied().fold(f64::MAX, f64::min);
     assert!(
-        spread < 1000.0 / FPS,
+        spread <= 1000.0 / FPS + ONSET_ERROR_MS,
         "{name}: the sync drifts by {spread:.1} ms: {offsets:?}"
     );
     eprintln!(

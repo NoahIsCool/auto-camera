@@ -8,7 +8,13 @@
 //! up: [`flash_onsets`] reads each frame's mean brightness with ffprobe's
 //! `signalstats` and [`beep_onsets`] reads the audio as 8 kHz mono samples,
 //! so each onset is known to a frame (33 ms) and to an eighth of a
-//! millisecond respectively. The clip itself measures 0 ms on both.
+//! millisecond respectively. The clip itself measures 0.1 ms (the first
+//! sample over the threshold), which takes two things. The beep is gated
+//! per sample (`aevalsrc`): a `volume` filter switches only between its
+//! frames of 1024 samples, which put the beeps up to 16 ms after their
+//! flashes, in a cycle of four. And the flash is counted in frames
+//! (`mod(n, 60) < 3`): `mod(t, 2) < 0.1` holds for a fourth frame from four
+//! seconds on, where 123/30 less 4 rounds to just under 0.1.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,6 +22,12 @@ use std::time::{Duration, Instant};
 
 /// Seconds between flashes (and between beeps) in the sync clip.
 pub const PERIOD_S: f64 = 2.0;
+
+/// Frame rate of the sync clip.
+const CLIP_FPS: u32 = 30;
+
+/// Frames a flash lasts.
+const FLASH_FRAMES: u32 = 3;
 
 /// True when `tool -version` runs. When it does not and `AC_REQUIRE_FFMPEG`
 /// is set (CI), panics instead of letting the caller skip.
@@ -58,14 +70,15 @@ pub fn free_port() -> u16 {
 /// Writes the sync clip (640x360, 30 fps, H.264 and AAC at 48 kHz) of
 /// `seconds` to `path`.
 pub fn write_sync_clip(path: &Path, seconds: u32) {
+    let period = (PERIOD_S * f64::from(CLIP_FPS)).round() as u32;
     let video = format!(
-        "color=c=black:s=640x360:r=30:d={seconds}[b];\
-         color=c=white:s=640x360:r=30:d={seconds}[w];\
-         [b][w]overlay=enable='lt(mod(t\\,{PERIOD_S})\\,0.1)'"
+        "color=c=black:s=640x360:r={CLIP_FPS}:d={seconds}[b];\
+         color=c=white:s=640x360:r={CLIP_FPS}:d={seconds}[w];\
+         [b][w]overlay=enable='lt(mod(n\\,{period})\\,{FLASH_FRAMES})'"
     );
     let audio = format!(
-        "sine=f=1000:sample_rate=48000:d={seconds},\
-         volume=enable='gte(mod(t\\,{PERIOD_S})\\,0.1)':volume=0"
+        "aevalsrc=exprs='sin(2*PI*1000*t)*lt(mod(t\\,{PERIOD_S})\\,0.1)':\
+         sample_rate=48000:duration={seconds}"
     );
     let status = Command::new("ffmpeg")
         .args([
@@ -303,20 +316,25 @@ impl Receiver {
                 let _ = child.wait();
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(Instant::now() < deadline, "the receiver never listened");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        // The probe connection above ended the first receiver's session
-        // without a publisher; wait for the next one to listen again.
-        std::thread::sleep(Duration::from_millis(300));
-        Self {
+        // Built before the wait, so that a receiver that never listens is
+        // stopped by the drop.
+        let receiver = Self {
             url,
             files,
             stop,
             thread: Some(thread),
+        };
+        // A receiver takes one publisher, so asking whether it listens by
+        // connecting would end its session. Ask by trying to take its port
+        // instead, which fails exactly while someone holds it. (A receiver
+        // whose own attempt at the port meets this probe fails, and the
+        // thread above starts the next.)
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            assert!(Instant::now() < deadline, "the receiver never listened");
+            std::thread::sleep(Duration::from_millis(50));
         }
+        receiver
     }
 
     /// Stops the receivers and returns the files that hold any video.
