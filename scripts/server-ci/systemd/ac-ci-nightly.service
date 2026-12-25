@@ -1,0 +1,16 @@
+[Unit]
+Description=auto-camera nightly heavy tiers (fuzz, mutants, coverage, soak, GPU)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B %h/repos/ac-ci/ac-ci.py nightly
+Nice=19
+# best-effort at the lowest priority: "idle" starved the tests' file reads
+# for minutes while other programs used the disk.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUWeight=20
+CPUQuota=800%
+MemoryMax=14G
+TimeoutStartSec=10h
+KillMode=control-group

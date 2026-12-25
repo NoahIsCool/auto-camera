@@ -1,0 +1,17 @@
+[Unit]
+Description=auto-camera checks: test new heads of main and same-repo pull requests
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B %h/repos/ac-ci/ac-ci.py poll
+Nice=19
+# best-effort at the lowest priority: "idle" starved the tests' file reads
+# for minutes while other programs used the disk.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUWeight=20
+CPUQuota=800%
+MemoryMax=14G
+TimeoutStartSec=6h
+# Stop every child (encoders, test servers) when a run ends or is stopped.
+KillMode=control-group
