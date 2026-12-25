@@ -343,6 +343,14 @@ impl SubjectRecord {
         self.found_running >= PROOF_LOOKS
     }
 
+    /// The frame of the first look that left the subject unmatched on top
+    /// of a subject it matched, while that has lasted: a likely duplicate,
+    /// which a later look loses when it is still one after `lost_after`
+    /// ([`crate::associate`], phase 7).
+    pub fn shadowed_since(&self) -> Option<Duration> {
+        self.shadowed_since
+    }
+
     /// True when nothing but the detector observes the subject: it is
     /// tracking and its fast tracker is not running (its start failed,
     /// usually because the box is too small to follow).

@@ -13,6 +13,9 @@
 //! * one look takes nobody's slot: a detection batch displaces a subject,
 //!   or evicts a lost one that is still expected back, only for a thing
 //!   an earlier batch had seen, whose subject is confirmed from the start;
+//!   and a batch evicts a subject that was tracking only when it lost it
+//!   on one of the two roads a batch has for that: for want of a second
+//!   look, or as a double that an earlier batch had marked;
 //! * the store never exceeds its capacity: a detection batch never takes
 //!   the slots in use above `max_subjects` (nor above what the operator
 //!   left them at), at most `max_subjects` subjects are set aside after a
@@ -236,6 +239,16 @@ fn op_or_take_back() -> impl Strategy<Value = Op> {
     prop_oneof![6 => op(), 1 => take_back]
 }
 
+/// The PTS of the frame a detection batch `op` is about, at the model's
+/// time; the model's time for any other call.
+fn batch_pts(model: &Model, op: &Op) -> Duration {
+    let lag_ms = match op {
+        Op::Detect { lag_ms, .. } => *lag_ms,
+        _ => 0,
+    };
+    Duration::from_millis(model.now.saturating_sub(lag_ms))
+}
+
 /// Checks the `events` that `op` returned against the model and the store
 /// (`before` is the store as it was before `op`), updating the model.
 fn check(
@@ -268,10 +281,16 @@ fn check(
                             !rec.subject.pinned && !rec.hidden,
                             "retained {id:?} retired"
                         );
-                        // Lost before the batch, or by it for want of a
-                        // second look.
+                        // Lost before the batch, or by it: for want of a
+                        // second look, or as the double of a subject that
+                        // looks a second apart have both found in its
+                        // place.
+                        let unconfirmed = rec.is_untracked() && !rec.confirmed;
+                        let double = rec.shadowed_since().is_some_and(|since| {
+                            batch_pts(model, op) >= since + store.config().lost_after
+                        });
                         prop_assert!(
-                            !rec.is_tracking() || (rec.is_untracked() && !rec.confirmed),
+                            !rec.is_tracking() || unconfirmed || double,
                             "{id:?} was not lost"
                         );
                     }
@@ -321,7 +340,7 @@ fn check(
         let aside = store.records().filter(|r| r.is_set_aside()).count();
         prop_assert!(aside <= cap, "{aside} set aside");
     }
-    if let Op::Detect { lag_ms, .. } = op {
+    if let Op::Detect { .. } = op {
         // Admission fills free slots and replaces; it never adds beyond.
         let allowed = cap.max(before.slots_used());
         prop_assert!(
@@ -332,12 +351,13 @@ fn check(
         // One look takes nobody's slot: for every subject the batch
         // displaced, and every lost one it evicted while that was still
         // expected back, it admitted one for a thing seen before.
-        let pts = Duration::from_millis(model.now.saturating_sub(*lag_ms));
+        let pts = batch_pts(model, op);
         let grace = store.config().reidentify_within;
         let kept = |id: SubjectId| {
             let rec = before.record(id).expect("retired subject was live");
             let expected = |since: Duration| pts.saturating_sub(since) < grace;
-            rec.confirmed && rec.lost_since.is_some_and(expected)
+            // One the batch itself lost has been lost for no time at all.
+            rec.confirmed && (rec.is_tracking() || rec.lost_since.is_some_and(expected))
         };
         let taken = events.iter().filter(|e| match **e {
             StoreEvent::Retired { id, reason } => match reason {
