@@ -118,4 +118,7 @@ what they answer, and then 30 s headless with the real OWLv2
 split export on the server's GPU, which must apply detector passes with no
 timeout (crates/ac-vision/README.md says how to get the libraries). A
 `cuda` build never runs the detector on the CPU unasked, so a tier that
-passes ran on the GPU. GitHub's `onnx` job only lints the feature.
+passes ran on the GPU, unless it says it was skipped: other work on the
+card comes first, and the tier does not start while another process
+computes there or less than 6 GB of its memory is free. GitHub's `onnx`
+job only lints the feature.
