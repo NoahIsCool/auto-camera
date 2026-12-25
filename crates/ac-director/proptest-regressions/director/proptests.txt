@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 61e4f50c94ff2917f2aa3bd21bdbcc8a28a7a71d7ec7a6e4434a437016d88567 # shrinks to mode = Suggest, profile = Talk, mut candidates = [ShotCandidate { id: ShotId(""), source: SourceId("cam0"), kind: Subject, crop: Rect { x: 0.05, y: 0.1, w: 0.2, h: 0.2 }, quality: 0.9, settled: 1.0, available: true, recently_used_at: Some(0ns), priority: 1 }, ShotCandidate { id: ShotId(""), source: SourceId("cam0"), kind: Subject, crop: Rect { x: 0.05, y: 0.1, w: 0.2, h: 0.2 }, quality: 0.9, settled: 1.0, available: false, recently_used_at: None, priority: 0 }, ShotCandidate { id: ShotId(""), source: SourceId("cam0"), kind: Subject, crop: Rect { x: 0.05, y: 0.1, w: 0.2, h: 0.2 }, quality: 0.9, settled: 1.0, available: false, recently_used_at: None, priority: 0 }, ShotCandidate { id: ShotId(""), source: SourceId("cam0"), kind: Subject, crop: Rect { x: 0.05, y: 0.1, w: 0.2, h: 0.2 }, quality: 0.9, settled: 1.0, available: true, recently_used_at: None, priority: 1 }], program = 4

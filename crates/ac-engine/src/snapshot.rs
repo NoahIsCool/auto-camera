@@ -48,9 +48,12 @@ pub struct ShotView {
     pub preset: Option<String>,
     /// Current crop in normalized source coordinates.
     pub crop: Rect,
-    /// Director quality in `0..=1`.
+    /// Director quality in `0..=1`: how much of its subject the shot
+    /// shows, 0 while the subject is lost or not believed, 1 for a wide
+    /// ([`crate::catalog::score`]).
     pub quality: f32,
-    /// Framing settledness in `0..=1`.
+    /// Framing settledness in `0..=1`: how close the camera is to rest on
+    /// its ideal framing. It times takes and is in no score.
     pub settled: f64,
     /// The preset's zoom ceiling keeps the shot looser than its size, as
     /// for a close-up of a distant person; the multiview labels it.

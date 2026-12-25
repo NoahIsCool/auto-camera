@@ -3,8 +3,9 @@
 //! queries that have subjects, the director then suggests the
 //! higher-priority subject, a stray alias box does not lift the wrong
 //! person, a config without priorities is ranked by its list order, and a
-//! studio whose queries all share one priority directs exactly as the
-//! director does with its priority weight at zero.
+//! studio whose queries all share one priority directs exactly as a
+//! director does to which priority is nothing (a ratio of one between
+//! levels).
 
 use ac_core::Extent;
 use ac_director::{DirectorConfig, ScoreWeights, ShotCandidate};
@@ -134,6 +135,22 @@ fn best_quality(rig: &Rig, subject: SubjectId) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// What quality once was for the best shot of `subject`: how closely the
+/// tracker's template fits, times how near the shot's camera rests to its
+/// ideal framing.
+fn fit_and_rest(rig: &Rig, subject: SubjectId) -> f64 {
+    let fit = rig.core.sources[0].vision.confidence(subject);
+    let rest = rig
+        .core
+        .catalog()
+        .entries()
+        .iter()
+        .filter(|e| e.subject == Some(subject))
+        .map(|e| e.settled)
+        .fold(0.0, f64::max);
+    f64::from(fit) * rest
+}
+
 /// The subject of the director's current suggestion.
 fn suggested_subject(rig: &Rig) -> Option<SubjectId> {
     let suggestion = rig.core.decision().suggestion.clone()?;
@@ -229,7 +246,7 @@ fn one_stray_box_of_a_higher_prompt_does_not_raise_the_wrong_subject() {
 }
 
 #[test]
-fn four_levels_outweigh_a_smaller_quality_lead() {
+fn where_a_camera_rests_in_its_dead_zone_is_no_lead_and_one_level_decides() {
     let suggest = |band, pastor| {
         let mut c = band_and_pastor(band, pastor);
         c.director.mode = DirectorMode::Suggest;
@@ -237,18 +254,32 @@ fn four_levels_outweigh_a_smaller_quality_lead() {
         preview_and_cut(&mut rig, "cam/wide");
         rig.run_secs(1.0);
         let (b, p) = (subject_of(&rig, "band"), subject_of(&rig, "pastor"));
-        let lead = best_quality(&rig, b) - best_quality(&rig, p);
-        (lead, suggested_subject(&rig) == Some(p))
+        let fit = fit_and_rest(&rig, b) - fit_and_rest(&rig, p);
+        let quality = (best_quality(&rig, b), best_quality(&rig, p));
+        (fit, quality, suggested_subject(&rig) == Some(p))
     };
-    // The band member is tracked better, by more than the margin but less
-    // than four levels (0.2), so at equal priorities the band is suggested.
-    let (lead, pastor) = suggest(3, 3);
-    assert!(lead > 0.1 && lead < 0.2, "the band leads by {lead}");
+    // Both stand still and both are framed. The band member's cameras
+    // happen to rest nearer their ideal framing than the pastor's (each
+    // rests somewhere in its dead zone), and the tracker's template fits
+    // the two a little differently. Multiplied into quality, as both once
+    // were, that was a lead of more than the director's margin, which it
+    // took four levels of priority to overturn: an accident of where two
+    // people stand that kept one of them off the air. Both shots show
+    // their subject, so both score in full; the tie goes to the first
+    // listed, the band.
+    let (fit, quality, pastor) = suggest(3, 3);
+    assert!(fit > 0.1 && fit < 0.2, "the band once led by {fit}");
+    assert_eq!(quality, (1.0, 1.0));
     assert!(!pastor);
-    // Four levels up, the pastor is suggested despite that lead.
-    let (lead, pastor) = suggest(1, 5);
-    assert!(lead > 0.1 && lead < 0.2, "the band leads by {lead}");
+    // One level up, the pastor is suggested.
+    let (fit, quality, pastor) = suggest(3, 4);
+    assert!(fit > 0.1 && fit < 0.2, "the band once led by {fit}");
+    assert_eq!(quality, (1.0, 1.0));
     assert!(pastor);
+    // And one level down, the band, as at a tie.
+    let (_, quality, pastor) = suggest(4, 3);
+    assert_eq!(quality, (1.0, 1.0));
+    assert!(!pastor);
 }
 
 /// Two sources, "a" and "b", showing the same still picture, with a
@@ -443,14 +474,14 @@ fn without_priorities_the_list_order_ranks_the_subjects() {
 type Tick = (Vec<ShotCandidate>, DirectorDecision, Option<ShotId>);
 
 /// Every tick of 20 s of unattended (Auto, music) directing of `config`,
-/// with the director's `priority_weight` set to `weight`.
-fn auto_run(config: StudioConfig, weight: f32) -> Vec<Tick> {
+/// with the director's `priority_ratio` set to `ratio`.
+fn auto_run(config: StudioConfig, ratio: f32) -> Vec<Tick> {
     let mut c = config;
     c.director.mode = DirectorMode::Auto;
     c.director.profile = ContentProfile::Music;
     let mut rig = still_rig(c, None);
     let scoring = ScoreWeights {
-        priority_weight: weight,
+        priority_ratio: ratio,
         ..rig.core.director.config().scoring
     };
     rig.core
@@ -475,32 +506,36 @@ fn auto_run(config: StudioConfig, weight: f32) -> Vec<Tick> {
 
 #[test]
 fn equal_priorities_everywhere_direct_exactly_as_without_priorities() {
-    // Today's scoring: the director ignores priority levels, here those of
-    // the list order of an unranked config.
+    // A director to which priority is nothing (a ratio of one between
+    // levels), given the levels of the list order of an unranked config.
     let mut c = band_and_pastor(3, 3);
     for q in &mut c.queries {
         q.priority = None;
     }
-    let mut today = auto_run(c, 0.0);
+    let mut plain = auto_run(c, 1.0);
     assert!(
-        today
+        plain
             .iter()
             .any(|(cands, _, _)| cands.iter().any(|c| c.priority > 0))
     );
-    let takes = today.windows(2).filter(|w| w[0].2 != w[1].2).count();
+    let takes = plain.windows(2).filter(|w| w[0].2 != w[1].2).count();
     assert!(takes >= 3, "the run switches between shots ({takes} takes)");
-    for (cands, _, _) in &mut today {
+    for (cands, _, _) in &mut plain {
         for c in cands {
             c.priority = 0;
         }
     }
-    // Same candidates (so the same scores), decisions and program, tick by
+    // Same candidates (so the same claims), decisions and program, tick by
     // tick, at either end of the range and in the middle.
-    let weight = ScoreWeights::default().priority_weight;
+    let ratio = ScoreWeights::default().priority_ratio;
+    assert!(ratio > 1.0);
     for level in [1, 3, 5] {
-        let ranked = auto_run(band_and_pastor(level, level), weight);
-        assert!(ranked == today, "both at {level} directs differently");
+        let ranked = auto_run(band_and_pastor(level, level), ratio);
+        assert!(ranked == plain, "both at {level} directs differently");
     }
-    // Unequal priorities do change the run, so the comparison can fail.
-    assert!(auto_run(band_and_pastor(1, 5), weight) != today);
+    // Unequal priorities do change what goes on air, so the comparison
+    // can fail.
+    let on_air =
+        |run: &[Tick]| -> Vec<Option<ShotId>> { run.iter().map(|t| t.2.clone()).collect() };
+    assert!(on_air(&auto_run(band_and_pastor(1, 5), ratio)) != on_air(&plain));
 }

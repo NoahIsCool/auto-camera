@@ -135,15 +135,18 @@ fn the_box_stays_on_the_look_alike_and_the_tracker_takes_it_back() {
     assert!(subject.bbox.iou(&walker_box(GHOST)) > 0.8, "{subject:?}");
     let sure = v.confidence(SubjectId(1));
     assert!((0.5..0.8).contains(&sure), "{sure}");
+    assert!(v.is_sure(SubjectId(1)), "a fair fit is believed");
 
     // A frame later the picture there has not changed for eight steps,
     // and the tracker does not vouch for it any more. The store keeps
-    // the box and the subject: nothing has said where the walker is.
+    // the box and the subject: nothing has said where the walker is. A
+    // shot of that box is no longer a picture of the walker for certain.
     let v = play(TemplateTrackerConfig::default(), APPLIED - 1);
     let subject = v.store().get(SubjectId(1)).unwrap();
     assert!(v.confidence(SubjectId(1)) < 0.5);
     assert_eq!(subject.state, ac_core::TrackState::Tracking);
     assert!(subject.bbox.iou(&walker_box(GHOST)) > 0.8, "{subject:?}");
+    assert!(!v.is_sure(SubjectId(1)));
 
     // With the rule off it vouches for the look-alike for good.
     let v = play(trusting(), APPLIED - 1);
@@ -164,6 +167,7 @@ fn the_next_look_takes_the_subject_along_to_the_walker() {
     let iou = subject.bbox.iou(&walker_box(BEYOND));
     assert!(iou > 0.6, "{:?}, IoU {iou}", subject.bbox);
     assert!(v.confidence(SubjectId(1)) > 0.8);
+    assert!(v.is_sure(SubjectId(1)), "found again, believed again");
 }
 
 #[test]

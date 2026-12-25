@@ -30,6 +30,7 @@ mod settle;
 mod shared;
 mod switching;
 mod trace;
+mod turns;
 mod vision;
 mod waiting;
 
@@ -90,6 +91,9 @@ struct Rig {
     /// Freezes the picture: every frame repeats these pixels under its own
     /// sequence number and PTS, so the subjects in it stand still.
     still: Option<VideoFrame>,
+    /// Draws the picture: the frame with each sequence number, instead of
+    /// the pattern's.
+    scene: Option<Box<dyn Fn(u64) -> VideoFrame>>,
     /// Reports the detector as still loading.
     loading: bool,
     /// The source is still starting: it has delivered no frame yet, so
@@ -127,9 +131,16 @@ impl Rig {
             advancing: true,
             picture: None,
             still: None,
+            scene: None,
             loading: false,
             starting: false,
         }
+    }
+
+    /// Shows `scene(seq)` as frame `seq` instead of the pattern.
+    fn with_scene(mut self, scene: impl Fn(u64) -> VideoFrame + 'static) -> Self {
+        self.scene = Some(Box::new(scene));
+        self
     }
 
     /// Replaces the ground-truth detector.
@@ -163,6 +174,9 @@ impl Rig {
 
     /// The frame the source delivers now.
     fn frame(&self) -> VideoFrame {
+        if let Some(scene) = &self.scene {
+            return scene(self.seq);
+        }
         let pattern = self.picture.as_ref().unwrap_or(&self.pattern);
         match &self.still {
             Some(still) => VideoFrame {

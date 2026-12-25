@@ -205,6 +205,40 @@ impl SourceVision {
         self.last_seq
     }
 
+    /// True when `id` is believed to be where its box says: it is
+    /// tracking, the detector still vouches for it, and either its
+    /// tracker's newest report is one the store takes (at least its
+    /// `track_min_confidence`) or no tracker runs on it and the detector's
+    /// looks alone place it.
+    ///
+    /// This is what the shot catalog asks before it calls a shot a picture
+    /// of its subject ([`crate::catalog::score`]). It is the store's own
+    /// yes or no, not a degree: a report below that confidence does not
+    /// move the subject's box, and one the detector no longer vouches for
+    /// is not passed on at all. The box of a subject that is not sure is
+    /// then where the tracker last placed it with confidence or where the
+    /// detector last found it, whichever is newer: as old as the
+    /// detector's last look, and not where the subject is on this frame.
+    /// (A known gap: a detection that agrees with the box re-anchors it
+    /// without restarting the tracker, so a subject that changes its look
+    /// where it stands, and whose tracker fits it poorly from then on,
+    /// stays not sure although the detector finds it on every pass.)
+    ///
+    /// How closely the tracker's template fits above that line says how
+    /// much the subject has changed since it was last seen (someone who
+    /// walks and turns fits less closely than a guitar on its stand), not
+    /// how well it is placed.
+    pub fn is_sure(&self, id: SubjectId) -> bool {
+        let floor = self.store.config().track_min_confidence;
+        self.store
+            .get(id)
+            .is_some_and(|s| s.state == ac_core::TrackState::Tracking)
+            && self.vouched(id)
+            // `>=` is false for a confidence that is no number, as in the
+            // store.
+            && self.confidence.get(&id).is_none_or(|&c| c >= floor)
+    }
+
     /// Latest confidence of `id`: the tracker's, or the detection score
     /// before the tracker reported.
     pub fn confidence(&self, id: SubjectId) -> f32 {

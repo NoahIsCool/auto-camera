@@ -55,6 +55,7 @@ dependencies = [
  "ac-subjects",
  "ac-switcher",
  "ac-vision",
+ "proptest",
  "rayon",
  "serde",
  "serde_json",

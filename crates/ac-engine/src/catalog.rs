@@ -42,20 +42,19 @@
 //! whether that leaves it looking like another of its subject's shots
 //! ([`ShotEntry::same_picture_as`]): two sizes that both need more zoom than
 //! the ceiling allows are both drawn at the ceiling, and differ only by
-//! their headroom. It also scores the shot for the director:
+//! their headroom. It also scores the shot for the director, with two
+//! numbers that [`score`] defines and explains:
 //!
 //! ```text
-//! settled = clamp(1 - max(|dx| / w, |dy| / h, |ln(w* / w)|) / SETTLE_TOLERANCE, 0, 1)
-//! quality = track_confidence * settled      (subject shots that are tracking)
-//!         = 0                               (lost subjects, unavailable sources)
-//!         = 1                               (wides of available sources)
+//! quality = does the picture show the subject?  (subject shots that are tracking)
+//!         = 0                                   (lost subjects, unavailable sources)
+//!         = 1                                   (wides of available sources)
+//! settled = is the camera at rest?   (1 on target and for wides, 0 for lost subjects)
 //! ```
 //!
-//! where `(dx, dy)` and `w*` compare the current crop with the ideal one, in
-//! units of the current crop size. A shot that is still travelling to its
-//! subject is therefore a worse choice to cut to than one already framed.
-//! Each entry keeps that ideal crop ([`ShotEntry::ideal`]) beside its crop,
-//! so the per-tick trace can score the framing error offline.
+//! Quality decides what the director shows; settledness only when it cuts
+//! to it. Each entry keeps its ideal crop ([`ShotEntry::ideal`]) beside its
+//! crop, so the per-tick trace can score the framing error offline.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -66,8 +65,9 @@ use ac_core::{
 use ac_framing::{Composition, FramerConfig, ShotFramer, SubjectGeometry, compose_subject};
 use serde::{Deserialize, Serialize};
 
-/// Framing error, in crop sizes, at which a shot counts as fully unsettled.
-pub const SETTLE_TOLERANCE: f64 = 0.25;
+pub mod score;
+
+pub use score::{SETTLE_TOLERANCE, settledness};
 
 /// Overlap (IoU) of two zoom-limited crops of one subject above which they
 /// count as the same picture ([`ShotEntry::same_picture_as`]). Two sizes
@@ -236,8 +236,9 @@ pub struct SubjectFacts {
     pub extent: Extent,
     /// The subject is tracking (not lost).
     pub tracking: bool,
-    /// Latest tracker (or detector) confidence in `0..=1`.
-    pub confidence: f32,
+    /// The subject is believed to be where `bbox` says
+    /// ([`SourceVision::is_sure`](crate::vision::SourceVision::is_sure)).
+    pub sure: bool,
 }
 
 /// One live shot.
@@ -268,7 +269,7 @@ pub struct ShotEntry {
     /// lost (the framer holds with nothing to aim at), and the crop itself
     /// for wides.
     pub ideal: Option<Rect>,
-    /// How close the crop is to its ideal, in `0..=1`.
+    /// How close the crop is to its ideal, in `0..=1` ([`settledness`]).
     pub settled: f64,
     /// The preset's zoom ceiling keeps the shot looser than its size (the
     /// newest ideal crop's verdict, with hysteresis, held while the subject
@@ -280,7 +281,8 @@ pub struct ShotEntry {
     /// each look-alike pair is marked once. Cutting between the two changes
     /// almost nothing; see the module docs.
     pub same_picture_as: Option<ShotId>,
-    /// Director quality in `0..=1`.
+    /// Director quality in `0..=1`: how well the picture shows the
+    /// subject ([`score`]).
     pub quality: f32,
     /// The shot can be put on air.
     pub available: bool,
@@ -309,26 +311,6 @@ pub fn wide_crop(source_aspect: f64, output_aspect: f64) -> Rect {
         zoom_fit: f64::INFINITY,
     }
     .rect(source_aspect, output_aspect)
-}
-
-/// How close `current` is to `target`; see the module docs.
-pub fn settledness(
-    current: Composition,
-    target: Composition,
-    source_aspect: f64,
-    output_aspect: f64,
-) -> f64 {
-    let w = current.width.max(1e-9);
-    let h = w * source_aspect / output_aspect;
-    let dx = (target.center.x - current.center.x).abs() / w;
-    let dy = (target.center.y - current.center.y).abs() / h.max(1e-9);
-    let dz = (target.width.max(1e-9) / w).ln().abs();
-    let err = dx.max(dy).max(dz);
-    if err.is_finite() {
-        (1.0 - err / SETTLE_TOLERANCE).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
 }
 
 impl Catalog {
@@ -436,11 +418,13 @@ impl Catalog {
                     let extent = e.basis.framing_extent(f.extent);
                     let target = framer.aim(&f.bbox, extent, preset, dt);
                     let current = framer.step(Some(target), dt);
+                    let ideal = target.rect(src.aspect, output_aspect);
                     e.crop = current.rect(src.aspect, output_aspect);
-                    e.ideal = Some(target.rect(src.aspect, output_aspect));
+                    e.ideal = Some(ideal);
                     e.limited_by_zoom = current.limited_by_zoom;
                     e.settled = settledness(current, target, src.aspect, output_aspect);
-                    e.quality = (f.confidence.clamp(0.0, 1.0) as f64 * e.settled) as f32;
+                    let shown = score::shown(&f.bbox, &ideal, &e.crop, framer.slack());
+                    e.quality = score::quality(f.sure, shown);
                     e.status = ShotStatus::Tracking;
                 }
                 (Some(framer), _, _) => {

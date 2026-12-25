@@ -207,7 +207,7 @@ impl EngineCore {
                     bbox: subject.bbox,
                     extent: subject.extent,
                     tracking: subject.state == TrackState::Tracking,
-                    confidence: s.vision.confidence(id),
+                    sure: s.vision.is_sure(id),
                 })
             },
             output_aspect,

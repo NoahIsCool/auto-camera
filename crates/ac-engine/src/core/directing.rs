@@ -45,10 +45,12 @@
 //!
 //! # Priority
 //!
-//! Each candidate carries a priority level, the `p` of the director's
-//! score ([`ac_director::candidate`]): how many levels the priority of its
-//! subject's primary query stands above the *floor*, the lowest priority
-//! among the primary queries of the subjects that have shots.
+//! Each candidate carries a priority level, the `p` of the weight its
+//! waiting has in the director's turns ([`ac_director::turn`]): how many
+//! levels the priority of its subject's primary query stands above the
+//! *floor*, the lowest priority among the primary queries of the subjects
+//! that have shots. A level makes a shot's turns come round sooner by a
+//! fixed ratio; no level leaves a lower one out.
 //!
 //! - **The subject's primary query, not its aliases.** Priority belongs to
 //!   the subject, so all its shots carry one level, whichever query's
@@ -59,21 +61,22 @@
 //!   the "wrong subject" failure priority is there to help with. The cost
 //!   is the other way round and milder: a subject found first through a
 //!   low-priority prompt stays at that prompt's level when a higher one
-//!   also finds it, and so loses a bonus rather than wins one wrongly.
+//!   also finds it, and so comes round less often than it might rather
+//!   than more often than it should.
 //!   When the operator removes the primary query and the store promotes an
 //!   alias, the level follows the new primary query.
 //! - **The floor counts queries that have subjects.** Wides, and orphans
 //!   (subjects whose primary query was removed, kept while on air), stand
 //!   at the floor, level 0. A query that finds no one, such as one just
-//!   added, does not move the floor, so it cannot shift every other
-//!   prompt's shots against the wides. The floor moves when subjects of a
-//!   lower-priority query appear or go, lost ones included until they
-//!   retire.
+//!   added, does not move the floor, so the levels say how the prompts on
+//!   stage stand to each other and nothing else. The floor moves when
+//!   subjects of a lower-priority query appear or go, lost ones included
+//!   until they retire.
 //!
 //! Counting from the floor makes only differences matter: with every query
 //! at one priority, or only one query's subjects on screen, every level is
-//! 0 and the director scores exactly as it did before it weighed
-//! priorities.
+//! 0 and the director directs exactly as one to which priority is
+//! nothing.
 //!
 //! [`EngineCommand::SetPreview`]: crate::command::EngineCommand::SetPreview
 //! [`EngineCommand::ReleasePreview`]: crate::command::EngineCommand::ReleasePreview
@@ -155,6 +158,7 @@ impl EngineCore {
                 kind: (&e.shot.target).into(),
                 crop: e.crop,
                 quality: e.quality,
+                settled: e.settled as f32,
                 available: e.available,
                 recently_used_at: e.last_on_program,
                 priority: priority.map_or(0, |p| p.saturating_sub(floor)),

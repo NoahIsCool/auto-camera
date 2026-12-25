@@ -5,6 +5,100 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## The director's choice of shots, 2026-12-25
+
+On stage footage the director on Auto showed things that stand still (a
+guitar, a monitor speaker) and almost never the person who walks: 0.8 % of
+program for the walking speaker in five minutes. Cause: a shot's quality
+was the tracker's fit times how close its camera is to its ideal framing.
+A person who walks and turns fits their template 0.80 at the median
+against 0.97 to 0.99 for still things, and a camera that follows someone
+trails them and is never "settled". Neither says the shot is worse.
+
+A first cure (quality as below, equal scores taking turns) put the walker
+on air (21 % of program in eight turns) and lost the lower prompts: with
+every good shot at exactly 1, a prompt level with seven or more shots
+refilled the 60 s of the recency penalty by itself, and no lower prompt's
+shot ever led (a band's drummer had no turn; guitars went from 34 % to
+none). What is built now:
+
+- **Quality** (`ac-engine` `catalog/score.rs`) is whether the picture
+  shows the subject: 0 unless the subject is believed
+  (`SourceVision::is_sure`), else the share of what the shot is meant to
+  show that lies inside the crop, ramped so that it is exactly 1 for a
+  shot that shows its subject. A camera at rest (its ideal crop within
+  the framer's dead zones, `ShotFramer::slack`) counts as showing all it
+  is meant to; one that travels is measured by its bare crop.
+- **Turns** (`ac-director` `turn.rs`): whose turn it is goes by claim,
+  weight times time off program, the weight being quality times 1.5 per
+  priority level. Subject shots that show their subject come before the
+  wide, the wide before poor shots. The suggestion changes only when
+  another shot has led it by a tenth for 0.75 s. Proved in the module
+  docs and checked by property tests, for shots that stay eligible: no
+  shot is left out (a bound on the wait), and a heavier shot never has
+  fewer turns than a lighter one. A shot never on program counts as
+  having waited a minute more.
+- **Doubt** (`ac-director` `doubt.rs`): a shot whose quality drops under
+  the fallback floor counts, for up to half a second, as it was before
+  the drop, wherever it stands in the queue; nothing is taken on a tick
+  the suggestion is in doubt. Without it a tracker that blinked on every
+  other frame cost its shot every turn.
+- **Settling** (`ac-director`): a due take waits up to 0.5 s while the
+  suggested camera is short of settled (0.6). Settledness is in no score.
+- Tests: `ac-director` `director/turn_tests.rs`, `doubt_tests.rs`,
+  `rotation_proptests.rs` and the oracle in `proptests.rs`; `ac-engine`
+  `catalog/score/tests.rs`, `vision/tests/sure.rs`, `core/tests/turns.rs`
+  (a drawn stage with a real tracker: a walker and a stander share the
+  air; in `turns/doubt.rs` the tracker blinks) and
+  `core/tests/settle/director.rs`. Faults planted by hand in each rule
+  fail a test (the pull request lists them).
+- Known limits, in the order they are to be cured. The module docs of
+  `turn.rs` state each (*Jump cuts*, *New shots*, *Few shots*).
+  1. **A shot that is a jump cut from every other good shot is never cut
+     to.** Three people side by side on one camera with one framing each:
+     the outer two alternate, the one in the middle has no turn, whatever
+     the priorities. With two framings each the six shots share evenly
+     (`turn_tests.rs`). To build: a jump cut bars a cut, not a turn.
+     Choose a turn-holder as the suggestion is chosen now, but among all
+     good shots; when it would be a jump cut from program, suggest a
+     bridge (the best eligible shot that is no jump cut from the
+     turn-holder, the wide if need be) and take the turn-holder next.
+     `director.rs` is near the size limit: the choice wants a module of
+     its own.
+  2. **Newcomers.** The fixed credit of one window is wrong at both ends:
+     in a round shorter than the window a subject found again under new
+     numbers has a turn per number, and on a full stage a person who
+     walks on waits minutes (164 s among twelve shots in the Talk
+     profile). And a subject the tracker has only just found again goes
+     first the moment it is good, because its claim grew while it was
+     lost: on a replay of people walking on, 9 of 41 turns ended on the
+     wide within 4 s, 5 of them on shots that had been good for under
+     3 s. To build: a shot stands in the first tier only once it has been
+     good for a few seconds, and leaves it under a lower line; a newcomer
+     is credited with the longest wait among the good shots at its first
+     sight; a newcomer whose picture was on air lately under another
+     number inherits that wait.
+  3. **The suggestion is chosen a turn ahead**, when the shot before it
+     goes on air, so a heavier shot's faster-growing claim is read a turn
+     early. On a small stage a priority level counts for less than the
+     arithmetic says (among five shots, two levels up give every third or
+     fourth turn where the weights say 32 %; among three, one level gives
+     nothing), and a take that falls a tick late can swap two near-level
+     claims. The cure to try: compare the claims as they will stand when
+     the take falls due, `weight x (waited + time left to the longest
+     dwell)`, which does not change during a dwell.
+  4. **A subject that changes its look where it stands** (turns round, or
+     the stage lights change) can stay "not sure", and so off air, for as
+     long as the detector's boxes agree with its box: an agreeing
+     detection re-anchors the box and leaves the tracker with its old
+     template (`SourceVision::is_sure`). To build: restart the tracker
+     when detections agree and its reports have been refused for a few
+     looks.
+- Not done: the framer's lead for a steady walk (spec C.4), so a camera
+  that follows someone still counts as travelling and each take of it
+  waits its half second; a term for activity (who moves or speaks); turns
+  by subject rather than by shot.
+
 ## Production pass, 2026-12-21 and 22
 
 Branch `claude/project-thread-ihvhfg`, one pull request against `main`

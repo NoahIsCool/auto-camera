@@ -66,13 +66,20 @@ pub enum Reason {
     /// Program quality stayed below the fallback threshold; the suggestion is
     /// a wide when one is eligible. Auto takes it at once with a cut.
     Fallback,
-    /// The suggestion is the best-scoring eligible shot; no take is due.
+    /// The suggestion is the eligible shot whose turn it is; no take is due.
     Best,
-    /// The suggestion is kept by hysteresis: `challenger` leads it by the
-    /// margin but has not held the lead for the hold time yet.
+    /// The suggestion is kept by hysteresis: `challenger`'s claim leads its
+    /// own by the margin but has not held the lead for the hold time yet.
     Holding {
         /// The shot that may replace the suggestion.
         challenger: ShotId,
+    },
+    /// The suggestion's subject is in doubt (its quality has just fallen
+    /// under the fallback threshold, [`crate::doubt`]); it keeps its place
+    /// for a moment and nothing is taken meanwhile.
+    Doubted {
+        /// Time until the shot is no longer suggested if the doubt lasts.
+        remaining: Duration,
     },
     /// Auto: program has not reached its minimum dwell.
     MinDwell {
@@ -81,6 +88,12 @@ pub enum Reason {
     },
     /// Auto: a take is due but the suggestion is not on preview yet.
     AwaitingPreview,
+    /// Auto: a take is due and staged, and waits for the suggested shot's
+    /// camera to settle.
+    Settling {
+        /// Time until the take goes whether the shot has settled or not.
+        remaining: Duration,
+    },
     /// Auto: a transition is running, so no take is requested.
     TransitionInProgress,
     /// Auto: the operator's own switching paused auto-takes
@@ -103,7 +116,7 @@ impl fmt::Display for Reason {
             Reason::NoCandidate => f.write_str("no shot available to suggest"),
             Reason::NothingOnAir => f.write_str("nothing on program: establishing shot"),
             Reason::Fallback => f.write_str("program shot lost: falling back to wide"),
-            Reason::Best => f.write_str("best available shot"),
+            Reason::Best => f.write_str("next shot in turn"),
             Reason::Holding { challenger } => {
                 write!(
                     f,
@@ -111,12 +124,22 @@ impl fmt::Display for Reason {
                     challenger.0
                 )
             }
+            Reason::Doubted { remaining } => write!(
+                f,
+                "suggested shot's subject in doubt: holding its place ({:.1} s at most)",
+                remaining.as_secs_f64()
+            ),
             Reason::MinDwell { remaining } => write!(
                 f,
                 "holding program for minimum dwell ({:.1} s left)",
                 remaining.as_secs_f64()
             ),
             Reason::AwaitingPreview => f.write_str("take due: waiting for suggestion on preview"),
+            Reason::Settling { remaining } => write!(
+                f,
+                "take due: waiting for the shot to settle ({:.1} s at most)",
+                remaining.as_secs_f64()
+            ),
             Reason::TransitionInProgress => f.write_str("transition in progress"),
             Reason::Paused { remaining } => write!(
                 f,
@@ -201,6 +224,15 @@ mod tests {
             remaining: Duration::from_millis(7200),
         };
         assert!(paused.to_string().contains("7.2 s left"), "{paused}");
+        let settling = Reason::Settling {
+            remaining: Duration::from_millis(400),
+        };
+        assert!(settling.to_string().contains("0.4 s at most"), "{settling}");
+        let doubted = Reason::Doubted {
+            remaining: Duration::from_millis(300),
+        };
+        assert!(doubted.to_string().contains("in doubt"), "{doubted}");
+        assert!(doubted.to_string().contains("0.3 s at most"), "{doubted}");
         for r in [
             Reason::Off,
             Reason::NoCandidate,

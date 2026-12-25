@@ -5,8 +5,10 @@
 //! staged on preview, and an unavailable shot is dimmed with "no signal".
 //! The caption under the picture is one line: the tile's shortcut number
 //! (1–9) on a key lit in the tally colour, the shot name, and its tracking
-//! status on the right, with the framing quality as a hairline across its
-//! top (green, amber, red). A shot that its preset's zoom ceiling
+//! status on the right, with the shot's quality (how much of its subject
+//! the picture shows, 0 while the tracker is unsure of the subject) as a
+//! hairline across its top (green, amber, red). A shot that its preset's
+//! zoom ceiling
 //! keeps looser than its size carries an amber-outlined [`LIMITED_BADGE`]
 //! (amber text on a dark scrim, so it informs without outshining the
 //! picture) in the top
@@ -204,7 +206,8 @@ pub fn show(
 
 /// Paints one tile: the picture, and under it a one-line caption with the
 /// shortcut number in a key of the tally colour, the name, and the status
-/// on the right; a hairline between them shows the framing quality.
+/// on the right; a hairline between them shows the shot's quality, how
+/// much of its subject the picture shows.
 fn draw_tile(
     ui: &Ui,
     shot: &ShotView,
@@ -243,7 +246,8 @@ fn draw_tile(
     }
     let caption = Rect::from_min_size(picture.left_bottom(), vec2(picture.width(), CAPTION));
     painter.rect_filled(caption, CornerRadius::ZERO, theme::SURFACE);
-    // Framing quality: a hairline across the top of the caption.
+    // Quality (how much of its subject the shot shows): a hairline across
+    // the top of the caption.
     let q = shot.quality.clamp(0.0, 1.0);
     let color = if q >= 0.6 {
         PREVIEW_GREEN

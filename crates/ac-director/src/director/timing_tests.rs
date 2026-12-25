@@ -1,10 +1,13 @@
 //! Scenario tests for the director's timing rules: minimum and maximum
-//! dwell, hysteresis, fallback on loss, variety and clock discontinuities.
+//! dwell, hysteresis, fallback on loss, rotation in a small pool and clock
+//! discontinuities.
 
 use std::time::Duration;
 
+use ac_core::ShotId;
+
 use super::Director;
-use super::test_support::{Sim, director, id, input, subject, tick_time, wide};
+use super::test_support::{Sim, director, id, input, stage, subject, tick_time, wide};
 use crate::{ContentProfile, DirectorConfig, DirectorMode, Reason, ShotCandidate, TransitionHint};
 
 #[test]
@@ -233,31 +236,24 @@ fn band(_: Duration) -> Vec<ShotCandidate> {
 }
 
 #[test]
-fn variety_rotates_among_equal_shots() {
-    let mut sim = Sim::new(director(DirectorMode::Auto, ContentProfile::Music), None);
-    sim.run(Duration::from_secs(120), band);
-    let order = sim.subject_takes();
-    assert!(order.len() >= 9, "{order:?}");
-    for name in ["a", "b", "c"] {
-        let count = order.iter().filter(|s| s.0 == name).count();
-        assert!(count >= 3, "{order:?}");
+fn a_small_pool_rotates_with_or_without_the_penalty_and_never_through_the_wide() {
+    // Three shots as good as each other take strict turns: the turns come
+    // from the time off program ([`crate::turn`]), which the recency
+    // penalty has no part in. The wide is the establishing shot and
+    // nothing else: it stands behind every good subject shot, however
+    // long it has waited and however fresh off program they are.
+    for penalty in [0.3, 0.0] {
+        let mut config = DirectorConfig::new(DirectorMode::Auto, ContentProfile::Music);
+        config.scoring.variety_penalty = penalty;
+        let mut sim = Sim::new(Director::new(config).unwrap(), None);
+        sim.run(Duration::from_secs(120), band);
+        let order = sim.subject_takes();
+        assert!(order.len() >= 14, "{order:?}");
+        for w in order.windows(3) {
+            assert!(w[0] != w[1] && w[1] != w[2] && w[0] != w[2], "{order:?}");
+        }
+        assert!(sim.takes.iter().skip(1).all(|(_, s, _)| s.0 != "wide"));
     }
-    for w in order.windows(3) {
-        assert!(w[0] != w[1] && w[1] != w[2] && w[0] != w[2], "{order:?}");
-    }
-    // A wide breaks the rhythm once its own penalty has decayed.
-    assert!(sim.takes.iter().skip(1).any(|(_, s, _)| s.0 == "wide"));
-}
-
-#[test]
-fn without_variety_penalty_equal_shots_ping_pong() {
-    let mut config = DirectorConfig::new(DirectorMode::Auto, ContentProfile::Music);
-    config.scoring.variety_penalty = 0.0;
-    let mut sim = Sim::new(Director::new(config).unwrap(), None);
-    sim.run(Duration::from_secs(120), band);
-    let order = sim.subject_takes();
-    assert!(order.len() >= 9);
-    assert!(order.iter().all(|s| s.0 != "c"), "{order:?}");
 }
 
 #[test]
@@ -278,4 +274,127 @@ fn clock_step_backwards_restarts_timers() {
     assert_eq!(tick(1200, &after), Some(id("a")));
     assert_eq!(tick(1800, &after), Some(id("a")));
     assert_eq!(tick(2000, &after), Some(id("b")));
+}
+
+#[test]
+fn a_clock_step_backwards_starts_the_waits_of_new_shots_afresh() {
+    // a is first seen at 100 s and never goes on program. The clock steps
+    // back to 10 s: its wait is counted from there, not from a sighting
+    // that is now ninety seconds in the future (which would hold its wait
+    // at the bare credit until the clock got there again). b appears ten
+    // seconds later and stays behind a, which has waited longer.
+    let mut d = director(DirectorMode::Suggest, ContentProfile::Talk);
+    let x = id("x");
+    let alone = [subject("x", "cam9", 1.0), subject("a", "cam1", 1.0)];
+    let both = [
+        subject("x", "cam9", 1.0),
+        subject("a", "cam1", 1.0),
+        subject("b", "cam2", 1.0),
+    ];
+    let secs = Duration::from_secs;
+    let mut tick = |s: u64, cands: &[ShotCandidate]| {
+        d.tick(&input(secs(s), Some(&x), None, secs(1), cands))
+            .suggestion
+    };
+    assert_eq!(tick(100, &alone), Some(id("a")));
+    assert_eq!(tick(10, &alone), Some(id("a")));
+    // From 20 s to 50 s b would lead a by ever more (its wait growing, a's
+    // not) and take the suggestion within a few seconds.
+    for s in 20..=50 {
+        assert_eq!(tick(s, &both), Some(id("a")), "at {s} s");
+    }
+}
+
+#[test]
+fn after_a_clock_step_backwards_every_shot_still_has_its_turn() {
+    // Six shots in rotation for ten minutes, then the clock steps back to
+    // zero (a source that restarts its timestamps) while the engine's
+    // stamps of when each shot left program are still those of the old
+    // clock: up to ten minutes ahead of the new one. A stamp that counted
+    // as "just now" for as long as it lay ahead would leave its shot with
+    // no claim for those ten minutes, and the two shots stamped earliest
+    // would pass the air between them. A stamp from the future counts as
+    // none instead: the five shots off program have a turn each in the
+    // first round, 20 s apart.
+    let mut sim = Sim::new(director(DirectorMode::Auto, ContentProfile::Talk), None);
+    sim.run(Duration::from_secs(600), |_| stage(6));
+    let (before, on_air) = (sim.takes.len(), sim.program.clone().unwrap());
+    let ahead = sim.used.values().filter(|at| **at > tick_time(1050));
+    assert!(ahead.count() >= 4, "stamps of the old clock lie ahead");
+    (sim.next, sim.on_air_since) = (0, Duration::ZERO);
+    sim.run(Duration::from_secs(105), |_| stage(6));
+    let after: Vec<&ShotId> = sim.takes[before..].iter().map(|(_, s, _)| s).collect();
+    assert_eq!(after.len(), 5, "{after:?}");
+    for i in 1..=6 {
+        let shot = id(&format!("s{i}"));
+        assert_eq!(
+            after.iter().filter(|s| ***s == shot).count(),
+            usize::from(shot != on_air),
+            "{shot:?} in {after:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lead_has_held_on_the_tick_it_has_lasted_the_hold_exactly() {
+    // A hold of half a second on the 10 Hz clock: a lead that starts on
+    // one tick has held on the fifth tick after it, not the sixth.
+    let mut config = DirectorConfig::new(DirectorMode::Suggest, ContentProfile::Talk);
+    config.hold = Duration::from_millis(500);
+    let mut sim = Sim::new(Director::new(config).unwrap(), Some("wide"));
+    let decisions = sim.run(Duration::from_secs(3), |now| {
+        let qb = if now >= Duration::from_secs(1) {
+            0.95
+        } else {
+            0.76
+        };
+        pair(0.8, qb)
+    });
+    let switched = decisions
+        .iter()
+        .find(|(_, d)| d.suggestion == Some(id("b")))
+        .unwrap()
+        .0;
+    assert_eq!(switched, Duration::from_millis(1500));
+    // The same for a suggestion that beats program: a at 1.0 against
+    // program b at 0.8 from the first tick, well past the minimum dwell.
+    // The take is due on the fifth tick after, and waits one more to be
+    // staged.
+    let mut config = DirectorConfig::new(DirectorMode::Auto, ContentProfile::Talk);
+    config.hold = Duration::from_millis(500);
+    let mut d = Director::new(config).unwrap();
+    let (a, b) = (id("a"), id("b"));
+    let cands = [subject("a", "cam1", 1.0), subject("b", "cam2", 0.8)];
+    let on_air = Duration::from_secs(5);
+    for k in 0..5 {
+        let decision = d.tick(&input(tick_time(k), Some(&b), Some(&a), on_air, &cands));
+        assert_eq!(
+            (decision.reason, decision.take),
+            (Reason::Best, None),
+            "{k}"
+        );
+    }
+    let taken = d.tick(&input(tick_time(5), Some(&b), Some(&a), on_air, &cands));
+    assert_eq!(taken.reason, Reason::Better);
+    assert_eq!(taken.take.unwrap().shot, a);
+}
+
+#[test]
+fn a_shot_back_on_program_soon_is_not_cut_short_for_having_been_on() {
+    // Program a left the air ten seconds before it came back (two shots
+    // alternate): the recency penalty that would still be running on it is
+    // for choosing shots, not for judging the picture on air. b, as good a
+    // picture and never on, is no better one, and a has its full time.
+    let mut sim = Sim::new(
+        director(DirectorMode::Auto, ContentProfile::Talk),
+        Some("a"),
+    );
+    sim.used.insert(id("a"), Duration::ZERO);
+    sim.run(Duration::from_secs(21), |_| {
+        vec![subject("a", "cam1", 1.0), subject("b", "cam2", 1.0)]
+    });
+    assert_eq!(
+        sim.takes,
+        [(Duration::from_secs(20), id("b"), Reason::MaxDwell)]
+    );
 }

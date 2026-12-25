@@ -365,6 +365,28 @@ impl ShotFramer {
         self.head.assumed_heads()
     }
 
+    /// How far past its crop the framer lets the ideal crop reach before it
+    /// moves: per side, as a fraction of the crop's width and of its
+    /// height.
+    ///
+    /// A centre rests while the ideal centre is inside its dead zone, and
+    /// the zoom while the ideal width is inside its own, so on a framer at
+    /// rest no edge of the ideal crop is further outside the crop than
+    /// `dead_zone_x + dead_zone_zoom / 2` of its width or `dead_zone_y +
+    /// dead_zone_zoom / 2` of its height (half the zoom's band falls on
+    /// either side). An axis that has just come to rest is within a
+    /// quarter of its dead zone, and one held back by an edge of the
+    /// picture has the ideal crop inside the picture, so inside the crop,
+    /// on that side: the bound has no exception. The engine counts a shot
+    /// whose ideal crop is within this margin as showing all it is meant
+    /// to: its camera is where its framer means it to be. Negative and NaN
+    /// dead zones count as none.
+    pub fn slack(&self) -> (f64, f64) {
+        let c = &self.config;
+        let zoom = c.dead_zone_zoom.max(0.0) / 2.0;
+        (c.dead_zone_x.max(0.0) + zoom, c.dead_zone_y.max(0.0) + zoom)
+    }
+
     /// The current crop; inside the source picture (see "Picture edges" in
     /// the module docs).
     pub fn current(&self) -> Composition {

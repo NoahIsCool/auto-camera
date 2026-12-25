@@ -34,6 +34,7 @@ pub(super) fn wide(name: &str, source: &str) -> ShotCandidate {
         kind: CandidateKind::Wide,
         crop: Rect::FULL,
         quality: 1.0,
+        settled: 1.0,
         available: true,
         recently_used_at: None,
         priority: 0,
@@ -48,10 +49,19 @@ pub(super) fn subject(name: &str, source: &str, quality: f32) -> ShotCandidate {
         kind: CandidateKind::Subject,
         crop: Rect::new(0.3, 0.2, 0.4, 0.4),
         quality,
+        settled: 1.0,
         available: true,
         recently_used_at: None,
         priority: 0,
     }
+}
+
+/// A wide and `n` subjects of full quality, `s1` to `sn`, each on a source
+/// of its own, so that no cut between them is a jump cut.
+pub(super) fn stage(n: usize) -> Vec<ShotCandidate> {
+    let mut list = vec![wide("wide", "cam0")];
+    list.extend((1..=n).map(|i| subject(&format!("s{i}"), &format!("cam{i}"), 1.0)));
+    list
 }
 
 /// A director with the specification defaults.
@@ -145,6 +155,14 @@ impl Sim {
             out.push((now, decision));
         }
         out
+    }
+
+    /// How many times `shot` was taken at or after `from`.
+    pub(super) fn turns(&self, shot: &str, from: Duration) -> usize {
+        self.takes
+            .iter()
+            .filter(|(at, s, _)| *at >= from && s.0 == shot)
+            .count()
     }
 
     /// The subject shots taken so far, in order, leaving out wides.

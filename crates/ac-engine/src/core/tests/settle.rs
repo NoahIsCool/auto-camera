@@ -7,13 +7,15 @@
 //! starts a transition supersede it (one that does nothing does not), and
 //! it is dropped with the fenced take's notice when preview changes during
 //! the wait, or with the switcher's reason when its source drops out. With
-//! the rule off every take is immediate, and the director's own takes are
-//! never delayed.
+//! the rule off every take is immediate. The rule is the operator's: the
+//! director's own takes are not timed by it but by the director's own wait
+//! ([`ac_director::director`], step 7); [`director`] has the tests of both
+//! rules where a director is at work.
 //!
-//! The rig's person stands still until frame [`JUMP`], when the detector
-//! sees them bigger and to the left: the medium and close shots travel to
-//! the new box for about a second, their settledness rising from about a
-//! quarter, while the wide stays settled.
+//! The [`jumping`] rig's person stands still until frame [`JUMP`], when
+//! the detector sees them bigger and to the left: the medium and close
+//! shots travel to the new box for about a second, their settledness
+//! rising from about a quarter, while the wide stays settled.
 
 use ac_core::Extent;
 use ac_director::Takeover;
@@ -21,6 +23,8 @@ use ac_director::Takeover;
 use super::*;
 use crate::config::SettleSettings;
 use crate::settle::{SettleRule, TakeKind, WaitingTake};
+
+mod director;
 
 /// The frame from which the detector sees the person's new box.
 const JUMP: u64 = 90;
@@ -374,10 +378,11 @@ fn a_take_that_cannot_go_on_air_is_refused_at_once_not_after_a_wait() {
 }
 
 #[test]
-fn the_director_s_own_takes_are_never_delayed() {
+fn the_operator_s_rule_does_not_time_the_director_s_takes() {
     // The same studio with the rule off and with a rule that would hold any
     // operator take of a subject shot not exactly on target: the director
-    // in Auto mode switches identically.
+    // in Auto mode switches identically. (Its takes have a wait of their
+    // own, the same in both runs; see the last tests.)
     let program = |settle: SettleSettings| {
         let mut c = config(3);
         c.director.mode = DirectorMode::Auto;
@@ -511,71 +516,4 @@ fn a_late_press_during_the_mix_of_an_auto_that_fired_by_itself_lands_it_or_does_
     assert_eq!(rig.cut(), Ok(CommandReply::Done));
     assert!(!rig.core.switcher().in_transition());
     assert_eq!(rig.core.switcher().program(), Some(&medium()));
-}
-
-#[test]
-fn accepting_a_suggestion_waits_like_auto_and_a_second_accept_forces_it() {
-    // Moving subjects, the wide on air and the director suggesting; the
-    // first suggestion it stages that is well short of settled.
-    let suggesting = || {
-        let mut c = config(3);
-        c.director.mode = DirectorMode::Suggest;
-        c.director.profile = ContentProfile::Music;
-        c.switcher.settle = on();
-        let mut rig = Rig::new(c);
-        rig.run(5);
-        preview_and_cut(&mut rig, "cam/wide");
-        for _ in 0..(20.0 * FPS) as usize {
-            rig.step();
-            let snap = rig.snapshot();
-            if let Some(s) = snap.director.suggestion.clone()
-                && snap.switcher.preview.as_ref() == Some(&s)
-                && snap.shot(&s).is_some_and(|v| v.settled < 0.5)
-            {
-                return (rig, s);
-            }
-        }
-        panic!("no suggestion of a travelling shot");
-    };
-    let (mut rig, s) = suggesting();
-    assert_eq!(
-        rig.apply(EngineCommand::AcceptSuggestion { shot: s.clone() }),
-        Ok(CommandReply::Done)
-    );
-    assert_eq!(
-        waiting(&rig),
-        Some(WaitingTake::new(TakeKind::Auto, s.clone()))
-    );
-    assert!(!rig.core.switcher().in_transition());
-    // Accept again: the mix starts at once.
-    rig.apply(EngineCommand::AcceptSuggestion { shot: s.clone() })
-        .unwrap();
-    assert!(rig.core.switcher().in_transition());
-    assert_eq!(rig.preview(), Some(s.clone()), "coming in");
-    assert_eq!(waiting(&rig), None);
-    // Left alone, the mix starts within half a second, as Enter's does.
-    let (mut rig, s) = suggesting();
-    rig.apply(EngineCommand::AcceptSuggestion { shot: s.clone() })
-        .unwrap();
-    let mut n = 0;
-    while !rig.core.switcher().in_transition() {
-        let snap = rig.snapshot();
-        assert!(snap.switcher.settle.waiting().is_some(), "tick {n}");
-        // The accepted shot holds preview while it waits, as a shot the
-        // operator staged does, so the director's next suggestion cannot
-        // stage over it and drop the take.
-        assert_eq!(snap.director.preview_held, Some(s.clone()), "tick {n}");
-        n += 1;
-        assert!(n <= 15, "past the wait");
-        rig.step();
-    }
-    assert_eq!(rig.preview(), Some(s.clone()));
-    let snap = rig.snapshot();
-    assert_eq!(snap.switcher.settle.dropped(), 0);
-    assert!(
-        snap.director.held_back > 0,
-        "the director moved on meanwhile"
-    );
-    rig.run_secs(1.0);
-    assert_eq!(rig.core.switcher().program(), Some(&s));
 }

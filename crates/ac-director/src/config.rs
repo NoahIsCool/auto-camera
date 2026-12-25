@@ -12,9 +12,36 @@
 //! | Transition | mix | cut | Dissolve for sermon and prayer; cut for music |
 //!
 //! Shared defaults: jump-cut IoU 0.4, challenger margin δ = 0.1 held for
-//! 0.75 s, fallback when program quality is below 0.3 for 0.5 s, and the
-//! [`ScoreWeights`] defaults (wide weight 0.75, 0.05 per priority level, a
-//! variety penalty of 0.3 decaying over 60 s; see [`crate::candidate`]).
+//! 0.75 s, fallback when program quality is below 0.3 for 0.5 s (the same
+//! half second a suggestion in doubt keeps its place), and the
+//! [`ScoreWeights`] defaults: wide weight 0.75, a variety penalty of 0.3
+//! decaying over 60 s ([`crate::candidate`]), and a priority ratio of 1.5
+//! ([`crate::turn`]). At 1.5 a shot one priority level up comes round half
+//! as often again, and the five priorities the engine has span a factor of
+//! five between the top and the bottom: a tilt, not a wall. The engine
+//! ranks prompts by their order in the list when the operator gives no
+//! priorities, so the ratio also sets how much an order nobody chose on
+//! purpose matters; at 2 the fifth prompt's shots would come round a
+//! sixteenth as often as the first's, which on a full stage is close to
+//! never.
+//!
+//! The margin δ has two uses with one meaning, "clearly ahead": a
+//! challenger's claim leads the suggestion's when it is more than `1 + δ`
+//! times as large, and the suggestion is a better picture than program
+//! when its score leads program's by δ.
+//!
+//! A due take waits for its shot's camera to settle: until its settledness
+//! is at least 0.6, for at most 0.5 s. Both numbers are the
+//! specification's for a take ("delay a take ≤0.5 s until the preview crop
+//! settles") and the ones the operator's own takes can be made to wait by
+//! (the engine's settle-before-take rule); 0.6 is a crop within a tenth of
+//! its size of where it is going, which a camera at rest on its subject is
+//! with the framing's default dead zones (0.68 at the least; with dead
+//! zones of a tenth of the crop or more a camera at rest can read less,
+//! and every take of it then waits the half second). Half a second is
+//! about one half-life of the framing springs, so a camera caught in
+//! mid-move has covered more than half of what was left, and slowed by as
+//! much, by the time the take goes anyway.
 //!
 //! The operator's side has its own parameters, the same for both profiles:
 //! a shot the operator skips is left out of the suggestions for 30 s, and
@@ -24,10 +51,14 @@
 //! holds the director's takes for 10 s after each manual action instead.
 //!
 //! Invariant: a [`DirectorConfig`] accepted by [`DirectorConfig::validate`]
-//! has finite, non-negative weights, thresholds inside `0.0..=1.0`, a
-//! minimum dwell no longer than either maximum dwell, and a skip window and
-//! a pause longer than zero. The director relies on this to keep every
-//! score finite and every skip and pause able to end.
+//! has finite, non-negative weights, a priority ratio from 1 to 16,
+//! thresholds inside `0.0..=1.0`, a minimum dwell no longer than either
+//! maximum dwell, and a skip window and a pause longer than zero. The
+//! director relies on this to keep every score and claim finite, a higher
+//! priority from ever counting for less, and every skip and pause able to
+//! end. The settling wait may
+//! be zero, which switches it off; any length of it ends, since it is
+//! measured from the first tick a take was held back.
 
 use std::time::Duration;
 
@@ -133,18 +164,25 @@ pub struct DirectorConfig {
     pub transition: TransitionHint,
     /// Largest crop IoU allowed between two shots of the same source.
     pub jump_cut_iou: f64,
-    /// Margin δ by which a challenger must lead before it counts.
+    /// Margin δ by which a challenger must lead before it counts: a claim
+    /// by the factor `1 + δ`, a score by δ (see the [module docs](self)).
     pub margin: f32,
     /// How long the lead must hold before the suggestion changes, and before
     /// Auto takes a suggestion that beats program.
     pub hold: Duration,
-    /// Weights of the scoring function.
+    /// Weights of the score and of the turns.
     pub scoring: ScoreWeights,
     /// Program quality below this counts as lost; candidates below it are
     /// never suggested.
     pub fallback_quality: f32,
     /// How long program quality must stay low before falling back to a wide.
     pub fallback_after: Duration,
+    /// Settledness at which a suggested shot's camera counts as settled, so
+    /// a due take of it goes at once.
+    pub settled_at: f32,
+    /// Longest a due take waits for a shot less settled than that. Zero
+    /// switches the wait off.
+    pub settle_wait: Duration,
     /// What the operator's own switching does in Auto mode.
     pub takeover: Takeover,
     /// How long each manual action holds auto-takes with
@@ -168,6 +206,8 @@ impl DirectorConfig {
             scoring: ScoreWeights::default(),
             fallback_quality: 0.3,
             fallback_after: Duration::from_millis(500),
+            settled_at: 0.6,
+            settle_wait: Duration::from_millis(500),
             takeover: Takeover::default(),
             pause: Duration::from_secs(10),
             skip: Duration::from_secs(30),
@@ -184,9 +224,17 @@ impl DirectorConfig {
         }
         unit("jump_cut_iou", self.jump_cut_iou)?;
         unit("fallback_quality", f64::from(self.fallback_quality))?;
+        unit("settled_at", f64::from(self.settled_at))?;
         non_negative("margin", f64::from(self.margin))?;
         non_negative("wide_weight", f64::from(self.scoring.wide_weight))?;
-        non_negative("priority_weight", f64::from(self.scoring.priority_weight))?;
+        let ratio = f64::from(self.scoring.priority_ratio);
+        if !(1.0..=16.0).contains(&ratio) {
+            return Err(ConfigError::OutOfRange {
+                name: "priority_ratio",
+                value: ratio,
+                range: "1..=16",
+            });
+        }
         non_negative("variety_penalty", f64::from(self.scoring.variety_penalty))?;
         positive("pause", self.pause)?;
         positive("skip", self.skip)
@@ -278,6 +326,11 @@ mod tests {
         assert_eq!(music.transition, TransitionHint::Cut);
         assert_eq!(music.hold, Duration::from_millis(750));
         assert!((music.margin - 0.1).abs() < 1e-6);
+        // The settling wait is the same for both: the specification's.
+        for c in [&talk, &music] {
+            assert!((c.settled_at - 0.6).abs() < 1e-6);
+            assert_eq!(c.settle_wait, Duration::from_millis(500));
+        }
         assert!(talk.validate().is_ok() && music.validate().is_ok());
     }
 
@@ -361,6 +414,19 @@ mod tests {
             ..base()
         };
         assert!(quality.validate().is_err());
+        for settled_at in [-0.1, 1.01, f32::NAN] {
+            let settled = DirectorConfig {
+                settled_at,
+                ..base()
+            };
+            assert!(matches!(
+                settled.validate(),
+                Err(ConfigError::OutOfRange {
+                    name: "settled_at",
+                    ..
+                })
+            ));
+        }
         let scoring = ScoreWeights {
             variety_penalty: f32::INFINITY,
             ..ScoreWeights::default()
@@ -376,6 +442,8 @@ mod tests {
             hold: Duration::ZERO,
             jump_cut_iou: 1.0,
             fallback_quality: 0.0,
+            settled_at: 0.0,
+            settle_wait: Duration::ZERO,
             dwell: Dwell {
                 min: dwell.max_wide,
                 ..dwell
@@ -386,26 +454,29 @@ mod tests {
     }
 
     #[test]
-    fn priority_weight_must_be_finite_and_non_negative() {
-        let with = |priority_weight| DirectorConfig {
+    fn the_priority_ratio_must_lie_between_1_and_16() {
+        let with = |priority_ratio| DirectorConfig {
             scoring: ScoreWeights {
-                priority_weight,
+                priority_ratio,
                 ..ScoreWeights::default()
             },
             ..DirectorConfig::default()
         };
-        assert!((ScoreWeights::default().priority_weight - 0.05).abs() < 1e-6);
-        for bad in [-0.05, f32::NAN, f32::INFINITY] {
+        assert!((ScoreWeights::default().priority_ratio - 1.5).abs() < 1e-6);
+        // Under 1 a higher priority would count for less; NaN and beyond
+        // 16 would not keep every claim finite and ordered.
+        for bad in [0.0, 0.99, -2.0, 16.5, f32::NAN, f32::INFINITY] {
             assert!(matches!(
                 with(bad).validate(),
                 Err(ConfigError::OutOfRange {
-                    name: "priority_weight",
+                    name: "priority_ratio",
                     ..
                 })
             ));
         }
-        // Zero turns priorities off; a large weight is the operator's call.
-        assert!(with(0.0).validate().is_ok());
-        assert!(with(2.0).validate().is_ok());
+        // 1 turns priorities off; 16 is the operator's call.
+        for good in [1.0, 1.5, 2.0, 16.0] {
+            assert!(with(good).validate().is_ok());
+        }
     }
 }
