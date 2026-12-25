@@ -228,7 +228,7 @@ A notice says which happened.
 
 The director suggests a shot that shows its subject, never the one on air
 or one too like it. Such shots take turns, the one longest off air first;
-a higher-priority prompt's come round sooner, and none is left out.
+a higher-priority prompt's come round sooner, and none is crowded out.
 Someone who walks gets their turn like someone who stands, and a subject
 the tracker doubts for a moment keeps its place in the queue. In Auto mode
 the director takes the suggestion when the shot on air has had its time,

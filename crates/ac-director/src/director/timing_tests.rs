@@ -4,8 +4,10 @@
 
 use std::time::Duration;
 
+use ac_core::ShotId;
+
 use super::Director;
-use super::test_support::{Sim, director, id, input, subject, tick_time, wide};
+use super::test_support::{Sim, director, id, input, stage, subject, tick_time, wide};
 use crate::{ContentProfile, DirectorConfig, DirectorMode, Reason, ShotCandidate, TransitionHint};
 
 #[test]
@@ -300,6 +302,36 @@ fn a_clock_step_backwards_starts_the_waits_of_new_shots_afresh() {
     // not) and take the suggestion within a few seconds.
     for s in 20..=50 {
         assert_eq!(tick(s, &both), Some(id("a")), "at {s} s");
+    }
+}
+
+#[test]
+fn after_a_clock_step_backwards_every_shot_still_has_its_turn() {
+    // Six shots in rotation for ten minutes, then the clock steps back to
+    // zero (a source that restarts its timestamps) while the engine's
+    // stamps of when each shot left program are still those of the old
+    // clock: up to ten minutes ahead of the new one. A stamp that counted
+    // as "just now" for as long as it lay ahead would leave its shot with
+    // no claim for those ten minutes, and the two shots stamped earliest
+    // would pass the air between them. A stamp from the future counts as
+    // none instead: the five shots off program have a turn each in the
+    // first round, 20 s apart.
+    let mut sim = Sim::new(director(DirectorMode::Auto, ContentProfile::Talk), None);
+    sim.run(Duration::from_secs(600), |_| stage(6));
+    let (before, on_air) = (sim.takes.len(), sim.program.clone().unwrap());
+    let ahead = sim.used.values().filter(|at| **at > tick_time(1050));
+    assert!(ahead.count() >= 4, "stamps of the old clock lie ahead");
+    (sim.next, sim.on_air_since) = (0, Duration::ZERO);
+    sim.run(Duration::from_secs(105), |_| stage(6));
+    let after: Vec<&ShotId> = sim.takes[before..].iter().map(|(_, s, _)| s).collect();
+    assert_eq!(after.len(), 5, "{after:?}");
+    for i in 1..=6 {
+        let shot = id(&format!("s{i}"));
+        assert_eq!(
+            after.iter().filter(|s| ***s == shot).count(),
+            usize::from(shot != on_air),
+            "{shot:?} in {after:?}"
+        );
     }
 }
 

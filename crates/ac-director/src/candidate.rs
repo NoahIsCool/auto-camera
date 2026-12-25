@@ -54,8 +54,9 @@
 //! gives way to such a shot as soon as the minimum dwell allows (unless
 //! that shot has only just been on air), and a subject shot on program
 //! never gives way to the wide for being worse. The wide stays the safety
-//! shot (fallback, establishing, a breath in the rotation) without
-//! crowding out the singles.
+//! shot (establishing, fallback, and the shot to go to when no subject
+//! shot is a good picture) without crowding out the singles: it is not
+//! one of the shots that take turns ([`crate::turn`], *The wide*).
 //!
 //! *Why a recency penalty.* A shot that has only just left program should
 //! not cut its successor short: without the penalty two shots of unequal
@@ -166,8 +167,11 @@ fn unit(value: f32) -> f32 {
 /// ([`crate::turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ScoreWeights {
-    /// Multiplier `k` applied to a wide's quality, in its score and in its
-    /// turn weight; subject shots use 1.
+    /// Multiplier `k` applied to a wide's quality in its score; subject
+    /// shots use 1. It is also the line between the tiers of the turns: a
+    /// subject shot whose score before the penalty is at least this has
+    /// its turn before the wide ([`crate::turn::tier`]). It is in no turn
+    /// weight.
     pub wide_weight: f32,
     /// Ratio `ρ` by which each priority level of a shot's prompt multiplies
     /// its turn weight: how many times as often a shot one level up comes

@@ -14,10 +14,11 @@
 //! each tick, who was taken when) and work every wait and claim out the
 //! long way, from the formula in [`crate::turn`]:
 //!
-//! * Takes come at least every longest dwell (and the longest blink, on
-//!   which nothing is taken), no shot follows itself or is taken on a
-//!   tick it is in doubt, and after the establishing shot no take is of
-//!   the wide or of the poor shot: they stand behind every good shot.
+//! * Takes come at least every longest dwell, give or take the ticks on
+//!   which a due take cannot go (its shot not staged yet, or in doubt:
+//!   [`Case::longest_gap`]), no shot follows itself or is taken on a tick
+//!   it is in doubt, and after the establishing shot no take is of the
+//!   wide or of the poor shot: they stand behind every good shot.
 //! * A shot that became the suggestion had, on that tick, the largest
 //!   claim of all the good shots off program, and among equal claims was
 //!   the first listed.
@@ -75,6 +76,21 @@ impl Case {
             return false;
         };
         period != 0 && k >= 1 && (k + offset) % period < run.min(period - 1)
+    }
+
+    /// The most ticks from one take to the next: the longest dwell, and
+    /// the ticks on which a take that is due cannot go.
+    ///
+    /// A due take is a tick late when its suggestion changed on the tick it
+    /// fell due (the new one is staged first), and late for as long as its
+    /// shot is in doubt. The two can follow each other, once: a suggestion
+    /// in doubt when the take falls due is replaced before it is believed
+    /// again (a challenger's lead has lasted its hold), the new one is
+    /// staged for a tick, and may then be in doubt for a blink of its own.
+    /// A third suggestion would need a hold of its own, which is longer
+    /// than a staging and a blink.
+    fn longest_gap(&self) -> u64 {
+        self.dwell.1.max(self.dwell.2) + 1 + 2 * self.longest_blink()
     }
 
     /// The longest blink of any shot, in ticks.
@@ -235,10 +251,7 @@ fn longest_wait(n: usize, longest: f64, heaviest: f64, w: f64, margin: f64) -> f
 /// Checks one run against every promise in the module docs.
 fn check(case: &Case, run: &Run) -> Result<(), TestCaseError> {
     let n = case.shots.len();
-    // A due take is at most a tick late for its staging (its suggestion
-    // may have changed on the tick it fell due, and is staged first), and
-    // then for as long as its shot is in doubt.
-    let longest_ticks = case.dwell.1.max(case.dwell.2) + 1 + case.longest_blink();
+    let longest_ticks = case.longest_gap();
     prop_assert_eq!(run.takes.first(), Some(&(0, None)), "the wide establishes");
     for pair in run.takes.windows(2) {
         let ((before, from), (at, to)) = (pair[0], pair[1]);
@@ -344,7 +357,7 @@ fn run_secs(case: &Case) -> u64 {
         .collect();
     let heaviest = weights.iter().copied().fold(0.0, f64::max);
     let lightest = weights.iter().copied().fold(f64::INFINITY, f64::min);
-    let longest = 0.1 * (case.dwell.1.max(case.dwell.2) + 1 + case.longest_blink()) as f64;
+    let longest = 0.1 * case.longest_gap() as f64;
     let bound = longest_wait(
         case.shots.len(),
         longest,

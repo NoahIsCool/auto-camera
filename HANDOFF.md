@@ -34,9 +34,10 @@ none). What is built now:
   priority level. Subject shots that show their subject come before the
   wide, the wide before poor shots. The suggestion changes only when
   another shot has led it by a tenth for 0.75 s. Proved in the module
-  docs and checked by property tests: no shot is left out (a bound on
-  the wait), and a heavier shot never has fewer turns than a lighter
-  one. A shot never on program counts as having waited a minute more.
+  docs and checked by property tests, for shots that stay eligible: no
+  shot is left out (a bound on the wait), and a heavier shot never has
+  fewer turns than a lighter one. A shot never on program counts as
+  having waited a minute more.
 - **Doubt** (`ac-director` `doubt.rs`): a shot whose quality drops under
   the fallback floor counts, for up to half a second, as it was before
   the drop, wherever it stands in the queue; nothing is taken on a tick
@@ -51,21 +52,52 @@ none). What is built now:
   air; in `turns/doubt.rs` the tracker blinks) and
   `core/tests/settle/director.rs`. Faults planted by hand in each rule
   fail a test (the pull request lists them).
-- Known limit, to do next: the suggestion is chosen a turn ahead, when
-  the shot before it goes on air, so a heavier shot's faster-growing
-  claim is read a turn early. On a small stage a priority level counts
-  for less than the arithmetic says (among five shots, two levels up give
-  every third or fourth turn where the weights say 32 %; among three, one
-  level gives nothing), and a take that falls a tick late can swap two
-  near-level claims. The cure to try: compare the claims as they will
-  stand when the take falls due, `weight x (waited + time left to the
-  longest dwell)`, which does not change during a dwell.
+- Known limits, in the order they are to be cured. The module docs of
+  `turn.rs` state each (*Jump cuts*, *New shots*, *Few shots*).
+  1. **A shot that is a jump cut from every other good shot is never cut
+     to.** Three people side by side on one camera with one framing each:
+     the outer two alternate, the one in the middle has no turn, whatever
+     the priorities. With two framings each the six shots share evenly
+     (`turn_tests.rs`). To build: a jump cut bars a cut, not a turn.
+     Choose a turn-holder as the suggestion is chosen now, but among all
+     good shots; when it would be a jump cut from program, suggest a
+     bridge (the best eligible shot that is no jump cut from the
+     turn-holder, the wide if need be) and take the turn-holder next.
+     `director.rs` is near the size limit: the choice wants a module of
+     its own.
+  2. **Newcomers.** The fixed credit of one window is wrong at both ends:
+     in a round shorter than the window a subject found again under new
+     numbers has a turn per number, and on a full stage a person who
+     walks on waits minutes (164 s among twelve shots in the Talk
+     profile). And a subject the tracker has only just found again goes
+     first the moment it is good, because its claim grew while it was
+     lost: on a replay of people walking on, 9 of 41 turns ended on the
+     wide within 4 s, 5 of them on shots that had been good for under
+     3 s. To build: a shot stands in the first tier only once it has been
+     good for a few seconds, and leaves it under a lower line; a newcomer
+     is credited with the longest wait among the good shots at its first
+     sight; a newcomer whose picture was on air lately under another
+     number inherits that wait.
+  3. **The suggestion is chosen a turn ahead**, when the shot before it
+     goes on air, so a heavier shot's faster-growing claim is read a turn
+     early. On a small stage a priority level counts for less than the
+     arithmetic says (among five shots, two levels up give every third or
+     fourth turn where the weights say 32 %; among three, one level gives
+     nothing), and a take that falls a tick late can swap two near-level
+     claims. The cure to try: compare the claims as they will stand when
+     the take falls due, `weight x (waited + time left to the longest
+     dwell)`, which does not change during a dwell.
+  4. **A subject that changes its look where it stands** (turns round, or
+     the stage lights change) can stay "not sure", and so off air, for as
+     long as the detector's boxes agree with its box: an agreeing
+     detection re-anchors the box and leaves the tracker with its old
+     template (`SourceVision::is_sure`). To build: restart the tracker
+     when detections agree and its reports have been refused for a few
+     looks.
 - Not done: the framer's lead for a steady walk (spec C.4), so a camera
   that follows someone still counts as travelling and each take of it
   waits its half second; a term for activity (who moves or speaks); turns
-  by subject rather than by shot; a subject that returns under a new
-  number is a newcomer each time (once per number; the cure is in the
-  tracker).
+  by subject rather than by shot.
 
 ## Production pass, 2026-12-21 and 22
 

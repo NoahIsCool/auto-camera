@@ -91,14 +91,18 @@ another's makes its shots' waiting count one and a half times. So a higher
 prompt's shots come round sooner: about one and a half times as often per
 level on a full stage, less on a small one, where turns come whole (among
 five shots, one two levels up has every third or fourth turn; among three,
-a level changes nothing). A higher prompt's shot never comes round less
-often than a lower one's, and no prompt is left out, however many shots
+a level changes nothing). No prompt is crowded out, however many shots
 the others have. A shot
 counts in full when its picture shows its subject, whether the subject
 stands or walks; one that shows only part of it waits longer, and one that
 shows under five sixths of it goes on air only when there is neither a
 better shot nor a wide to go to. A subject that has just appeared is
-treated as having waited a minute. A subject is ranked by the query that
+treated as having waited a minute: on a small stage it goes next, on a
+full one it can wait minutes behind shots that have waited longer. The
+director never cuts between two pictures of one camera that largely
+overlap, so people who stand side by side on one camera need two
+`presets` each (a medium and a close overlap little): with one each, the
+one in the middle is not shown. A subject is ranked by the query that
 first found it, not by other prompts that also box it (one stray box would
 otherwise rank the wrong person up). Only differences count: queries that
 all share one priority are directed as with no ranking at all, and a query

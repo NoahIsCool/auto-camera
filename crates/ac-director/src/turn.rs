@@ -64,6 +64,11 @@
 //! least its weight that stays eligible has a turn of its own (a newcomer
 //! excepted while its credit runs, see *New shots*). In a small pool a
 //! higher priority may win a shot little; it never loses it anything.
+//! What can lose a shot turns is its own picture: a shot is not eligible
+//! while it would be a jump cut from program, so two framings of one
+//! person that overlap that much never follow each other. Between them
+//! they have every other turn at most, whatever their weight: beside one
+//! other shot, each has half the turns of that one (see *Jump cuts*).
 //!
 //! *Why the weight multiplies.* The first director added a fixed bonus per
 //! priority level to a score whose recency penalty ran out after `W`. A
@@ -105,6 +110,20 @@
 //! take: at that take X has waited `(n − 2) · D · (1 + δ) · w⁺ / w + h` at
 //! most, and the takes that remain of the `n` add `(n − 2) · D` at most. ∎
 //!
+//! *Jump cuts.* Both results are about shots that stay eligible, and a
+//! shot is not eligible while it would be a jump cut from program (the
+//! same camera and largely the same picture). Mostly that only orders the
+//! turns: the shot goes after one it is no jump cut from. But a shot that
+//! is a jump cut from every other good shot is eligible only while none
+//! of them is on program, and the wide, from which it could be cut to,
+//! stands behind them all and is never taken while one of them can be.
+//! Three people side by side on one camera with one framing each are the
+//! case: the outer two alternate and the one in the middle is not shown,
+//! whatever their priority. With two framings each (a medium and a close
+//! overlap little) all six shots share the air evenly. The rule that is
+//! missing is that a jump cut should bar a cut and not a turn: the
+//! director should go to such a shot by way of another.
+//!
 //! *Quality.* Within a tier, a shot that shows a little less of its
 //! subject has less weight by that much and waits longer in proportion.
 //! Further down quality is a matter of tiers, not of weights: a subject
@@ -125,23 +144,26 @@
 //!
 //! *New shots.* A shot that was never on program has no time off it to
 //! count. Counting from the start of the show would put every newcomer at
-//! the head of the queue whatever its weight, and a subject that the
-//! tracker loses and finds again under a new number would jump the queue
-//! each time. Counting from its first appearance would make a person who
-//! walks on wait a whole round before they are shown. So a newcomer is
-//! credited with one window `W` when it appears: it goes ahead of shots of
-//! its weight that were on program within the last `W` and behind those
-//! that have waited longer. When the director starts, every shot is a
-//! newcomer with the same wait, and the heaviest goes first.
+//! the head of the queue whatever its weight; counting from its first
+//! appearance would make a person who walks on wait a whole round before
+//! they are shown. So a newcomer is credited with one window `W` when it
+//! appears: it goes ahead of shots of its weight that were on program
+//! within the last `W` and behind those that have waited longer. When the
+//! director starts, every shot is a newcomer with the same wait, and the
+//! heaviest goes first.
 //!
-//! The credit is a compromise, because the director cannot tell the two
-//! cases apart: a person who walks on and a subject found again under a
-//! new number are both new shots. A subject that keeps coming back under
-//! new numbers therefore cannot push the queue aside, and it is not shown
-//! as often as one that is tracked without a break either: once per
-//! number at most, and in a long round not at all if each number is gone
-//! before its turn comes. The cure for that is a tracker that keeps its
-//! numbers, not a rule here.
+//! A fixed credit is a compromise, and it is wrong at both ends. Where
+//! the shots come round in less than `W` (five shots of eight seconds),
+//! every other shot was on program within the last `W` and a newcomer
+//! goes next. A subject that the tracker loses and finds again under a
+//! new number is a newcomer each time, so there it has a turn for every
+//! number while the shots beside it have one a round. Where a round is
+//! much longer than `W` (thirty shots), a person who walks on waits
+//! behind every shot that has waited longer than `W`, which is most of a
+//! round: minutes. The director cannot tell the two cases apart, since a
+//! person who walks on and a subject found again are both new shots; a
+//! tracker that keeps its numbers cures the first, and the second wants
+//! a credit that follows the queue and not the clock.
 //!
 //! # Invariants
 //!
@@ -216,15 +238,21 @@ pub fn weight(candidate: &ShotCandidate, weights: &ScoreWeights) -> f64 {
 /// the director first saw it (`first_seen`) plus the `window` a newcomer is
 /// credited with.
 ///
-/// A time later than `now` (a clock glitch) counts as `now`.
+/// A use later than `now` is a stamp from a clock that has since stepped
+/// back. It says nothing about the new clock, so it counts as none and the
+/// shot waits as a newcomer does. (Counted as `now` it would leave the shot
+/// without a claim for as long as the stamp lay ahead: after a step back
+/// of ten minutes, ten minutes in which the shots stamped earliest pass
+/// the air between them.) A first sighting later than `now` counts as
+/// `now`.
 pub fn waited(
     candidate: &ShotCandidate,
     first_seen: Duration,
     now: Duration,
     window: Duration,
 ) -> Duration {
-    match candidate.recently_used_at {
-        Some(used) => now.saturating_sub(used),
+    match candidate.recently_used_at.filter(|used| *used <= now) {
+        Some(used) => now - used,
         None => now.saturating_sub(first_seen).saturating_add(window),
     }
 }

@@ -215,12 +215,19 @@ impl SourceVision {
     /// of its subject ([`crate::catalog::score`]). It is the store's own
     /// yes or no, not a degree: a report below that confidence does not
     /// move the subject's box, and one the detector no longer vouches for
-    /// is not passed on at all, so the box of a subject that is not sure
-    /// is where it was last believed, not where it is. How closely the
-    /// tracker's template fits above that line says how much the subject
-    /// has changed since it was last seen (someone who walks and turns
-    /// fits less closely than a guitar on its stand), not how well it is
-    /// placed.
+    /// is not passed on at all. The box of a subject that is not sure is
+    /// then where the tracker last placed it with confidence or where the
+    /// detector last found it, whichever is newer: as old as the
+    /// detector's last look, and not where the subject is on this frame.
+    /// (A known gap: a detection that agrees with the box re-anchors it
+    /// without restarting the tracker, so a subject that changes its look
+    /// where it stands, and whose tracker fits it poorly from then on,
+    /// stays not sure although the detector finds it on every pass.)
+    ///
+    /// How closely the tracker's template fits above that line says how
+    /// much the subject has changed since it was last seen (someone who
+    /// walks and turns fits less closely than a guitar on its stand), not
+    /// how well it is placed.
     pub fn is_sure(&self, id: SubjectId) -> bool {
         let floor = self.store.config().track_min_confidence;
         self.store

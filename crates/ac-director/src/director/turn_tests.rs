@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ac_core::ShotId;
+use ac_core::{Rect, ShotId};
 
 use super::Director;
 use super::test_support::{Sim, director, id, input, stage, subject, tick_time, wide};
@@ -158,7 +158,7 @@ fn a_newcomer_in_a_short_round_is_next() {
 }
 
 #[test]
-fn a_subject_that_keeps_coming_back_under_new_numbers_does_not_jump_the_queue() {
+fn in_a_long_round_a_subject_that_comes_back_under_new_numbers_does_not_jump_the_queue() {
     // Six steady shots, and a thing the detector finds for forty seconds
     // of every minute, as a new subject each time: a new shot that was
     // never on program. Each has the newcomer's credit and no more. In a
@@ -166,7 +166,8 @@ fn a_subject_that_keeps_coming_back_under_new_numbers_does_not_jump_the_queue() 
     // longer than a window, so it has no more turns than a steady shot
     // has, and the steady shots keep their strict turns. (Were newcomers
     // put first, it would be on air every time it came: twice as often as
-    // anything that stays.)
+    // anything that stays. In a round shorter than the window that is
+    // what the credit comes to, as the test above shows for one newcomer.)
     let mut sim = Sim::new(director(DirectorMode::Auto, ContentProfile::Talk), None);
     sim.run(Duration::from_secs(1800), |now| {
         let mut list = stage(6);
@@ -187,6 +188,40 @@ fn a_subject_that_keeps_coming_back_under_new_numbers_does_not_jump_the_queue() 
     let (least, most) = (steady.iter().min().unwrap(), steady.iter().max().unwrap());
     assert!(comes_and_goes <= *least, "{comes_and_goes}, {steady:?}");
     assert!(*least >= 14 && most - least <= 1, "{steady:?}");
+}
+
+#[test]
+fn people_side_by_side_with_two_framings_each_share_the_air() {
+    // Three people in a row on one camera. Each one's medium (half the
+    // picture) overlaps the mediums beside it too much to cut between
+    // them; a close (a quarter) overlaps no other shot that much, its own
+    // person's medium included. So every shot can be reached from some
+    // other, and the six have their turns evenly, with no wide between
+    // them. (With the mediums alone the one in the middle is never cut
+    // to: *Jump cuts* in `crate::turn`.)
+    for profile in [ContentProfile::Talk, ContentProfile::Music] {
+        let mut sim = Sim::new(director(DirectorMode::Auto, profile), None);
+        sim.run(Duration::from_secs(1800), |_| {
+            let mut list = vec![wide("wide", "cam")];
+            for i in 0..3 {
+                let centre = 0.3 + 0.125 * f64::from(i);
+                let mut medium = subject(&format!("p{}-medium", i + 1), "cam", 1.0);
+                medium.crop = Rect::new(centre - 0.25, 0.3, 0.5, 0.5);
+                let mut close = subject(&format!("p{}-close", i + 1), "cam", 1.0);
+                close.crop = Rect::new(centre - 0.125, 0.35, 0.25, 0.25);
+                list.extend([medium, close]);
+            }
+            list
+        });
+        let from = Duration::from_secs(120);
+        let turns: Vec<usize> = (1..=3)
+            .flat_map(|i| ["medium", "close"].map(|size| format!("p{i}-{size}")))
+            .map(|name| sim.turns(&name, from))
+            .collect();
+        let (least, most) = (turns.iter().min().unwrap(), turns.iter().max().unwrap());
+        assert!(*least >= 10 && most - least <= 2, "{profile:?}: {turns:?}");
+        assert_eq!(sim.turns("wide", from), 0, "{profile:?}");
+    }
 }
 
 #[test]

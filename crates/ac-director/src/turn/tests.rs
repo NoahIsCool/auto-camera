@@ -141,8 +141,28 @@ fn a_shot_waits_from_when_it_left_program() {
         );
     }
     assert_eq!(waited(&c, secs(0.0), secs(40.0), window), Duration::ZERO);
-    // A time from the future counts as now.
-    assert_eq!(waited(&c, secs(0.0), secs(30.0), window), Duration::ZERO);
+}
+
+#[test]
+fn a_use_from_the_future_counts_as_none() {
+    // The stamp is from a clock that has since stepped back: the shot
+    // waits as one never on program does, from its first sighting and with
+    // the newcomer's credit, and not as one that left program this tick.
+    let window = secs(60.0);
+    let mut c = cand(CandidateKind::Subject, 1.0, 0);
+    c.recently_used_at = Some(secs(40.0));
+    let never = cand(CandidateKind::Subject, 1.0, 0);
+    for (first_seen, now) in [(0.0, 30.0), (20.0, 30.0), (0.0, 39.9), (35.0, 30.0)] {
+        let (first_seen, now) = (secs(first_seen), secs(now));
+        assert_eq!(
+            waited(&c, first_seen, now, window),
+            waited(&never, first_seen, now, window)
+        );
+    }
+    assert_eq!(waited(&c, secs(20.0), secs(30.0), window), secs(70.0));
+    // From the tick the clock reaches the stamp it is a use like any other.
+    assert_eq!(waited(&c, secs(20.0), secs(40.0), window), Duration::ZERO);
+    assert_eq!(waited(&c, secs(20.0), secs(41.0), window), secs(1.0));
 }
 
 #[test]
