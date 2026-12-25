@@ -374,15 +374,24 @@ fn the_lines_of_a_comparison_are_in_the_order_of_what_they_say() {
 #[test]
 fn the_first_line_is_worded_from_what_was_counted() {
     use Outcome::{FaultRose, OtherInput, Passes};
-    // (differs, rose, fell, info) among the lines, and the rows absent.
-    let line = |outcome: Outcome, counts: (usize, usize, usize, usize), absent: usize| {
+    // (differs, rose, fell, info) among the lines, and what the
+    // comparison holds beside them.
+    let worded = |outcome: Outcome, counts: (usize, usize, usize, usize), beside: Beside| {
         let told = |told: Told| match told {
             Told::Differs => counts.0,
             Told::Rose => counts.1,
             Told::Fell => counts.2,
             Told::Info => counts.3,
         };
-        headline(outcome, told, absent)
+        headline(outcome, told, beside)
+    };
+    // The same with nothing beside the lines but rows absent.
+    let line = |outcome: Outcome, counts: (usize, usize, usize, usize), absent: usize| {
+        let beside = Beside {
+            absent,
+            ..Beside::default()
+        };
+        worded(outcome, counts, beside)
     };
     assert_eq!(line(Passes, (0, 0, 0, 0), 0), "no count differs");
     assert_eq!(
@@ -419,6 +428,50 @@ fn the_first_line_is_worded_from_what_was_counted() {
     assert_eq!(
         line(OtherInput, (0, 5, 7, 3), 2),
         "not the same input (2 rows in one report only)"
+    );
+    // A report that lacks the counts of certainty its baseline has is
+    // other input for that alone, and beside other reasons.
+    let lacking = Beside {
+        lacking: true,
+        ..Beside::default()
+    };
+    assert_eq!(
+        worded(OtherInput, (0, 0, 4, 0), lacking),
+        "not the same input (this run's trace carried no tracker confidence and the baseline's \
+         did)"
+    );
+    let both = Beside {
+        absent: 1,
+        ..lacking
+    };
+    assert_eq!(
+        worded(OtherInput, (1, 0, 0, 0), both),
+        "not the same input (1 input count differs, 1 row in one report only, this run's trace \
+         carried no tracker confidence and the baseline's did)"
+    );
+    // What a tolerance let through is said after any tally, so that
+    // none of them claims more than was counted.
+    let within = |tolerated: u64| Beside {
+        tolerated,
+        ..Beside::default()
+    };
+    assert_eq!(
+        worded(Passes, (0, 0, 0, 0), within(1)),
+        "no count differs; not counting 1 count that differs within its tolerance"
+    );
+    assert_eq!(
+        worded(Passes, (0, 0, 3, 2), within(4)),
+        "no fault count rose, 3 fell; 2 information counts differ; not counting 4 counts that \
+         differ within their tolerance"
+    );
+    assert_eq!(
+        worded(FaultRose, (0, 1, 0, 0), within(2)),
+        "1 fault count rose, 0 fell; not counting 2 counts that differ within their tolerance"
+    );
+    assert_eq!(
+        worded(OtherInput, (1, 0, 0, 5), within(1)),
+        "not the same input (1 input count differs); not counting 1 count that differs within \
+         its tolerance"
     );
     let names = [Told::Differs, Told::Rose, Told::Fell, Told::Info].map(Told::name);
     assert_eq!(names, ["differs", "rose", "fell", "info"]);
@@ -459,9 +512,20 @@ fn a_total_that_rose_beside_rows_that_did_not_is_told() {
     assert_eq!(exit_status(Some(&compared)), FAULT_ROSE);
     assert_eq!(
         verdict(&compared, "base.json"),
-        "against base.json: 1 fault count rose, 1 fell\n  \
+        "against base.json: 1 fault count rose, 1 fell; not counting 4 counts that differ within \
+         their tolerance\n  \
          rose  stage / (all)   uncovered  5  ->  7\n  \
          fell  stage / person  uncovered  5  ->  3\n"
+    );
+    // A tolerance wide enough for the total passes, and the first line
+    // does not say that nothing differs: four rows and two totals do.
+    tolerances.set(Metric::Uncovered, 2);
+    let compared = against(baseline_of(&before), &report, &tolerances).expect("it compares");
+    assert_eq!(exit_status(Some(&compared)), PASSES);
+    assert_eq!(
+        verdict(&compared, "base.json"),
+        "against base.json: no count differs; not counting 7 counts that differ within their \
+         tolerance\n"
     );
     // Without the tolerance every row tells its own change, and the
     // totals repeat only those that rose.
@@ -534,12 +598,15 @@ fn a_comparison_says_when_the_counts_of_certainty_were_left_out() {
          not compared: unsure_on_a_thing, tracked, unsure (the baseline's trace carried no \
          tracker confidence)\n"
     );
-    // The other way round it is this run's trace that lacks them.
+    // The other way round it is this run's trace that lacks them, and
+    // with them a fault count its baseline was accepted with: that is
+    // not passed, and not failed either.
     let dropped = compare(&sure, &plain, &none).expect("the reports compare");
-    assert_eq!(exit_status(Some(&dropped)), PASSES);
+    assert_eq!(exit_status(Some(&dropped)), OTHER_INPUT);
     assert_eq!(
         verdict(&dropped, "base.json"),
-        "against base.json: no count differs\n  \
+        "against base.json: not the same input (this run's trace carried no tracker confidence \
+         and the baseline's did)\n  \
          not compared: unsure_on_a_thing, tracked, unsure (this run's trace carried no tracker \
          confidence)\n"
     );

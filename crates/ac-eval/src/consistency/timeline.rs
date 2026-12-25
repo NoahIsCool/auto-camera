@@ -8,7 +8,9 @@
 //! ([`steps`]). A step holds the source's frame and its subjects by id,
 //! each with the confidence its tracker had in it on that tick where the
 //! trace carries one ([`crate::trace::confidence`]); of two subjects with
-//! one id in a record, which the engine never writes, the first is taken.
+//! one id in a record, which the engine never writes, the first is taken,
+//! and the reader of confidences takes the same one, so a box is never
+//! judged by another entry's confidence.
 //! Every count below compares a step with the one before it, so a record
 //! that leaves the source out is no step, and the steps on either side of
 //! it are compared as neighbours.

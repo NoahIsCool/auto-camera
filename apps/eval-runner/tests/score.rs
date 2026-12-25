@@ -338,7 +338,7 @@ fn a_run_in_which_a_fault_count_rose_exits_with_1_and_says_where() {
 }
 
 #[test]
-fn a_trace_without_confidences_is_compared_without_the_counts_made_from_them() {
+fn a_trace_without_confidences_does_not_pass_a_baseline_that_has_them() {
     let dir = TempDir::new("plain");
     let (live, log) = record(&dir);
     let baseline = dir.join("baseline.json");
@@ -363,18 +363,33 @@ fn a_trace_without_confidences_is_compared_without_the_counts_made_from_them() {
             report.as_os_str(),
         ],
     );
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    // The table says that nothing was counted from confidences, and the
-    // comparison that those counts were left out: every other count is
-    // the same.
+    // The baseline was accepted with a fault count this trace cannot
+    // show: that is neither passed nor failed, it is other input. The
+    // table says that nothing was counted from confidences, and the
+    // comparison why it is other input and which counts were left out;
+    // every other count is the same.
+    assert_eq!(code, Some(3), "{stdout}{stderr}");
     assert!(
         stdout.contains("\nno tracker confidence in the trace: "),
         "{stdout}"
     );
     let verdict = format!(
-        "\nagainst {}: no count differs\n  not compared: unsure_on_a_thing, tracked, unsure \
-         (this run's trace carried no tracker confidence)\n",
+        "\nagainst {}: not the same input (this run's trace carried no tracker confidence and \
+         the baseline's did)\n  not compared: unsure_on_a_thing, tracked, unsure (this run's \
+         trace carried no tracker confidence)\n",
         baseline.display()
+    );
+    assert!(stdout.ends_with(&verdict), "{stdout}");
+    // The other way round nothing the baseline holds is missing: the run
+    // with confidences passes against the report without, and is told
+    // that three of its counts were not judged.
+    let (code, stdout, stderr) =
+        score(&live, &log, &[OsStr::new("--baseline"), report.as_os_str()]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let verdict = format!(
+        "\nagainst {}: no count differs\n  not compared: unsure_on_a_thing, tracked, unsure \
+         (the baseline's trace carried no tracker confidence)\n",
+        report.display()
     );
     assert!(stdout.ends_with(&verdict), "{stdout}");
     let scored = Report::from_json(&read(&report)).expect("the report reads back");
@@ -391,14 +406,6 @@ fn a_trace_without_confidences_is_compared_without_the_counts_made_from_them() {
     let mut same = before.total;
     (same.tracked, same.unsure, same.unsure_on_a_thing) = (0, 0, 0);
     assert_eq!(scored.total, same);
-    // The other way round it is the baseline that lacks them.
-    let (code, stdout, stderr) =
-        score(&live, &log, &[OsStr::new("--baseline"), report.as_os_str()]);
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(
-        stdout.contains("(the baseline's trace carried no tracker confidence)\n"),
-        "{stdout}"
-    );
 }
 
 #[test]

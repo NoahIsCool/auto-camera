@@ -15,7 +15,9 @@
 //!   the baseline's by more than its tolerance;
 //! * 1: scored, and on the baseline's input a fault count rose;
 //! * 3: scored, and the baseline is of other input: an input count
-//!   differs, or a source or a query is in one of the two reports only;
+//!   differs, a source or a query is in one of the two reports only, or
+//!   the baseline has the counts of certainty and this trace carries no
+//!   confidences;
 //! * 2: a file could not be read or is not what it should be, or the
 //!   report could not be written; the message on stderr names the file
 //!   and, where there is one, the line. Arguments that do not parse exit

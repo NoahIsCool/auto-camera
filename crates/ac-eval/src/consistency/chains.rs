@@ -92,6 +92,11 @@
 //!   and the subjects, taken by id. Where two pairings are equally good
 //!   (two things that one subject overlaps alike), the order of the
 //!   look's boxes decides, which is the detector's and part of the log.
+//!   Only the things and subjects that have a pair to make are in that
+//!   order: a box nobody is on, wherever the detector lists it, changes
+//!   no other thing's subject. So when two subjects have one box, on one
+//!   thing whose chain held neither, the thing's number is the lower id,
+//!   the older subject.
 
 use std::collections::BTreeSet;
 
@@ -183,8 +188,17 @@ pub(super) fn pair(
             free[s] = false;
         }
     }
-    let rows: Vec<usize> = (0..things.len()).filter(|&t| paired[t].is_none()).collect();
-    let cols: Vec<usize> = (0..subjects.len()).filter(|&s| free[s]).collect();
+    // Only what has a pair to make is assigned: a thing nobody is on and
+    // a subject on nothing would each take a place in the matrix, and
+    // with it a say in which of two equal pairings is found.
+    let open =
+        |t: usize, s: usize| paired[t].is_none() && free[s] && on_it(&things[t], &subjects[s].1);
+    let rows: Vec<usize> = (0..things.len())
+        .filter(|&t| (0..subjects.len()).any(|s| open(t, s)))
+        .collect();
+    let cols: Vec<usize> = (0..subjects.len())
+        .filter(|&s| (0..things.len()).any(|t| open(t, s)))
+        .collect();
     let cost: Vec<Vec<f64>> = rows
         .iter()
         .map(|&t| {

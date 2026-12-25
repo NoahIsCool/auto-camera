@@ -195,11 +195,17 @@ when no fault count rose; 1 when one rose; 3 when the baseline is of other
 input (`ticks`, `looks`, `looks_unplaced`, `things` or `boxes_ignored`
 differs, or a source or prompt is in one report only); 2 when a file
 cannot be used, with the file and the line in the message. A replay is
-exact, so nothing may differ unless `--tolerance uncovered=2` (any count's
-name) allows it. A report written before things were counted (version 1)
-is refused: score that run again for a new baseline. The three counts of
-certainty need `eval-runner`'s trace; against a report without them they
-are left out, and the comparison says so. Passes are matched to frames by
+exact, so a fault count that is one higher fails and an input count that
+is one off is other input, unless `--tolerance uncovered=2` (any count's
+name) allows a difference that large; the first line then says how many
+counts differ within their tolerance. Information counts, and fault
+counts that fell, are listed and never fail. A report written before
+things were counted (version 1) is refused: score that run again for a
+new baseline. The three counts of certainty need `eval-runner`'s trace.
+Against a baseline without them a run passes on the other counts, and the
+comparison says that they were left out; a run without them against a
+baseline that has them is other input (3), since one of the three is a
+fault count the baseline was accepted with. Passes are matched to frames by
 PTS: score a run against the log that same run wrote
 (`--record-detections` works on a replay too). The counts take the
 detector's word, so a thing it misses or makes up counts against the

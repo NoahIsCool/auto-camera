@@ -190,6 +190,13 @@ mod tests {
     }
 
     #[test]
+    fn near_is_measured_by_the_taller_of_the_two_boxes() {
+        let tall = Rect::new(0.5, 0.5, 0.125, 0.5);
+        let short = Rect::new(0.5, 0.875, 0.125, 0.125);
+        assert!(near(&tall, &short) && near(&short, &tall));
+    }
+
+    #[test]
     fn a_box_that_is_no_box_is_on_nothing() {
         let good = Rect::new(0.1, 0.1, 0.2, 0.2);
         let huge = Rect::new(0.0, 0.0, 1e200, 1e200);

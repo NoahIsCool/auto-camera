@@ -1,11 +1,12 @@
 //! The steps of a trace and the counts taken from them alone, on traces
 //! of a few ticks.
 
-use ac_core::QueryId;
+use ac_core::{QueryId, Rect};
 
 use super::*;
 use crate::consistency::testkit::*;
 use crate::consistency::{Rules, Tally};
+use crate::trace::{parse_confidences, parse_trace};
 
 /// The steps of `trace`, which carries no confidences.
 fn plain(trace: &[TraceRecord]) -> Result<BTreeMap<&SourceId, Vec<Step<'_>>>, ScoreError> {
@@ -218,6 +219,42 @@ fn of_two_subjects_with_one_id_the_first_is_taken() {
     assert_eq!(step.subjects().len(), 1);
     assert_eq!(step.subject(SubjectId(1)).unwrap().bbox, person(0.1));
     assert!(step.subject(SubjectId(2)).is_none());
+}
+
+#[test]
+fn a_subject_listed_twice_in_a_file_is_its_first_entry_throughout() {
+    // The two readers of one file agree on the entry: the box of the
+    // first is judged by the confidence of the first.
+    let record = tick(1, vec![subject(1, person(0.1)), subject(1, person(0.6))]);
+    let line = record.to_json_line_with(&confidences(&[(1, 1, 0.25)]));
+    let second = line.rfind("\"confidence\":0.25").expect("written twice");
+    assert_ne!(Some(second), line.find("\"confidence\":0.25"));
+    let text = format!(
+        "{}{}",
+        &line[..second],
+        line[second..].replace("0.25", "0.75")
+    );
+    let trace = parse_trace(&text).expect("a trace");
+    let sure = parse_confidences(&text).expect("with confidences");
+    let by_source = steps(&trace, &sure).unwrap();
+    let step = &by_source[&SourceId(CAM.into())][0];
+    let confident: Vec<(Rect, f32)> = step.confident().map(|(s, c)| (s.bbox, c)).collect();
+    assert_eq!(confident, [(person(0.1), 0.25)]);
+    // With no confidence on the first entry the subject has none,
+    // whatever the second says.
+    let first = line.find(",\"confidence\":0.25").expect("written");
+    let text = format!(
+        "{}{}",
+        &line[..first],
+        &line[first + ",\"confidence\":0.25".len()..]
+    );
+    let trace = parse_trace(&text).expect("a trace");
+    assert!(text.contains("\"confidence\":0.25"), "the second entry's");
+    let sure = parse_confidences(&text).expect("with a confidence");
+    let by_source = steps(&trace, &sure).unwrap();
+    let step = &by_source[&SourceId(CAM.into())][0];
+    assert_eq!(step.subjects().len(), 1);
+    assert_eq!(step.confident().count(), 0);
 }
 
 #[test]

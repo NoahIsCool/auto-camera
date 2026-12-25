@@ -38,9 +38,11 @@
 //! * [`UNUSABLE`] (2): a file or an argument cannot be used, and nothing
 //!   was scored; arguments that do not parse exit with it as well.
 //! * [`OTHER_INPUT`] (3): scored, and the baseline is of other input: an
-//!   input count differs, or a source or a query is in one of the two
-//!   reports only. That says nothing about the build: the footage, the
-//!   log or the baseline is not the one the check was set up with.
+//!   input count differs, a source or a query is in one of the two
+//!   reports only, or the baseline has the counts of certainty and this
+//!   run's trace carried no confidences. That says nothing about the
+//!   build: the footage, the log, the trace or the baseline is not the
+//!   one the check was set up with.
 //!
 //! # Certainty
 //!
@@ -49,7 +51,11 @@
 //! reads it from the same text as the records. A trace without it (the
 //! app's, or an older runner's) scores all the same; its report counts
 //! nothing as unsure, the table says so, and a comparison with a report
-//! that has those counts leaves them out and says that too.
+//! that has those counts leaves them out and says that too. Against a
+//! baseline without them a run passes on the other counts. Against a
+//! baseline with them a run without is [`OTHER_INPUT`]: one of the three
+//! is a fault count, and a check must not drop a fault because the trace
+//! came from the wrong program.
 //!
 //! # Invariants
 //!
@@ -107,9 +113,10 @@ fn after_help() -> String {
     format!(
         "Exit status: {PASSES} with no baseline, or when no fault count rose above the \
          baseline's by more than its tolerance; {FAULT_ROSE} when a fault count rose; \
-         {OTHER_INPUT} when the baseline is of other input (an input count differs, or a \
-         source or a query is in one report only); {UNUSABLE} when a file or an argument \
-         cannot be used.\n\n\
+         {OTHER_INPUT} when the baseline is of other input (an input count differs, a \
+         source or a query is in one report only, or the baseline has the counts of \
+         certainty and this trace carries no confidences); {UNUSABLE} when a file or an \
+         argument cannot be used.\n\n\
          Metrics, for --tolerance. Input, where a difference means other footage: {}. Faults, \
          where a count that rose fails: {}. Information, compared and never failed for: {}. \
          What each one means: docs/headless.md, \"Scoring a replay\".",

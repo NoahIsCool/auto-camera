@@ -443,3 +443,28 @@ fn a_doubt_is_counted_in_the_row_of_the_subjects_prompt() {
         (4, 1, 1)
     );
 }
+
+#[test]
+fn a_jump_on_a_looks_own_step_is_judged_by_the_look_before_it() {
+    // Adrift at 0.60, put back to 0.30 on tick 6. The look on tick 3 found
+    // the person at 0.30; the looks on tick 6 (the jump's own step) and on
+    // tick 9 find nobody there.
+    let trace = walk(9, |n| if n < 6 { 0.60 } else { 0.30 });
+    let looks = [
+        look(3, &[person(0.30)]),
+        look(6, &[person(0.90)]),
+        look(9, &[person(0.90)]),
+    ];
+    assert_eq!(jumps(&counts(&trace, &looks)), (1, 1, 0));
+}
+
+#[test]
+fn a_jump_is_judged_by_the_taller_of_the_two_boxes() {
+    // The centre goes down 0.15: three halves of the height after, less
+    // than half the height before.
+    let trace = [
+        tick(1, vec![subject(1, Rect::new(0.30, 0.30, 0.10, 0.40))]),
+        tick(2, vec![subject(1, Rect::new(0.30, 0.60, 0.10, 0.10))]),
+    ];
+    assert_eq!(people(&trace).jumps, 0);
+}

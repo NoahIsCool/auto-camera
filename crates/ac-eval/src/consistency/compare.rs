@@ -35,8 +35,9 @@
 //!
 //! [`Comparison::outcome`] is one of three, asked in this order:
 //!
-//! 1. [`Outcome::OtherInput`]: an input count differs or a row is absent.
-//!    Nothing is said about the build.
+//! 1. [`Outcome::OtherInput`]: an input count differs, a row is absent,
+//!    or the baseline has the counts of certainty and the report lacks
+//!    them (below). Nothing is said about the build.
 //! 2. [`Outcome::FaultRose`]: on the same input, at least one fault count
 //!    rose beyond its tolerance, in any row.
 //! 3. [`Outcome::Passes`]: on the same input, no fault count rose.
@@ -58,7 +59,10 @@
 //! whose looks fall on different frames), where a box that crosses a
 //! gate by a hair moves a count by one ([`super::boxes`]). It is the
 //! same for a query's row and for the totals, so a total can hide one
-//! change per row; give none where a replay is compared.
+//! change per row; give none where a replay is compared. A count that
+//! differs within its tolerance is no delta, but it is counted
+//! ([`Comparison::tolerated`]), so that nobody is told that nothing
+//! differs when something does.
 //!
 //! # Certainty
 //!
@@ -68,7 +72,16 @@
 //! and the other is not, those three are not compared, in any row:
 //! against an absence a count neither rose nor fell.
 //! [`Comparison::uncertain`] names the report that lacks them, so that a
-//! reader is told; the outcome is that of the other counts.
+//! reader is told. What that comes to depends on the side:
+//!
+//! * The **baseline** lacks them: nothing it was accepted with is
+//!   missing, and the outcome is that of the other counts. (Its three
+//!   counts stay unjudged until somebody makes a new baseline.)
+//! * The **report** lacks them: one of the three is a fault count, and
+//!   the baseline was accepted with it. A report that cannot show it is
+//!   not the same kind of input (a trace the app wrote, not the eval
+//!   runner), and passing it would take a fault out of the check without
+//!   anybody deciding so: [`Outcome::OtherInput`].
 //!
 //! # Invariants
 //!
@@ -79,6 +92,8 @@
 //!   rows in sorted order, metrics in [`Metric::ALL`]'s order.
 //! * No information count changes the outcome, and no fault count that
 //!   fell does.
+//! * Every count compared is the same in both reports, a delta, or one
+//!   of the tolerated: `tolerated` is 0 where no tolerance is given.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -170,8 +185,9 @@ pub enum Outcome {
     /// The same input, and at least one fault count rose beyond its
     /// tolerance.
     FaultRose,
-    /// Not the same input: an input count differs, or a source or a
-    /// query is in one report only.
+    /// Not the same input: an input count differs, a source or a query
+    /// is in one report only, or the report lacks the counts of
+    /// certainty that its baseline has.
     OtherInput,
 }
 
@@ -189,6 +205,10 @@ pub struct Comparison {
     /// The report whose trace did not carry the tracker's confidence
     /// when the other's did: the counts made from it were not compared.
     pub uncertain: Option<Side>,
+    /// Counts that differ, by no more than their tolerance: none of the
+    /// deltas, and not the same numbers either. Always 0 without
+    /// tolerances.
+    pub tolerated: u64,
 }
 
 impl Comparison {
@@ -209,13 +229,22 @@ impl Comparison {
 
     /// What the comparison comes to; see the module docs.
     pub fn outcome(&self) -> Outcome {
-        if !self.absent.is_empty() || self.of(Kind::Input).next().is_some() {
+        if !self.absent.is_empty()
+            || self.of(Kind::Input).next().is_some()
+            || self.lacks_certainty()
+        {
             Outcome::OtherInput
         } else if self.rose(Kind::Fault) > 0 {
             Outcome::FaultRose
         } else {
             Outcome::Passes
         }
+    }
+
+    /// Whether the report lacks the counts of certainty that its
+    /// baseline has, which makes it other input; see the module docs.
+    pub fn lacks_certainty(&self) -> bool {
+        self.uncertain == Some(Side::Current)
     }
 
     /// Whether the report is of the baseline's input and no fault count
@@ -298,6 +327,8 @@ pub fn compare(
                     baseline: before,
                     current: now,
                 });
+            } else if before != now {
+                out.tolerated += 1;
             }
         }
     };

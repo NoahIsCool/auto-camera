@@ -49,7 +49,11 @@
 //! counts once (a thing two prompts boxed, with its chain) is in the row
 //! of each of those prompts, so one such change is a line per prompt.
 //! Rows that only one report has are listed, and so is the fact that the
-//! counts of certainty were left out because one trace lacked them.
+//! counts of certainty were left out because one trace lacked them (when
+//! it is this run's, the first line calls that other input, as the exit
+//! status does). Counts that differ within a tolerance are no lines; the
+//! first line says how many there are, so that it never says "no count
+//! differs" of two reports that differ.
 //!
 //! # Invariants
 //!
@@ -348,41 +352,74 @@ fn differ(n: usize) -> &'static str {
     if n == 1 { "differs" } else { "differ" }
 }
 
+/// What a comparison holds beside its lines, for [`headline`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Beside {
+    /// Rows that only one report has.
+    absent: usize,
+    /// Whether the report lacks the counts of certainty its baseline has
+    /// ([`Comparison::lacks_certainty`]).
+    lacking: bool,
+    /// Counts that differ within their tolerance
+    /// ([`Comparison::tolerated`]).
+    tolerated: u64,
+}
+
 /// The first line of a comparison that came to `outcome`, after the
 /// baseline's name: what was counted among the lines shown (`told` says
-/// how many lines say each thing) and the `absent` rows; see the module
-/// docs.
-fn headline(outcome: Outcome, told: impl Fn(Told) -> usize, absent: usize) -> String {
+/// how many lines say each thing) and what the comparison holds `beside`
+/// them; see the module docs.
+fn headline(outcome: Outcome, told: impl Fn(Told) -> usize, beside: Beside) -> String {
     let (differs, rose, fell, info) = (
         told(Told::Differs),
         told(Told::Rose),
         told(Told::Fell),
         told(Told::Info),
     );
-    let faults = match outcome {
+    let mut parts = Vec::new();
+    match outcome {
         Outcome::OtherInput => {
             let mut why = Vec::new();
             if differs > 0 {
                 let counts = some(differs, "input count");
                 why.push(format!("{counts} {}", differ(differs)));
             }
-            if absent > 0 {
-                why.push(format!("{} in one report only", some(absent, "row")));
+            if beside.absent > 0 {
+                let rows = some(beside.absent, "row");
+                why.push(format!("{rows} in one report only"));
             }
-            return format!("not the same input ({})", why.join(", "));
+            if beside.lacking {
+                why.push(LACKING.to_string());
+            }
+            parts.push(format!("not the same input ({})", why.join(", ")));
         }
-        Outcome::FaultRose => format!("{} rose, {fell} fell", some(rose, "fault count")),
-        Outcome::Passes if fell > 0 => format!("no fault count rose, {fell} fell"),
-        Outcome::Passes if info > 0 => "no fault count differs".to_string(),
-        Outcome::Passes => return "no count differs".to_string(),
-    };
-    if info > 0 {
-        let counts = some(info, "information count");
-        format!("{faults}; {counts} {}", differ(info))
-    } else {
-        faults
+        Outcome::FaultRose => {
+            let faults = format!("{} rose, {fell} fell", some(rose, "fault count"));
+            parts.push(faults);
+        }
+        Outcome::Passes if fell > 0 => parts.push(format!("no fault count rose, {fell} fell")),
+        Outcome::Passes if info > 0 => parts.push("no fault count differs".to_string()),
+        Outcome::Passes => parts.push("no count differs".to_string()),
     }
+    if info > 0 && outcome != Outcome::OtherInput {
+        let counts = some(info, "information count");
+        parts.push(format!("{counts} {}", differ(info)));
+    }
+    // What a tolerance let through is no line and no part of the tally
+    // before it, and is said so: "no count differs" alone would be false.
+    match beside.tolerated {
+        0 => {}
+        1 => parts.push("not counting 1 count that differs within its tolerance".to_string()),
+        n => parts.push(format!(
+            "not counting {n} counts that differ within their tolerance"
+        )),
+    }
+    parts.join("; ")
 }
+
+/// Why a report without the counts of certainty is other input than a
+/// baseline with them, as the first line says it.
+const LACKING: &str = "this run's trace carried no tracker confidence and the baseline's did";
 
 /// The comparison with the report in the file called `baseline`, in
 /// lines: what was counted, every change (once, in the row furthest down
@@ -399,7 +436,12 @@ pub fn verdict(comparison: &Comparison, baseline: &str) -> String {
     let told = |told: Told| shown.iter().filter(|d| Told::of(d) == told).count();
     // The outcome is the comparison's, not the shown lines', so that the
     // words can never say another thing than the exit status.
-    let headline = headline(comparison.outcome(), told, comparison.absent.len());
+    let beside = Beside {
+        absent: comparison.absent.len(),
+        lacking: comparison.lacks_certainty(),
+        tolerated: comparison.tolerated,
+    };
+    let headline = headline(comparison.outcome(), told, beside);
     let mut out = format!("against {baseline}: {headline}\n");
     let lines: Vec<Vec<String>> = shown
         .iter()

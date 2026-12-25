@@ -38,8 +38,10 @@
 //!   and `looks_unplaced` (a look for four prompts is in four rows),
 //!   `things` and `uncovered` (a thing two prompts boxed is in two rows),
 //!   `chains` and `new_numbers` (a chain is in the row of every prompt
-//!   that ever boxed it). These totals are at most the sums of their rows
-//!   and at least the largest row.
+//!   that ever boxed it). These totals are at least the largest row, and
+//!   at most the sum of their rows, with one exception: a look that
+//!   looked for no prompt is a look of its source and of no row, so
+//!   `looks` and `looks_unplaced` can exceed that sum.
 //! * The longest episode on nothing is the largest, not the sum.
 //!
 //! The report's `total` adds up its sources' totals (a look, a thing and

@@ -46,7 +46,7 @@
 //!   reads back to the same value. One that is no finite number is not
 //!   kept ([`Confidences::set`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use ac_core::{SourceId, SubjectId};
@@ -231,8 +231,14 @@ struct SubjectIn {
 /// record per line, and that function is the judge of whether a line is a
 /// record: this one reads only the tick, the ids and the confidences, and
 /// fails on a line that lacks those or has a confidence that is no number
-/// (or one too large for its type), with its line number. Where a tick
-/// or a subject is listed twice, the last one read stands.
+/// (or one too large for its type), with its line number.
+///
+/// Of two entries of one subject in a source of a record, which the
+/// engine never writes, the first is read, with its confidence or its
+/// lack of one: the scorer takes that entry's box
+/// ([`crate::consistency`]), and a box is not to be judged by another
+/// entry's confidence. Where a tick or a source is listed twice, which
+/// the scorer refuses, the last one read stands.
 pub fn parse_confidences(text: &str) -> Result<Confidences, TraceError> {
     let mut confidences = Confidences::new();
     for (i, line) in text.lines().enumerate() {
@@ -241,7 +247,11 @@ pub fn parse_confidences(text: &str) -> Result<Confidences, TraceError> {
             message: e.to_string(),
         })?;
         for source in &record.sources {
+            let mut read = BTreeSet::new();
             for subject in &source.subjects {
+                if !read.insert(subject.id) {
+                    continue;
+                }
                 if let Some(confidence) = subject.confidence {
                     confidences.set(record.tick, &source.id, subject.id, confidence);
                 }

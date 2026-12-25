@@ -228,21 +228,42 @@ fn lines_that_cannot_be_read_are_refused_by_their_number() {
 }
 
 #[test]
-fn of_a_subject_listed_twice_the_last_confidence_stands() {
-    let entry = |confidence: &str| {
+fn of_a_subject_listed_twice_the_first_entry_is_read() {
+    let entry = |x: &str, confidence: Option<&str>| {
+        let confidence = confidence.map_or(String::new(), |c| format!(",\"confidence\":{c}"));
         format!(
-            "{{\"id\":1,\"query\":\"person\",\"bbox\":{{\"x\":0.2,\"y\":0.3,\"w\":0.1,\"h\":0.4}},\
-             \"state\":\"tracking\",\"confidence\":{confidence}}}"
+            "{{\"id\":1,\"query\":\"person\",\"bbox\":{{\"x\":{x},\"y\":0.3,\"w\":0.1,\"h\":0.4}},\
+             \"state\":\"tracking\"{confidence}}}"
         )
     };
-    let line = format!(
-        "{{\"version\":1,\"tick\":3,\"pts_ns\":0,\"late\":false,\"skipped\":0,\
-         \"sources\":[{{\"id\":\"cam\",\"frame\":null,\"subjects\":[{},{}]}}],\
-         \"shots\":[],\"switcher\":{{\"program\":null,\"preview\":null,\"transition\":null}}}}",
-        entry("0.25"),
-        entry("0.75")
-    );
-    assert!(TraceRecord::from_json_line(&line).is_ok(), "a record");
-    let read = parse_confidences(&line).expect("the line reads");
-    assert_eq!(read.of(3, &cam(), SubjectId(1)), Some(0.75));
+    let line = |first: Option<&str>, second: Option<&str>| {
+        format!(
+            "{{\"version\":1,\"tick\":3,\"pts_ns\":0,\"late\":false,\"skipped\":0,\
+             \"sources\":[{{\"id\":\"cam\",\"frame\":null,\"subjects\":[{},{}]}}],\
+             \"shots\":[],\"switcher\":{{\"program\":null,\"preview\":null,\"transition\":null}}}}",
+            entry("0.2", first),
+            entry("0.7", second)
+        )
+    };
+    let of = |text: &str| {
+        assert!(TraceRecord::from_json_line(text).is_ok(), "a record");
+        let read = parse_confidences(text).expect("the line reads");
+        read.of(3, &cam(), SubjectId(1))
+    };
+    // The scorer takes the first entry's box, so its confidence is the
+    // subject's,
+    assert_eq!(of(&line(Some("0.25"), Some("0.75"))), Some(0.25));
+    // and so is its lack of one: the second entry's is not put on the
+    // first one's box.
+    assert_eq!(of(&line(None, Some("0.75"))), None);
+    assert_eq!(of(&line(Some("0.25"), None)), Some(0.25));
+    // Each record is read for itself: what one line listed twice does
+    // not hide the subject's entry of the next.
+    let both = line(Some("0.25"), Some("0.75"));
+    let next = both
+        .replace("\"tick\":3", "\"tick\":4")
+        .replace("0.25", "0.5");
+    let read = parse_confidences(&format!("{both}\n{next}")).expect("two lines read");
+    assert_eq!(read.of(3, &cam(), SubjectId(1)), Some(0.25));
+    assert_eq!(read.of(4, &cam(), SubjectId(1)), Some(0.5));
 }

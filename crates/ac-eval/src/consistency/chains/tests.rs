@@ -299,6 +299,61 @@ fn no_subject_is_paired_twice_at_a_look() {
     assert_eq!(pairs.iter().flatten().count(), 1);
 }
 
+#[test]
+fn a_box_nobody_is_on_has_no_say_in_another_things_subject() {
+    // Two subjects with one box on one thing, and something else found
+    // far from both. Wherever the detector lists that, the thing's
+    // number is the lower id.
+    let twins = [(1, thing()), (2, thing())];
+    let far = person(0.80);
+    assert_eq!(paired(&[thing()], &twins, &[None]), [Some(1)]);
+    assert_eq!(
+        paired(&[thing(), far], &twins, &[None, None]),
+        [Some(1), None]
+    );
+    assert_eq!(
+        paired(&[far, thing()], &twins, &[None, None]),
+        [None, Some(1)]
+    );
+    // Nor has a subject that is on nothing, whatever its id.
+    let with_stray = [(1, person(0.55)), (2, thing()), (3, thing())];
+    assert_eq!(
+        paired(&[far, thing()], &with_stray, &[None, None]),
+        [None, Some(2)]
+    );
+    assert_eq!(
+        paired(&[thing(), far], &with_stray, &[None, None]),
+        [Some(2), None]
+    );
+    // A thing that needs the lower id gets it: the most pairs come
+    // first.
+    let (a, b) = (person(0.30), person(0.37));
+    let list = [(1, person(0.34)), (2, person(0.27))];
+    assert_eq!(paired(&[a, b], &list, &[None, None]), [Some(2), Some(1)]);
+    assert_eq!(paired(&[b, a], &list, &[None, None]), [Some(1), Some(2)]);
+}
+
+#[test]
+fn a_twins_end_is_no_new_number_wherever_the_detector_lists_another_box() {
+    // The thing has subjects 1 and 2 on it with one box, and the store
+    // retires the younger one after two looks. The thing never changed
+    // its number, whether the look lists the other box before the thing
+    // or after it.
+    let far = person(0.80);
+    for far_first in [false, true] {
+        let found = if far_first {
+            [far, thing()]
+        } else {
+            [thing(), far]
+        };
+        let both = at(&[(1, thing()), (2, thing())], &found);
+        let one = at(&[(1, thing())], &found);
+        let looks = [both.clone(), both, one.clone(), one];
+        // Two chains (the thing and the other box), no new number.
+        assert_eq!(run(&looks), (2, 0), "the other box first: {far_first}");
+    }
+}
+
 /// One look per box of `boxes`, each found with a subject of its own
 /// number on it.
 fn renumbered(boxes: &[Rect]) -> Vec<At> {

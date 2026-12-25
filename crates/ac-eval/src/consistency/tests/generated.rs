@@ -398,14 +398,23 @@ fn a_comparison_turned_round_swaps_rose_and_fell() {
                 Side::Current => Side::Baseline,
             };
             assert_eq!(there.uncertain, back.uncertain.map(turned), "seed {seed}");
-            // Other input is other input both ways, and both ways pass
-            // only when no fault count differs at all.
-            let unlike = |c: &crate::consistency::Comparison| c.outcome() == Outcome::OtherInput;
-            assert_eq!(unlike(&there), unlike(&back), "seed {seed}");
+            assert_eq!((there.tolerated, back.tolerated), (0, 0), "seed {seed}");
+            // Other input by what was counted is other input both ways.
+            // Where only one trace carried confidences it is other input
+            // one way, for the report that lacks them. Both ways pass
+            // only when neither is other input and no fault count
+            // differs at all.
+            type Compared = crate::consistency::Comparison;
+            let counted = |c: &Compared| !c.absent.is_empty() || c.of(Kind::Input).next().is_some();
+            let unlike = |c: &Compared| c.outcome() == Outcome::OtherInput;
+            assert_eq!(counted(&there), counted(&back), "seed {seed}");
+            assert_eq!(unlike(&there), counted(&there) || there.lacks_certainty());
+            assert_eq!(unlike(&back), counted(&back) || back.lacks_certainty());
+            assert!(!(there.lacks_certainty() && back.lacks_certainty()));
             let faults = there.of(Kind::Fault).count();
             assert_eq!(
                 there.passes() && back.passes(),
-                !unlike(&there) && faults == 0,
+                !unlike(&there) && !unlike(&back) && faults == 0,
                 "seed {seed}"
             );
             match there.outcome() {

@@ -72,7 +72,8 @@ fn a_report_compared_with_itself_passes_with_no_delta() {
     assert!(same.passes());
     assert_eq!(same.outcome(), Outcome::Passes);
     assert!(same.deltas.is_empty() && same.absent.is_empty());
-    assert_eq!(same.uncertain, None);
+    assert_eq!((same.uncertain, same.tolerated), (None, 0));
+    assert!(!same.lacks_certainty());
     // The totals and the source have twenty-four counts each, the query
     // twenty-three: its row has no ticks.
     assert_eq!(same.compared, 24 + 24 + 23);
@@ -294,6 +295,13 @@ fn a_tolerance_is_a_band_around_the_baseline() {
         let compared = compare(&before, &wrong(now), &tolerances).expect("the reports compare");
         assert_eq!(compared.deltas.first().map(Delta::rose), rose, "{now}");
         assert_eq!(compared.passes(), now <= 12, "{now}");
+        // Inside the band a count that differs is no delta, and is not
+        // forgotten either: it is counted, once for each of the three
+        // rows that hold it. A count that is the same is neither.
+        let within = if rose.is_none() && now != 10 { 3 } else { 0 };
+        assert_eq!(compared.tolerated, within, "{now}");
+        let differ = compared.deltas.len() as u64 + compared.tolerated;
+        assert_eq!(differ, if now == 10 { 0 } else { 3 }, "{now}");
     }
     // It is that count's alone.
     let lost = one(Tally {
@@ -328,6 +336,9 @@ fn a_tolerance_is_a_band_around_the_baseline() {
     loose.set(Metric::Recovered, 5);
     let compared = compare(&one(quiet()), &more, &loose).expect("the reports compare");
     assert!(compared.passes() && compared.deltas.is_empty());
+    assert_eq!(compared.tolerated, 6, "two counts in three rows");
+    // Without a tolerance nothing is tolerated, whatever differs.
+    assert_eq!(unlike.tolerated, 0);
     // Setting a tolerance again replaces it.
     assert_eq!(tolerances.set(Metric::WrongJumps, 0), Some(2));
     assert_eq!(
@@ -409,10 +420,15 @@ fn counts_of_certainty_are_not_compared_when_one_trace_lacks_them() {
     assert!(gained.passes());
     // Three counts fewer in each of the three rows.
     assert_eq!(gained.compared, 71 - 9);
+    assert!(!gained.lacks_certainty());
     // The other way round nothing fell either: an absence is no zero.
+    // But the report cannot show a fault count its baseline has, and is
+    // not passed for that: other input, with nothing else differing.
     let dropped = exact(&with, &without);
     assert_eq!(dropped.uncertain, Some(Side::Current));
-    assert!(dropped.deltas.is_empty() && dropped.passes());
+    assert!(dropped.deltas.is_empty() && dropped.absent.is_empty());
+    assert!(dropped.lacks_certainty());
+    assert_eq!(dropped.outcome(), Outcome::OtherInput);
     assert_eq!(dropped.compared, 62);
     // The other counts are compared as ever.
     let lost = one(Tally {

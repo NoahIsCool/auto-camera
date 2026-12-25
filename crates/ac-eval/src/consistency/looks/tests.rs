@@ -626,3 +626,26 @@ fn looks_are_taken_in_the_order_of_their_frames_however_they_are_listed() {
     looks.swap(0, 2);
     assert_eq!(counts(&trace, &looks), in_order);
 }
+
+#[test]
+fn a_subject_lost_at_the_look_before_is_not_asked_where_it_was_then() {
+    let t = run(vec![
+        (vec![lost(subject(1, person(0.3)))], vec![person(0.3)]),
+        (vec![subject(1, person(0.8))], vec![person(0.3)]),
+    ]);
+    assert_eq!(t.on_nothing, 1);
+}
+
+#[test]
+fn the_look_before_is_the_last_that_looked_for_the_prompt() {
+    let s = || vec![subject(1, person(0.3))];
+    let trace = vec![tick(1, s()), tick(2, s()), tick(3, s())];
+    let looks = [
+        look_on(CAM, at(1), &[PERSON], &[(PERSON, person(0.3))]),
+        look_on(CAM, at(2), &[SPEAKER], &[]),
+        look_on(CAM, at(3), &[PERSON], &[]),
+    ];
+    let scored = report(&trace, &looks);
+    let row = scored.source(CAM).unwrap().query(PERSON).unwrap();
+    assert_eq!(row.on_nothing, 0);
+}
