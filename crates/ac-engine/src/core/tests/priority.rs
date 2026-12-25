@@ -134,6 +134,22 @@ fn best_quality(rig: &Rig, subject: SubjectId) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// What quality once was for the best shot of `subject`: how closely the
+/// tracker's template fits, times how near the shot's camera rests to its
+/// ideal framing.
+fn fit_and_rest(rig: &Rig, subject: SubjectId) -> f64 {
+    let fit = rig.core.sources[0].vision.confidence(subject);
+    let rest = rig
+        .core
+        .catalog()
+        .entries()
+        .iter()
+        .filter(|e| e.subject == Some(subject))
+        .map(|e| e.settled)
+        .fold(0.0, f64::max);
+    f64::from(fit) * rest
+}
+
 /// The subject of the director's current suggestion.
 fn suggested_subject(rig: &Rig) -> Option<SubjectId> {
     let suggestion = rig.core.decision().suggestion.clone()?;
@@ -229,7 +245,7 @@ fn one_stray_box_of_a_higher_prompt_does_not_raise_the_wrong_subject() {
 }
 
 #[test]
-fn four_levels_outweigh_a_smaller_quality_lead() {
+fn where_a_camera_rests_in_its_dead_zone_is_no_lead_and_one_level_decides() {
     let suggest = |band, pastor| {
         let mut c = band_and_pastor(band, pastor);
         c.director.mode = DirectorMode::Suggest;
@@ -237,18 +253,32 @@ fn four_levels_outweigh_a_smaller_quality_lead() {
         preview_and_cut(&mut rig, "cam/wide");
         rig.run_secs(1.0);
         let (b, p) = (subject_of(&rig, "band"), subject_of(&rig, "pastor"));
-        let lead = best_quality(&rig, b) - best_quality(&rig, p);
-        (lead, suggested_subject(&rig) == Some(p))
+        let fit = fit_and_rest(&rig, b) - fit_and_rest(&rig, p);
+        let quality = (best_quality(&rig, b), best_quality(&rig, p));
+        (fit, quality, suggested_subject(&rig) == Some(p))
     };
-    // The band member is tracked better, by more than the margin but less
-    // than four levels (0.2), so at equal priorities the band is suggested.
-    let (lead, pastor) = suggest(3, 3);
-    assert!(lead > 0.1 && lead < 0.2, "the band leads by {lead}");
+    // Both stand still and both are framed. The band member's cameras
+    // happen to rest nearer their ideal framing than the pastor's (each
+    // rests somewhere in its dead zone), and the tracker's template fits
+    // the two a little differently. Multiplied into quality, as both once
+    // were, that was a lead of more than the director's margin, which it
+    // took four levels of priority to overturn: an accident of where two
+    // people stand that kept one of them off the air. Both shots show
+    // their subject, so both score in full; the tie goes to the first
+    // listed, the band.
+    let (fit, quality, pastor) = suggest(3, 3);
+    assert!(fit > 0.1 && fit < 0.2, "the band once led by {fit}");
+    assert_eq!(quality, (1.0, 1.0));
     assert!(!pastor);
-    // Four levels up, the pastor is suggested despite that lead.
-    let (lead, pastor) = suggest(1, 5);
-    assert!(lead > 0.1 && lead < 0.2, "the band leads by {lead}");
+    // One level up, the pastor is suggested.
+    let (fit, quality, pastor) = suggest(3, 4);
+    assert!(fit > 0.1 && fit < 0.2, "the band once led by {fit}");
+    assert_eq!(quality, (1.0, 1.0));
     assert!(pastor);
+    // And one level down, the band, as at a tie.
+    let (_, quality, pastor) = suggest(4, 3);
+    assert_eq!(quality, (1.0, 1.0));
+    assert!(!pastor);
 }
 
 /// Two sources, "a" and "b", showing the same still picture, with a

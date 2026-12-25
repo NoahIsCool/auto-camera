@@ -205,6 +205,33 @@ impl SourceVision {
         self.last_seq
     }
 
+    /// True when `id` is believed to be where its box says: it is
+    /// tracking, the detector still vouches for it, and either its
+    /// tracker's newest report is one the store takes (at least its
+    /// `track_min_confidence`) or no tracker runs on it and the detector's
+    /// looks alone place it.
+    ///
+    /// This is what the shot catalog asks before it calls a shot a picture
+    /// of its subject ([`crate::catalog::score`]). It is the store's own
+    /// yes or no, not a degree: a report below that confidence does not
+    /// move the subject's box, and one the detector no longer vouches for
+    /// is not passed on at all, so the box of a subject that is not sure
+    /// is where it was last believed, not where it is. How closely the
+    /// tracker's template fits above that line says how much the subject
+    /// has changed since it was last seen (someone who walks and turns
+    /// fits less closely than a guitar on its stand), not how well it is
+    /// placed.
+    pub fn is_sure(&self, id: SubjectId) -> bool {
+        let floor = self.store.config().track_min_confidence;
+        self.store
+            .get(id)
+            .is_some_and(|s| s.state == ac_core::TrackState::Tracking)
+            && self.vouched(id)
+            // `>=` is false for a confidence that is no number, as in the
+            // store.
+            && self.confidence.get(&id).is_none_or(|&c| c >= floor)
+    }
+
     /// Latest confidence of `id`: the tracker's, or the detection score
     /// before the tracker reported.
     pub fn confidence(&self, id: SubjectId) -> f32 {

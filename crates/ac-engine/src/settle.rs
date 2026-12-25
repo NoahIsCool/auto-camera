@@ -5,12 +5,13 @@
 //! # Why
 //!
 //! A subject shot's crop travels to its subject on springs
-//! ([`ac_framing`]), and while it does the catalog scores the shot less
-//! than settled ([`ShotEntry::settled`](crate::catalog::ShotEntry::settled),
-//! 1 on target and falling with the framing error). A take to such a shot
-//! puts the end of a camera move on air, which reads as a bad cut. Waiting
-//! for the crop to arrive fixes that at the price of a late take, so the
-//! wait is short, bounded, and the operator can always cut through it.
+//! ([`ac_framing`]), and while it does the catalog reports the shot as
+//! less than settled
+//! ([`ShotEntry::settled`](crate::catalog::ShotEntry::settled), 1 on target
+//! and falling with the framing error). A take to such a shot puts the end
+//! of a camera move on air, which reads as a bad cut. Waiting for the crop
+//! to arrive fixes that at the price of a late take, so the wait is short,
+//! bounded, and the operator can always cut through it.
 //!
 //! # Rules
 //!
@@ -28,8 +29,10 @@
 //!   without the rule: a take that would be refused is refused at once, a
 //!   wide (always settled) and a lost shot (its crop holds still, so there
 //!   is nothing to settle) go at once, and during a transition Cut cuts it
-//!   short and Auto queues a take for its end ([`ac_switcher`]). Cut now,
-//!   the T-bar and the director's own takes never wait.
+//!   short and Auto queues a take for its end ([`ac_switcher`]). Cut now
+//!   and the T-bar never wait. The director's own takes are not this
+//!   rule's either: the director waits for its shot's camera by itself,
+//!   whether this rule is on or off ([`ac_director::director`], step 7).
 //! * **One at a time.** At most one take waits ([`WaitingTake`]); it
 //!   carries the shot the operator saw on preview, as a fenced take does
 //!   ([`crate::command`]).

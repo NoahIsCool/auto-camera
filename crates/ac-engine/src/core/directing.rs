@@ -155,6 +155,7 @@ impl EngineCore {
                 kind: (&e.shot.target).into(),
                 crop: e.crop,
                 quality: e.quality,
+                settled: e.settled as f32,
                 available: e.available,
                 recently_used_at: e.last_on_program,
                 priority: priority.map_or(0, |p| p.saturating_sub(floor)),

@@ -35,8 +35,9 @@ fn directed(mode: DirectorMode, takeover: Takeover) -> Rig {
     rig
 }
 
-/// An available subject shot that is neither on a bus nor suggested.
-fn other_shot(rig: &Rig) -> ShotId {
+/// The available subject shots that are neither on a bus nor suggested,
+/// as the catalog lists them.
+fn free_shots(rig: &Rig) -> Vec<ShotId> {
     let snap = rig.snapshot();
     let busy = [
         snap.switcher.program.clone(),
@@ -44,9 +45,14 @@ fn other_shot(rig: &Rig) -> ShotId {
         snap.director.suggestion.clone(),
     ];
     snap.subject_shots()
-        .find(|s| s.available && !busy.contains(&Some(s.id.clone())))
+        .filter(|s| s.available && !busy.contains(&Some(s.id.clone())))
         .map(|s| s.id.clone())
-        .expect("a free shot")
+        .collect()
+}
+
+/// An available subject shot that is neither on a bus nor suggested.
+fn other_shot(rig: &Rig) -> ShotId {
+    free_shots(rig).into_iter().next().expect("a free shot")
 }
 
 /// The time the core's newest tick ran at.
@@ -177,7 +183,11 @@ fn suggest_mode_never_overwrites_an_operator_staged_preview() {
     let suggested = rig.snapshot().director.suggestion.clone();
     assert!(suggested.is_some());
     assert_eq!(rig.preview(), suggested, "the director staged it");
-    let mine = other_shot(&rig);
+    // The operator stages the last shot in the list. The shots of these
+    // still subjects score alike and none has been on air, so the
+    // director goes through them in the order listed: the last is the one
+    // it gets to last, with others to suggest before it.
+    let mine = free_shots(&rig).pop().expect("a free shot");
     rig.apply(EngineCommand::SetPreview { shot: mine.clone() })
         .unwrap();
     assert_eq!(rig.snapshot().director.preview_held, Some(mine.clone()));

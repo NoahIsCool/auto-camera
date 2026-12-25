@@ -8,6 +8,16 @@
 //! may go backwards. Candidates are at priority 0, as with one priority
 //! everywhere, except in the case that draws a random priority level for
 //! each: priority only moves scores, so the same invariants must hold.
+//! Every candidate has a random settledness, so due takes wait at random:
+//! a take held back for it must be one that could have gone (Auto mode,
+//! staged, no transition), of a shot less settled than the threshold, and
+//! for no longer than the wait.
+//!
+//! One more case checks the choice itself against the rule as written: on
+//! a fresh director's first tick the suggestion is the best score in the
+//! pool, among equal scores the shot longest off program, and among those
+//! the first listed. Its catalogs draw everything a score is made of from
+//! a few values, so that equal scores are the rule and not the exception.
 
 use std::time::Duration;
 
@@ -17,7 +27,7 @@ use proptest::prelude::*;
 use super::{Director, DirectorInput};
 use crate::{
     CandidateKind, ContentProfile, DirectorConfig, DirectorDecision, DirectorMode, Reason,
-    ShotCandidate, is_jump_cut,
+    ShotCandidate, is_jump_cut, score, waited_longer,
 };
 
 /// One random tick.
@@ -56,6 +66,7 @@ prop_compose! {
         w in -0.05f64..0.8,
         h in -0.05f64..0.8,
         quality in arb_quality(),
+        settled in arb_quality(),
         available in prop::bool::weighted(0.8),
         used_ms in prop::option::of(0u64..60_000),
     ) -> ShotCandidate {
@@ -67,6 +78,7 @@ prop_compose! {
             kind,
             crop,
             quality,
+            settled,
             available,
             recently_used_at: used_ms.map(Duration::from_millis),
             priority: 0,
@@ -133,6 +145,7 @@ fn check(
     config: &DirectorConfig,
     step: &Step,
     program: Option<&ShotId>,
+    preview: Option<&ShotId>,
     decision: &DirectorDecision,
 ) -> Result<(), TestCaseError> {
     if config.mode == DirectorMode::Off {
@@ -163,6 +176,22 @@ fn check(
         prop_assert_eq!(config.mode, DirectorMode::Auto);
         prop_assert!(!step.in_transition, "took during a transition");
         prop_assert_eq!(&take.shot, s);
+        // A take that was due, as opposed to one that cannot wait, is of
+        // the shot the operator saw on preview.
+        if matches!(decision.reason, Reason::Better | Reason::MaxDwell) {
+            prop_assert_eq!(preview, Some(s), "took a shot that was not staged");
+        }
+    }
+    if let Reason::Settling { remaining } = &decision.reason {
+        prop_assert_eq!(config.mode, DirectorMode::Auto);
+        prop_assert!(decision.take.is_none(), "took while settling");
+        prop_assert!(!step.in_transition);
+        prop_assert_eq!(preview, Some(s), "settling for a shot that is not staged");
+        prop_assert!(
+            entry.settled() < config.settled_at,
+            "waited for a settled shot"
+        );
+        prop_assert!(*remaining > Duration::ZERO && *remaining <= config.settle_wait);
     }
     Ok(())
 }
@@ -193,9 +222,88 @@ fn run_checked(
             in_transition: step.in_transition,
             candidates: &step.candidates,
         });
-        check(&config, step, program.as_ref(), &decision)?;
+        check(&config, step, program.as_ref(), preview.as_ref(), &decision)?;
     }
     Ok(())
+}
+
+prop_compose! {
+    /// A candidate made of a few values of everything that moves a score or
+    /// breaks a tie, for a tick at 1,000 s: three qualities (one below the
+    /// fallback threshold), two priorities, and a last time on program that
+    /// is never, long ago (0, 500 or 900 s: the penalty has run out) or
+    /// inside the window (950 or 990 s). Crops come from four slots that do
+    /// not overlap, so only the same slot of the same source is a jump cut.
+    fn arb_level_candidate()(
+        source in 0u8..3,
+        is_wide in prop::bool::weighted(0.2),
+        slot in 0u8..4,
+        quality in prop_oneof![Just(1.0f32), Just(0.9f32), Just(0.2f32)],
+        available in prop::bool::weighted(0.9),
+        used_s in prop::option::of(prop::sample::select(vec![0u64, 500, 900, 950, 990])),
+        priority in 0u8..2,
+    ) -> ShotCandidate {
+        let kind = if is_wide { CandidateKind::Wide } else { CandidateKind::Subject };
+        let crop = if is_wide {
+            Rect::FULL
+        } else {
+            Rect::new(0.05 + 0.25 * f64::from(slot), 0.1, 0.2, 0.2)
+        };
+        ShotCandidate {
+            id: ShotId(String::new()),
+            source: SourceId(format!("cam{source}")),
+            kind,
+            crop,
+            quality,
+            settled: 1.0,
+            available,
+            recently_used_at: used_s.map(Duration::from_secs),
+            priority,
+        }
+    }
+}
+
+/// What step 5 of the director's module docs says the first suggestion of
+/// a fresh director is, worked out the long way: `None` when no candidate
+/// is eligible.
+fn expected_first_suggestion(
+    config: &DirectorConfig,
+    candidates: &[ShotCandidate],
+    program: Option<&ShotId>,
+    now: Duration,
+) -> Option<ShotId> {
+    let on_air = program.and_then(|p| candidates.iter().find(|c| &c.id == p));
+    let eligible: Vec<(usize, &ShotCandidate)> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            c.available
+                && c.quality() >= config.fallback_quality
+                && Some(&c.id) != program
+                && !on_air.is_some_and(|p| is_jump_cut(p, c, config.jump_cut_iou))
+        })
+        .collect();
+    // Nothing on program: the wides, when there is one.
+    let wides: Vec<(usize, &ShotCandidate)> = eligible
+        .iter()
+        .copied()
+        .filter(|(_, c)| c.kind == CandidateKind::Wide)
+        .collect();
+    let pool = if program.is_none() && !wides.is_empty() {
+        wides
+    } else {
+        eligible
+    };
+    let value = |c: &ShotCandidate| score(c, now, &config.scoring);
+    pool.iter()
+        .find(|(i, c)| {
+            pool.iter().all(|(j, o)| {
+                let (mine, theirs) = (value(c), value(o));
+                mine > theirs
+                    || (mine == theirs && !waited_longer(o, c) && (waited_longer(c, o) || i <= j))
+            })
+        })
+        .map(|(_, c)| c.id.clone())
 }
 
 proptest! {
@@ -217,6 +325,32 @@ proptest! {
         steps in prop::collection::vec(arb_prioritised_step(), 1..40),
     ) {
         run_checked(mode, profile, &steps)?;
+    }
+
+    #[test]
+    fn the_first_suggestion_is_the_best_and_among_equals_the_longest_off_program(
+        mode in prop_oneof![Just(DirectorMode::Suggest), Just(DirectorMode::Auto)],
+        profile in arb_profile(),
+        mut candidates in prop::collection::vec(arb_level_candidate(), 0..10),
+        program in 0usize..12,
+    ) {
+        for (i, c) in candidates.iter_mut().enumerate() {
+            c.id = ShotId(format!("s{i}"));
+        }
+        let config = DirectorConfig::new(mode, profile);
+        let mut director = Director::new(config.clone()).unwrap();
+        let now = Duration::from_secs(1000);
+        let program = pick(&candidates, program);
+        let decision = director.tick(&DirectorInput {
+            now,
+            program: program.as_ref(),
+            preview: None,
+            program_on_air: Duration::ZERO,
+            in_transition: false,
+            candidates: &candidates,
+        });
+        let expected = expected_first_suggestion(&config, &candidates, program.as_ref(), now);
+        prop_assert_eq!(decision.suggestion, expected);
     }
 
     #[test]

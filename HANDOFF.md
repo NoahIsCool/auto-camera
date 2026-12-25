@@ -5,6 +5,36 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## The director's choice of shots, 2026-12-25
+
+On stage footage the director on Auto showed things that stand still (a
+guitar, a monitor speaker) and almost never the person who walks: 0.8 % of
+program for the walking speaker in five minutes. Cause: a shot's quality
+was the tracker's fit times how close its camera is to its ideal framing.
+A person who walks and turns fits their template 0.80 at the median
+against 0.97 to 0.99 for still things, and a camera that follows someone
+trails them and is never "settled". Neither says the shot is worse.
+
+- **Quality** (`ac-engine` `catalog/score.rs`) is now whether the picture
+  shows the subject: 0 unless the subject is believed
+  (`SourceVision::is_sure`), else the share of what the shot is meant to
+  show that lies inside the crop, give or take the framer's dead zones
+  (`ShotFramer::slack`), ramped so that it is exactly 1 for every shot
+  that shows its subject.
+- **Turns** (`ac-director`): equal scores take turns, the shot longest
+  off program first, then the list order.
+- **Settling** (`ac-director`): a due take waits up to 0.5 s while the
+  suggested camera is short of settled (0.6). Settledness is in no score.
+- Tests: `ac-director` `director/turn_tests.rs` and the oracle in
+  `proptests.rs`; `ac-engine` `catalog/score/tests.rs`,
+  `vision/tests/sure.rs`, `core/tests/turns.rs` (a drawn stage with a
+  real tracker: a walker and a stander share the air) and the last tests
+  of `core/tests/settle.rs`.
+- Not done: the framer's lead for a steady walk (spec C.4), so a camera
+  that follows someone still counts as travelling and each take of it
+  waits its half second; a term for activity (who moves or speaks); turns
+  by subject rather than by shot.
+
 ## Production pass, 2026-12-21 and 22
 
 Branch `claude/project-thread-ihvhfg`, one pull request against `main`

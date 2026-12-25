@@ -1,6 +1,7 @@
 //! Tests for the per-shot framing controller: dead zone, springs, loss,
 //! head memory and the zoom-limit verdict here, the edges of the picture in
-//! [`edges`], a person the bottom of the picture cuts in [`bottom_cut`].
+//! [`edges`], a person the bottom of the picture cuts in [`bottom_cut`], how
+//! far the ideal crop stands off a crop at rest in [`slack`].
 
 use ac_core::ShotSize;
 
@@ -8,6 +9,7 @@ use super::*;
 
 mod bottom_cut;
 mod edges;
+mod slack;
 
 /// 16:9, in and out.
 const A: f64 = 16.0 / 9.0;

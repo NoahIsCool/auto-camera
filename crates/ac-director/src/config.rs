@@ -16,6 +16,16 @@
 //! [`ScoreWeights`] defaults (wide weight 0.75, 0.05 per priority level, a
 //! variety penalty of 0.3 decaying over 60 s; see [`crate::candidate`]).
 //!
+//! A due take waits for its shot's camera to settle: until its settledness
+//! is at least 0.6, for at most 0.5 s. Both numbers are the
+//! specification's for a take ("delay a take ≤0.5 s until the preview crop
+//! settles") and the ones the operator's own takes can be made to wait by
+//! (the engine's settle-before-take rule); 0.6 is a crop within a tenth of
+//! its size of where it is going, which a camera at rest on its subject
+//! always is. Half a second is about one half-life of the framing springs,
+//! so a camera caught in mid-move has covered more than half of what was
+//! left, and slowed by as much, by the time the take goes anyway.
+//!
 //! The operator's side has its own parameters, the same for both profiles:
 //! a shot the operator skips is left out of the suggestions for 30 s, and
 //! what the operator's own switching does while the director runs in Auto
@@ -27,7 +37,9 @@
 //! has finite, non-negative weights, thresholds inside `0.0..=1.0`, a
 //! minimum dwell no longer than either maximum dwell, and a skip window and
 //! a pause longer than zero. The director relies on this to keep every
-//! score finite and every skip and pause able to end.
+//! score finite and every skip and pause able to end. The settling wait may
+//! be zero, which switches it off; any length of it ends, since it is
+//! measured from the first tick a take was held back.
 
 use std::time::Duration;
 
@@ -145,6 +157,12 @@ pub struct DirectorConfig {
     pub fallback_quality: f32,
     /// How long program quality must stay low before falling back to a wide.
     pub fallback_after: Duration,
+    /// Settledness at which a suggested shot's camera counts as settled, so
+    /// a due take of it goes at once.
+    pub settled_at: f32,
+    /// Longest a due take waits for a shot less settled than that. Zero
+    /// switches the wait off.
+    pub settle_wait: Duration,
     /// What the operator's own switching does in Auto mode.
     pub takeover: Takeover,
     /// How long each manual action holds auto-takes with
@@ -168,6 +186,8 @@ impl DirectorConfig {
             scoring: ScoreWeights::default(),
             fallback_quality: 0.3,
             fallback_after: Duration::from_millis(500),
+            settled_at: 0.6,
+            settle_wait: Duration::from_millis(500),
             takeover: Takeover::default(),
             pause: Duration::from_secs(10),
             skip: Duration::from_secs(30),
@@ -184,6 +204,7 @@ impl DirectorConfig {
         }
         unit("jump_cut_iou", self.jump_cut_iou)?;
         unit("fallback_quality", f64::from(self.fallback_quality))?;
+        unit("settled_at", f64::from(self.settled_at))?;
         non_negative("margin", f64::from(self.margin))?;
         non_negative("wide_weight", f64::from(self.scoring.wide_weight))?;
         non_negative("priority_weight", f64::from(self.scoring.priority_weight))?;
@@ -278,6 +299,11 @@ mod tests {
         assert_eq!(music.transition, TransitionHint::Cut);
         assert_eq!(music.hold, Duration::from_millis(750));
         assert!((music.margin - 0.1).abs() < 1e-6);
+        // The settling wait is the same for both: the specification's.
+        for c in [&talk, &music] {
+            assert!((c.settled_at - 0.6).abs() < 1e-6);
+            assert_eq!(c.settle_wait, Duration::from_millis(500));
+        }
         assert!(talk.validate().is_ok() && music.validate().is_ok());
     }
 
@@ -361,6 +387,19 @@ mod tests {
             ..base()
         };
         assert!(quality.validate().is_err());
+        for settled_at in [-0.1, 1.01, f32::NAN] {
+            let settled = DirectorConfig {
+                settled_at,
+                ..base()
+            };
+            assert!(matches!(
+                settled.validate(),
+                Err(ConfigError::OutOfRange {
+                    name: "settled_at",
+                    ..
+                })
+            ));
+        }
         let scoring = ScoreWeights {
             variety_penalty: f32::INFINITY,
             ..ScoreWeights::default()
@@ -376,6 +415,8 @@ mod tests {
             hold: Duration::ZERO,
             jump_cut_iou: 1.0,
             fallback_quality: 0.0,
+            settled_at: 0.0,
+            settle_wait: Duration::ZERO,
             dwell: Dwell {
                 min: dwell.max_wide,
                 ..dwell

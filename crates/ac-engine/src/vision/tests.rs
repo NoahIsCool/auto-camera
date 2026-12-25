@@ -1,12 +1,14 @@
 //! Tests for [`SourceVision`]: detections that create subjects and start
 //! trackers, following between detections, late answers about someone who
 //! kept walking, the rule that detections vouch for existence (by time and
-//! by passes), failed tracker starts and stale frames.
+//! by passes), failed tracker starts and stale frames; in [`sure`], when a
+//! subject counts as believed.
 
 use super::*;
 use ac_sources::SyntheticPattern;
 
 mod stayed_behind;
+mod sure;
 
 /// The test source id.
 fn source() -> SourceId {

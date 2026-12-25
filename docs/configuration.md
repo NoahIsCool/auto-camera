@@ -87,10 +87,13 @@ from 1 to 5, higher first. When no query gives one, the list order is the
 ranking: the first query has 5 and each later one a level less, down to 1.
 Once any query gives one, a query without one has 3. Each level a
 subject's query stands above the lowest-ranked query that has subjects
-adds 0.05 to the score of its shots, so at equal quality the
-higher-priority prompt's shot is suggested (and taken, in Auto mode),
-while a shot tracked clearly better can still win: four levels are worth
-0.2 of quality. A subject is ranked by the query that first found it, not
+adds 0.05 to the score of its shots. A shot scores in full when its
+picture shows its subject, whether the subject stands or walks, so among
+such shots the higher-priority prompt's is suggested (and taken, in Auto
+mode) first and comes round sooner; shots of one priority take turns, the
+one longest off air first. A shot that shows only part of its subject
+scores less and can lose to a lower prompt's. A subject is ranked by the
+query that first found it, not
 by other prompts that also box it (one stray box would otherwise rank the
 wrong person up). Only differences count: queries that all share one
 priority are directed exactly as before priorities existed, a query that

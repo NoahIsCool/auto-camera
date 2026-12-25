@@ -250,14 +250,20 @@ fn variety_rotates_among_equal_shots() {
 }
 
 #[test]
-fn without_variety_penalty_equal_shots_ping_pong() {
+fn without_variety_penalty_equal_shots_still_take_turns() {
+    // Equal scores go by time off program, penalty or none (`turn_tests`
+    // has what the penalty adds: reaching a shot that is not quite equal).
     let mut config = DirectorConfig::new(DirectorMode::Auto, ContentProfile::Music);
     config.scoring.variety_penalty = 0.0;
     let mut sim = Sim::new(Director::new(config).unwrap(), None);
     sim.run(Duration::from_secs(120), band);
     let order = sim.subject_takes();
     assert!(order.len() >= 9);
-    assert!(order.iter().all(|s| s.0 != "c"), "{order:?}");
+    for w in order.windows(3) {
+        assert!(w[0] != w[1] && w[1] != w[2] && w[0] != w[2], "{order:?}");
+    }
+    // Nothing lowers a subject's score, so the wide never gets back in.
+    assert!(sim.takes.iter().skip(1).all(|(_, s, _)| s.0 != "wide"));
 }
 
 #[test]

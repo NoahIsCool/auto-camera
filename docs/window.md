@@ -88,7 +88,10 @@ framed in its tally colour with the shot name laid over the picture, with
 the transition (Cut, Mix,
 Dip and its rate), CUT and AUTO (AUTO lit red while a transition runs) and a
 T-bar between them; under them the
-multiview of every shot with tally borders, tracking status and quality.
+multiview of every shot with tally borders, tracking status and quality
+(how much of its subject the shot shows: `tracking · 100%` normally, less
+while the subject is leaving the picture, 0% while the tracker is unsure
+where the subject is).
 On the right: the director (mode Off/Suggest/Auto, profile Talk/Music, the
 current suggestion and why, Accept and Skip, and Release while a shot you
 staged holds preview), the prompts (add a prompt with its
@@ -223,6 +226,14 @@ holds its takes for `pause_s` seconds after each action, counted down on
 the badge; with `"director"` it carries on and stages its shot over yours.
 A notice says which happened.
 
+The director suggests a shot that shows its subject, never the one on air
+or one too like it. Such shots take turns, the one longest off air first,
+and a higher-priority prompt's come round sooner; someone who walks gets
+their turn like someone who stands. In Auto mode it takes the suggestion
+when the shot on air has had its time, waits up to half a second if the
+suggested camera is still travelling to its subject, and cuts back to the
+wide when the shot on air has lost its subject for half a second.
+
 ## Settle before take
 
 Settle-before-take is off by default. With `[switcher.settle]`
@@ -240,6 +251,7 @@ and then a Cut now, so the waiting shot is on air for the length of the
 double click before the tile cuts in. A T-bar move never waits and replaces
 a waiting take, unless it does nothing (the lever at its rest end). If
 preview changes while a take waits, it is dropped with the same notice as
-any fenced take. The director's own takes never wait. Whether or not it is
+any fenced take. The director's own takes are not held by this setting
+(they have the half-second wait above, always). Whether or not it is
 on, the preview caption turns amber and says `subject N lost` when the
 preview shot's subject is lost; it only warns, and the take goes ahead.

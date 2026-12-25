@@ -1,12 +1,13 @@
-//! Shot candidates, the scoring function and the jump-cut rule.
+//! Shot candidates, the scoring function, turn-taking and the jump-cut rule.
 //!
 //! Each tick the engine describes every shot it could put on air as a
 //! [`ShotCandidate`]: its source, whether it is a wide or a subject shot, its
-//! crop in normalized source coordinates, a `quality` in `0.0..=1.0`
-//! (tracking confidence multiplied by framing settledness, computed by the
-//! engine) and a `priority`, how many levels the operator ranked the prompt
-//! of the shot's subject above the lowest-ranked one among the subjects on
-//! offer. The director turns that into one number per shot with [`score`]:
+//! crop in normalized source coordinates, a `quality` in `0.0..=1.0` (how
+//! well the shot shows its subject, computed by the engine), how `settled`
+//! its camera is, and a `priority`, how many levels the operator ranked the
+//! prompt of the shot's subject above the lowest-ranked one among the
+//! subjects on offer. The director turns that into one number per shot with
+//! [`score`]:
 //!
 //! ```text
 //! score(c) = k(c) · q(c) + u · p(c) − v · r(c)
@@ -21,8 +22,24 @@
 //!   v    = ScoreWeights::variety_penalty, W = ScoreWeights::variety_window
 //! ```
 //!
+//! *What quality is, and is not.* Quality answers one question: does the
+//! picture show the subject? The engine gives 1 to every shot that does,
+//! whoever is in it, and less only where the tracker doubts the subject or
+//! part of it is outside the crop. It does not grade how good the tracker's
+//! fit is beyond "believed", and it does not count whether the camera is
+//! at rest. Both used to be in it (quality was tracking confidence times
+//! framing settledness), and both are properties of a subject that moves: a
+//! person who walks fits their template less closely than a guitar on its
+//! stand, and their camera, which follows them, is seldom at rest. Graded
+//! that way, every shot of a still thing outranked every shot of a person
+//! in motion, all the time, and on a stage full of instruments the speaker
+//! who paced was never chosen. What to show is a question about the
+//! subject; whether the camera is at rest is a question about the moment of
+//! the cut, and is asked there ([`ShotCandidate::settled`], which the
+//! director's take rule reads and its scores do not).
+//!
 //! *Why a wide weight.* A wide has no tracking to lose, so the engine reports
-//! it at quality ≈ 1 and it would win every comparison. Weighting it below 1
+//! it at quality 1 and it would win every comparison. Weighting it below 1
 //! keeps it as the safety shot (fallback, establishing, rhythm breaks forced by
 //! maximum dwell) without letting it crowd out well-tracked singles.
 //!
@@ -31,22 +48,34 @@
 //! penalty that decays linearly to zero over `W`, makes the director rotate
 //! among otherwise equal shots instead of bouncing between the top two.
 //!
-//! *Why a priority term.* Quality says how well a shot is framed, not whether
-//! it shows the right person: a well-tracked drummer and a well-tracked
-//! pastor look the same to it. The operator ranks prompts ("role priority"),
-//! and each level adds a fixed `u` to the shot, so with equal quality the
-//! higher-priority prompt's shot wins. The term counts levels above the
-//! lowest priority in use rather than the configured number, so that only
-//! differences between prompts matter: with one priority everywhere, every
-//! `p` is 0 and every score is exactly what it is without the term, and a
-//! wide, which shows no prompt in particular, stands with the lowest. At the
-//! default `u` = 0.05, two levels equal the director's default margin δ
-//! (0.1), enough to displace an equal-quality incumbent, while the widest
-//! spread the engine allows (four levels, 0.2) stays below the variety
-//! penalty (0.3): priority tilts the rotation towards the important
-//! subjects without ending it. A shot one level up is worth the same as one
-//! tracked 0.05 better (an exact tie goes to the earlier-listed candidate,
-//! and f32 rounding may tip it either way), and loses to one tracked more
+//! *Why turns.* The penalty orders the shots that left program within the
+//! last `W`. A stage with more good shots than fit in that time (a dozen
+//! instruments, twenty seconds each) has several whose penalty has run out,
+//! and since quality is 1 for each of them their scores are equal, to the
+//! bit. An arbitrary rule for such ties (the first in the list, say) would
+//! go round the same few shots for ever and never reach the others. So
+//! equal scores take turns ([`waited_longer`]): the shot longest off program
+//! goes first, and one that was never on program before any that was. With
+//! the penalty that makes one order, by time off program, over all the
+//! shots of one quality and priority, however many there are: each has its
+//! turn before any has a second one, as far as the other rules allow (a
+//! jump cut from program is never suggested).
+//!
+//! *Why a priority term.* Quality says whether a shot shows its subject, not
+//! whether that is the right subject: a well-tracked drummer and a
+//! well-tracked pastor look the same to it. The operator ranks prompts
+//! ("role priority"), and each level adds a fixed `u` to the shot, so with
+//! equal quality the higher-priority prompt's shot wins. The term counts
+//! levels above the lowest priority in use rather than the configured
+//! number, so that only differences between prompts matter: with one
+//! priority everywhere, every `p` is 0 and every score is exactly what it is
+//! without the term, and a wide, which shows no prompt in particular, stands
+//! with the lowest. At the default `u` = 0.05, two levels equal the
+//! director's default margin δ (0.1), enough to displace an equal-quality
+//! incumbent, while the widest spread the engine allows (four levels, 0.2)
+//! stays below the variety penalty (0.3): priority tilts the rotation
+//! towards the important subjects without ending it. A shot one level up is
+//! worth the same as one shown 0.05 better, and loses to one shown more
 //! than 0.05 better.
 //!
 //! Scores therefore lie in `−v..=max(1, k) + u · p_max`. The program shot is
@@ -94,9 +123,17 @@ pub struct ShotCandidate {
     pub kind: CandidateKind,
     /// Current crop in normalized source coordinates.
     pub crop: Rect,
-    /// Tracking confidence × framing settledness in `0.0..=1.0`, from the
-    /// engine. Out-of-range values are clamped and NaN counts as `0.0`.
+    /// How well the shot shows its subject, in `0.0..=1.0`, from the
+    /// engine: 1 for a wide and for a subject its tracker is sure of that
+    /// lies inside the crop (see the [module docs](self)). Out-of-range
+    /// values are clamped and NaN counts as `0.0`.
     pub quality: f32,
+    /// How close the shot's camera is to rest on its framing, in
+    /// `0.0..=1.0`, from the engine: 1 for a wide and for a crop that has
+    /// arrived, less while it travels. It times the director's takes and
+    /// never enters a score. Out-of-range values are clamped and NaN counts
+    /// as `0.0`.
+    pub settled: f32,
     /// False when the shot cannot be shown (source down, subject retired).
     pub available: bool,
     /// When the shot was last on program (media clock), if ever.
@@ -110,11 +147,12 @@ pub struct ShotCandidate {
 impl ShotCandidate {
     /// Quality clamped to `0.0..=1.0`, with NaN mapped to `0.0`.
     pub fn quality(&self) -> f32 {
-        if self.quality.is_nan() {
-            0.0
-        } else {
-            self.quality.clamp(0.0, 1.0)
-        }
+        unit(self.quality)
+    }
+
+    /// Settledness clamped to `0.0..=1.0`, with NaN mapped to `0.0`.
+    pub fn settled(&self) -> f32 {
+        unit(self.settled)
     }
 
     /// True when the crop is finite and has a positive size.
@@ -124,6 +162,15 @@ impl ShotCandidate {
     pub fn has_valid_crop(&self) -> bool {
         let r = &self.crop;
         [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
+    }
+}
+
+/// `value` clamped to `0.0..=1.0`, with NaN mapped to `0.0`.
+fn unit(value: f32) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
     }
 }
 
@@ -187,6 +234,18 @@ pub fn score(candidate: &ShotCandidate, now: Duration, weights: &ScoreWeights) -
         - weights.variety_penalty * recency(candidate.recently_used_at, now, weights.variety_window)
 }
 
+/// True when `a` has been off program longer than `b`: `a` was never on
+/// program and `b` was, or `a` left it earlier. It is the director's rule
+/// for equal scores ("Why turns" in the [module docs](self)); two shots that
+/// were never on program, or left at the same instant, have waited equally.
+pub fn waited_longer(a: &ShotCandidate, b: &ShotCandidate) -> bool {
+    match (a.recently_used_at, b.recently_used_at) {
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => a < b,
+        (_, None) => false,
+    }
+}
+
 /// True when cutting from `from` to `to` would be a jump cut: both shots crop
 /// the same source and their crops overlap with IoU above `max_iou`.
 ///
@@ -211,6 +270,7 @@ mod tests {
             kind,
             crop,
             quality,
+            settled: 1.0,
             available: true,
             recently_used_at: None,
             priority: 0,
@@ -318,13 +378,71 @@ mod tests {
     }
 
     #[test]
-    fn quality_is_sanitised() {
+    fn quality_and_settledness_are_sanitised() {
         let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, f32::NAN);
-        assert_eq!(c.quality(), 0.0);
-        c.quality = 1.7;
-        assert_eq!(c.quality(), 1.0);
-        c.quality = -0.2;
-        assert_eq!(c.quality(), 0.0);
+        c.settled = f32::NAN;
+        assert_eq!((c.quality(), c.settled()), (0.0, 0.0));
+        (c.quality, c.settled) = (1.7, f32::INFINITY);
+        assert_eq!((c.quality(), c.settled()), (1.0, 1.0));
+        (c.quality, c.settled) = (-0.2, f32::NEG_INFINITY);
+        assert_eq!((c.quality(), c.settled()), (0.0, 0.0));
+        (c.quality, c.settled) = (0.25, 0.75);
+        assert_eq!((c.quality(), c.settled()), (0.25, 0.75));
+    }
+
+    #[test]
+    fn settledness_never_enters_a_score() {
+        let w = ScoreWeights::default();
+        let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, 0.8);
+        c.priority = 1;
+        c.recently_used_at = Some(secs(85.0));
+        let (at_rest, on_air) = (score(&c, secs(100.0), &w), base_score(&c, &w));
+        for settled in [0.0, 0.3, 0.99, f32::NAN] {
+            c.settled = settled;
+            assert_eq!(score(&c, secs(100.0), &w).to_bits(), at_rest.to_bits());
+            assert_eq!(base_score(&c, &w).to_bits(), on_air.to_bits());
+        }
+    }
+
+    #[test]
+    fn the_shot_longest_off_program_has_waited_longer() {
+        let at = |used: Option<f64>| {
+            let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, 1.0);
+            c.recently_used_at = used.map(secs);
+            c
+        };
+        let (never, early, late) = (at(None), at(Some(10.0)), at(Some(70.0)));
+        // Never on program: before any shot that was.
+        assert!(waited_longer(&never, &early) && waited_longer(&never, &late));
+        assert!(!waited_longer(&early, &never) && !waited_longer(&late, &never));
+        // Of two that were: the one that left earlier.
+        assert!(waited_longer(&early, &late) && !waited_longer(&late, &early));
+        // Equal waits: neither has waited longer, so the listing decides.
+        assert!(!waited_longer(&never, &at(None)));
+        assert!(!waited_longer(&early, &at(Some(10.0))));
+    }
+
+    #[test]
+    fn shots_whose_penalty_has_run_out_score_alike_to_the_bit() {
+        // The rule for equal scores is what orders these, so they must be
+        // equal exactly, not nearly: a shot never on program, one that left
+        // exactly a window ago and one that left long before.
+        let w = ScoreWeights::default();
+        let now = secs(1000.0);
+        let at = |used: Option<f64>, priority: u8| {
+            let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, 1.0);
+            c.recently_used_at = used.map(secs);
+            c.priority = priority;
+            score(&c, now, &w).to_bits()
+        };
+        for priority in [0, 1, 4] {
+            let never = at(None, priority);
+            assert_eq!(at(Some(940.0), priority), never);
+            assert_eq!(at(Some(3.5), priority), never);
+            // Inside the window the score is lower, by the time off program.
+            assert!(f32::from_bits(at(Some(950.0), priority)) < f32::from_bits(never));
+            assert!(at(Some(950.0), priority) < at(Some(945.0), priority));
+        }
     }
 
     #[test]

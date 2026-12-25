@@ -81,6 +81,12 @@ pub enum Reason {
     },
     /// Auto: a take is due but the suggestion is not on preview yet.
     AwaitingPreview,
+    /// Auto: a take is due and staged, and waits for the suggested shot's
+    /// camera to settle.
+    Settling {
+        /// Time until the take goes whether the shot has settled or not.
+        remaining: Duration,
+    },
     /// Auto: a transition is running, so no take is requested.
     TransitionInProgress,
     /// Auto: the operator's own switching paused auto-takes
@@ -117,6 +123,11 @@ impl fmt::Display for Reason {
                 remaining.as_secs_f64()
             ),
             Reason::AwaitingPreview => f.write_str("take due: waiting for suggestion on preview"),
+            Reason::Settling { remaining } => write!(
+                f,
+                "take due: waiting for the shot to settle ({:.1} s at most)",
+                remaining.as_secs_f64()
+            ),
             Reason::TransitionInProgress => f.write_str("transition in progress"),
             Reason::Paused { remaining } => write!(
                 f,
@@ -201,6 +212,10 @@ mod tests {
             remaining: Duration::from_millis(7200),
         };
         assert!(paused.to_string().contains("7.2 s left"), "{paused}");
+        let settling = Reason::Settling {
+            remaining: Duration::from_millis(400),
+        };
+        assert!(settling.to_string().contains("0.4 s at most"), "{settling}");
         for r in [
             Reason::Off,
             Reason::NoCandidate,
