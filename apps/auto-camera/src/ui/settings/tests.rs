@@ -814,6 +814,58 @@ fn the_sound_delay_is_a_setting_of_its_own_on_the_sound_tab() {
     assert!(!h.state().panel.edited());
 }
 
+/// Sets the delay's field to `value` as an assistive tool does, which the
+/// field does not hold to its range, or steps it (`value` `None`) up by
+/// one as its arrow key does.
+fn set_delay(h: &Harness<'_, Form>, value: Option<f64>) {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    let (target_node, target_tree) = delay_field(h).accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: value.map_or(Action::Increment, |_| Action::SetValue),
+        target_node,
+        target_tree,
+        data: value.map(ActionData::NumericValue),
+    }));
+}
+
+#[test]
+fn a_delay_the_operator_sets_is_held_to_what_the_engine_takes() {
+    let now = Settings {
+        sound: Sound::Video,
+        ..stored()
+    };
+    let mut h = harness(now, facts(), two);
+    let held = |h: &Harness<'_, Form>| {
+        let form = h.state().panel.delay;
+        assert_eq!(form.value(), form.ms, "the field shows what Apply gives");
+        h.state().panel.settings().map(|s| s.sound_delay_ms)
+    };
+    for (set, kept) in [
+        (9999.0, 2000),
+        (-9999.0, -500),
+        (2000.0, 2000),
+        (-500.0, -500),
+        (120.0, 120),
+    ] {
+        set_delay(&h, Some(set));
+        h.run_steps(2);
+        assert_eq!(held(&h), Ok(kept), "set to {set}");
+    }
+    // Stepped up at the top of the range, it stays there.
+    set_delay(&h, Some(1999.0));
+    h.run_steps(2);
+    for _ in 0..3 {
+        set_delay(&h, None);
+        h.run_steps(2);
+    }
+    assert_eq!(held(&h), Ok(2000));
+    // And a number put into the form any other way is held to it too.
+    h.state_mut().panel.delay.ms = i32::MAX;
+    assert_eq!(h.state().panel.delay.value(), 2000);
+    h.state_mut().panel.delay.ms = i32::MIN;
+    assert_eq!(h.state().panel.delay.value(), -500);
+}
+
 #[test]
 fn the_sound_delay_is_greyed_while_the_studio_has_no_sound() {
     let mut h = harness(stored(), facts(), two);
@@ -840,4 +892,12 @@ fn a_delay_from_a_file_written_by_hand_is_not_changed_by_being_shown() {
     h.run_steps(4);
     assert_eq!(h.state().panel.delay.value(), 5000);
     assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+    // Once the operator sets a number, it is one the engine takes.
+    set_delay(&h, Some(4999.0));
+    h.run_steps(2);
+    assert_eq!(h.state().panel.delay.value(), 2000);
+    assert_eq!(
+        h.state().panel.settings().map(|s| s.sound_delay_ms),
+        Ok(2000)
+    );
 }

@@ -292,7 +292,9 @@ many milliseconds later than the picture, in the stream and the recording
 alike: from -500 to 2000, 0 when not given. To find the value, record a
 clap in front of a camera and raise the delay until the clap is heard as
 it is seen. Below zero the picture is put later instead, in whole frames,
-and the sound makes up the rest. The delay applies from the output's
+and the sound makes up the rest (the pictures held may take 1 GB of memory
+at most, which only a program beyond 4K at 60 frames a second reaches).
+The delay applies from the output's
 start; the window's monitors are not delayed, and the output card names a
 delay that is set. Mute is not delayed: it silences the output at once,
 and the sound that returns afterwards is delayed like the rest.

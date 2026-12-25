@@ -112,6 +112,14 @@ pub const LIST_CAMERAS: picker::Lister = crate::setup::list_cameras;
 /// The audio input lister the window's Settings panel uses.
 pub const LIST_AUDIO: settings::Lister = crate::setup::list_audio_devices;
 
+/// The smallest the window can be made, in points. Its width is what the
+/// header's controls take at their widest, 1,065 points and the bar's
+/// margins: every lamp lit with its longest text, the Mute button of a
+/// studio with program sound and a clock of over a hundred hours. So no
+/// state of the studio cuts a button or a lamp off; the console's tests
+/// draw the header in every state at this width.
+pub const MIN_SIZE: [f32; 2] = [1100.0, 600.0];
+
 /// Runs the window on `start` until it is closed, or until `quit` is
 /// requested (a termination signal), which closes it: a studio (its
 /// engine started here, opening with the config's warnings in its status
@@ -127,7 +135,7 @@ pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<Ended, String
         viewport: egui::ViewportBuilder::default()
             .with_title(shell.title())
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([960.0, 600.0])
+            .with_min_inner_size(MIN_SIZE)
             .with_drag_and_drop(true),
         event_loop_builder: event_loop_hook(),
         ..eframe::NativeOptions::default()

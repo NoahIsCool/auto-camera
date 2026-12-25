@@ -746,3 +746,430 @@ fn the_mute_button_is_a_click_and_no_key() {
     assert!(h.query_by_label(MUTE).is_none());
     assert!(h.query_by_label(MUTED_KEY).is_none());
 }
+
+/// The margin the test harness keeps around the ui it draws. A real window
+/// has none: its console reaches the window's edges.
+const HARNESS_MARGIN: f32 = 8.0;
+
+/// A harness whose ui is `size` large, as a real window of that size gives
+/// the console, on a display of `scale` pixels a point.
+fn harness(size: egui::Vec2, scale: f32) -> egui_kittest::HarnessBuilder<Window> {
+    Harness::builder()
+        .with_size(size + egui::Vec2::splat(2.0 * HARNESS_MARGIN))
+        .with_pixels_per_point(scale)
+}
+
+/// The state of a [`window`] on `snap`.
+fn state(snap: EngineSnapshot) -> Window {
+    Window {
+        console: Console::new(&fixtures::config(), &snap),
+        snap,
+        quitting: false,
+        sent: Vec::new(),
+    }
+}
+
+/// [`window`] with the console drawn `size` large, as a real window of that
+/// size draws it.
+fn sized(snap: EngineSnapshot, size: egui::Vec2) -> Harness<'static, Window> {
+    let mut h = harness(size, 1.0).build_ui_state(
+        |ui, w: &mut Window| {
+            let sent = w.console.frame(ui, &w.snap, Vec::new(), w.quitting);
+            w.sent.extend(sent);
+        },
+        state(snap),
+    );
+    h.run();
+    h
+}
+
+/// A window `width` wide that draws the console's header bar and nothing
+/// else, by the code the console draws it with and in the console's
+/// fonts, on a display of `scale` pixels a point. A frame of it costs a
+/// fraction of the whole console's, so a test can draw thousands.
+fn bar(snap: EngineSnapshot, width: f32, scale: f32) -> Harness<'static, Window> {
+    let mut h = harness(vec2(width, 120.0), scale).build_ui_state(
+        |ui, w: &mut Window| {
+            theme::ensure(ui.ctx());
+            let sent = w.console.header(ui, &w.snap);
+            w.sent.extend(sent);
+        },
+        state(snap),
+    );
+    h.run();
+    h
+}
+
+/// Every text and button of the header's row with the room it takes, in
+/// points, from the left; a text the tree holds twice (the label and its
+/// run) once.
+fn header_row(h: &Harness<'_, Window>) -> Vec<(String, egui::Rect)> {
+    // The tree gives its rooms in pixels.
+    let scale = h.ctx.pixels_per_point();
+    let mut row: Vec<(String, egui::Rect)> = h
+        .query_all_by(|n| n.label().is_some() || n.value().is_some())
+        .map(|n| {
+            let node = n.accesskit_node();
+            let text = node.label().or(node.value()).unwrap_or_default();
+            (text, n.rect() / scale)
+        })
+        .filter(|(_, rect)| rect.top() < 50.0 && rect.height() < 40.0)
+        .collect();
+    row.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    // A label and its run are one text at one place, to within the
+    // rounding of its width (the run of a name cut short ends in "…").
+    row.dedup_by(|b, a| {
+        (a.1.left() - b.1.left()).abs() < 1.0 && (a.1.right() - b.1.right()).abs() < 1.0
+    });
+    row
+}
+
+/// Where the header's row begins and ends in a harness whose console is
+/// `width` wide: the bar without its frame's margins.
+fn header_bounds(width: f32) -> egui::Rangef {
+    let margin = bar_frame().total_margin();
+    egui::Rangef::new(
+        HARNESS_MARGIN + margin.left,
+        HARNESS_MARGIN + width - margin.right,
+    )
+}
+
+/// Checks that nothing in `row` is drawn over what follows it.
+fn assert_apart(row: &[(String, egui::Rect)], case: &str) {
+    for pair in row.windows(2) {
+        assert!(
+            pair[0].1.right() <= pair[1].1.left() + 0.01,
+            "{case}: {:?} runs into {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
+/// Checks that the header's row of `h`, whose console is `width` wide,
+/// holds every one of `wanted`, all of it inside the bar's own room and
+/// nothing of it over anything else. Returns the row.
+fn assert_header_fits(
+    h: &Harness<'_, Window>,
+    width: f32,
+    wanted: &[&str],
+    case: &str,
+) -> Vec<(String, egui::Rect)> {
+    let row = header_row(h);
+    let bounds = header_bounds(width);
+    for text in wanted {
+        assert!(
+            row.iter().any(|(t, _)| t == text),
+            "{case}: no {text}: {row:?}"
+        );
+    }
+    for (text, rect) in &row {
+        assert!(
+            rect.left() >= bounds.min - 0.01 && rect.right() <= bounds.max + 0.01,
+            "{case}: {text} at {rect:?} leaves the bar's {bounds:?}"
+        );
+    }
+    assert_apart(&row, case);
+    row
+}
+
+/// A show that has run for `hours` with everything the header can say at
+/// its widest: the program muted, the director suggesting, on air and
+/// recording.
+fn long_show(hours: u64) -> EngineSnapshot {
+    let mut snap = on_air();
+    snap.output.has_sound = true;
+    snap.output.muted = true;
+    snap.output.rtmp_url = Some("rtmp://live.example/app/…".into());
+    snap.output.stats = Some(streaming(Some(connected())));
+    snap.output.frames_pushed = 30 * 3600 * hours;
+    snap.media_time = std::time::Duration::from_secs(3600 * hours);
+    snap.director.mode = DirectorMode::Suggest;
+    snap
+}
+
+/// A stream the ingest takes.
+fn connected() -> ac_output::StreamHealth {
+    ac_output::StreamHealth {
+        state: ac_output::StreamState::Connected,
+        stalled: false,
+        outages: 0,
+        reconnects: 0,
+        bitrate_kbps: None,
+    }
+}
+
+/// An encoder's statistics with the stream's health `stream`.
+fn streaming(stream: Option<ac_output::StreamHealth>) -> ac_output::EncoderStats {
+    ac_output::EncoderStats {
+        stream,
+        ..fixtures::encoder_stats()
+    }
+}
+
+/// One snapshot for everything the header can say: the engine running and
+/// stopped, each mode of the director, each state of the output (a failed
+/// one that restarts too) with and without a stream and a recording, the
+/// recording failed or not, each state of the stream, a studio without
+/// program sound, with it and muted, a show just begun and one of 111
+/// hours, whose clocks are the longest a week of running shows.
+fn header_states() -> Vec<EngineSnapshot> {
+    use ac_output::StreamState;
+    let states = [
+        (OutputState::Idle, false),
+        (OutputState::Starting, false),
+        (OutputState::Running, false),
+        (OutputState::Stopping, false),
+        (OutputState::Finished, false),
+        (OutputState::Failed("no such encoder".into()), false),
+        (OutputState::Failed("the encoder exited".into()), true),
+    ];
+    let stalled = ac_output::StreamHealth {
+        stalled: true,
+        ..connected()
+    };
+    let in_state = |state| ac_output::StreamHealth {
+        state,
+        ..connected()
+    };
+    let streams = [
+        None,
+        Some(streaming(None)),
+        Some(streaming(Some(connected()))),
+        Some(streaming(Some(stalled))),
+        Some(streaming(Some(in_state(StreamState::Connecting)))),
+        Some(streaming(Some(in_state(StreamState::Reconnecting {
+            attempt: 3,
+        })))),
+        Some(streaming(Some(in_state(StreamState::Down)))),
+    ];
+    let modes = [DirectorMode::Off, DirectorMode::Suggest, DirectorMode::Auto];
+    let base = snapshot();
+    let mut all = Vec::new();
+    for running in [true, false] {
+        for mode in modes {
+            for (state, restarts) in &states {
+                for stats in &streams {
+                    for bits in 0..8_u8 {
+                        for (has_sound, muted) in [(false, false), (true, false), (true, true)] {
+                            for hours in [0, 111] {
+                                let mut snap = base.clone();
+                                snap.running = running;
+                                snap.director.mode = mode;
+                                snap.output.state = state.clone();
+                                snap.output.restart = restarts.then(|| ac_engine::OutputRestart {
+                                    attempt: 1,
+                                    error: "the encoder exited".into(),
+                                    retry_in: None,
+                                });
+                                snap.output.stats = stats.clone();
+                                snap.output.rtmp_url =
+                                    (bits & 1 != 0).then(|| "rtmp://live.example/app/…".into());
+                                snap.output.record_path =
+                                    (bits & 2 != 0).then(|| "show.mp4".into());
+                                snap.output.recording_failed =
+                                    (bits & 4 != 0).then(|| "the disk is full".into());
+                                snap.output.has_sound = has_sound;
+                                snap.output.muted = muted;
+                                snap.output.frames_pushed = 30 * 3600 * hours;
+                                snap.media_time = std::time::Duration::from_secs(3600 * hours);
+                                all.push(snap);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    all
+}
+
+/// What the header's row must show for `snap` at `fps`: its buttons, its
+/// lamps and the studio's clock.
+fn header_texts(snap: &EngineSnapshot, fps: u32) -> Vec<String> {
+    use crate::ui::save::SAVE_SHOW;
+    use crate::ui::sound::{MUTE, MUTED_KEY};
+    let mut texts: Vec<String> = [header::SOURCES, header::SETTINGS, SAVE_SHOW]
+        .map(String::from)
+        .into();
+    if snap.output.has_sound {
+        let key = if snap.output.muted { MUTED_KEY } else { MUTE };
+        texts.push(key.to_owned());
+    }
+    texts.extend(header::pills(snap, fps).into_iter().map(|p| p.text));
+    texts.push(crate::ui::text::clock(snap.media_time));
+    texts
+}
+
+/// How far the leftmost control of `row`, Sources, is from where the bar's
+/// row begins in a console `width` wide.
+fn spare(row: &[(String, egui::Rect)], width: f32) -> f32 {
+    let sources = row.iter().find(|(t, _)| t == header::SOURCES);
+    sources.map_or(f32::NAN, |(_, r)| r.left()) - header_bounds(width).min
+}
+
+#[test]
+fn the_header_fits_the_narrowest_window_whatever_it_says() {
+    let [width, _] = crate::ui::MIN_SIZE;
+    let fps = fixtures::config().output.fps;
+    let mut h = bar(snapshot(), width, 1.0);
+    let mut seen = std::collections::HashSet::new();
+    let mut tight = Vec::new();
+    let mut least = f32::INFINITY;
+    for snap in header_states() {
+        let texts = header_texts(&snap, fps);
+        if !seen.insert(texts.clone()) {
+            continue;
+        }
+        h.state_mut().snap = snap.clone();
+        h.step();
+        let wanted: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let row = assert_header_fits(&h, width, &wanted, &texts.join(", "));
+        let spare = spare(&row, width);
+        least = least.min(spare);
+        if spare < 60.0 {
+            tight.push(snap);
+        }
+    }
+    // Every lamp the header has was drawn in one case or another, and the
+    // widest header leaves little: the minimum is what the header needs,
+    // no more.
+    assert!(seen.len() > 800, "{} headers", seen.len());
+    assert!(least < 20.0, "the widest header leaves {least} points");
+    // A glyph's place is rounded to the display's pixels, so a text is
+    // not as wide on every display: the tightest fit them all.
+    assert!(!tight.is_empty());
+    for scale in [1.25, 1.5, 2.0, 3.0] {
+        let mut h = bar(snapshot(), width, scale);
+        for snap in &tight {
+            let texts = header_texts(snap, fps);
+            h.state_mut().snap = snap.clone();
+            h.step();
+            let wanted: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let case = format!("at {scale} pixels a point: {}", texts.join(", "));
+            assert_header_fits(&h, width, &wanted, &case);
+        }
+    }
+}
+
+/// A studio's name far longer than any header has room for.
+fn long_name() -> String {
+    "The Sunday morning service in the big hall, cameras one to four ".repeat(4)
+}
+
+/// Whether `row` shows the app's name, and the room the studio's name
+/// `long` has in it, cut short or not.
+fn names_in(row: &[(String, egui::Rect)], long: &str) -> (bool, Option<egui::Rect>) {
+    let app = row.iter().any(|(t, _)| t == "Auto Camera");
+    let studio = row
+        .iter()
+        .find(|(t, _)| t.len() > 3 && long.starts_with(t.trim_end_matches('…')))
+        .map(|(_, rect)| *rect);
+    (app, studio)
+}
+
+#[test]
+fn the_names_take_what_the_controls_leave_and_never_run_under_them() {
+    use crate::ui::save::SAVE_SHOW;
+    let buttons = [header::SOURCES, header::SETTINGS, SAVE_SHOW];
+    // In the default window both names are there, whole.
+    let h = sized(on_air(), vec2(1440.0, 900.0));
+    let title = h.state().console.title.clone();
+    let row = assert_header_fits(&h, 1440.0, &["Auto Camera", title.as_str()], "default");
+    let names: Vec<&str> = row.iter().take(2).map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, ["Auto Camera", title.as_str()], "the names lead");
+    // A studio's name longer than the room is cut short, not drawn under
+    // the buttons.
+    let long = long_name();
+    let mut h = sized(on_air(), vec2(1440.0, 900.0));
+    h.state_mut().console.title = long.clone();
+    h.run();
+    let mut wanted = buttons.to_vec();
+    wanted.push("Auto Camera");
+    let row = assert_header_fits(&h, 1440.0, &wanted, "a long name");
+    let (_, name) = names_in(&row, &long);
+    let name = name.unwrap_or_else(|| panic!("the studio's name is gone: {row:?}"));
+    let sources = h.get_by_label(header::SOURCES).rect();
+    assert!(name.right() < sources.left(), "{name:?} under {sources:?}");
+    assert!(name.width() > 200.0, "it takes the room there is: {name:?}");
+    // In the narrowest window the widest controls leave no room for a
+    // name, and none is drawn, cut short or not; every control is.
+    let [width, height] = crate::ui::MIN_SIZE;
+    let mut stopped = long_show(111);
+    stopped.running = false;
+    let mut h = sized(stopped, vec2(width, height));
+    h.state_mut().console.title = long.clone();
+    h.run();
+    let row = assert_header_fits(&h, width, &buttons, "narrowest");
+    assert_eq!(names_in(&row, &long), (false, None), "{row:?}");
+    // A quiet studio in the same window has room for both again.
+    let mut h = sized(snapshot(), vec2(width, height));
+    h.state_mut().console.title = long.clone();
+    h.run();
+    let row = assert_header_fits(&h, width, &wanted, "narrowest and quiet");
+    assert!(matches!(names_in(&row, &long), (true, Some(_))), "{row:?}");
+}
+
+#[test]
+fn the_names_give_way_one_at_a_time_as_the_window_narrows() {
+    let long = long_name();
+    let mut h = bar(long_show(11), 1500.0, 1.0);
+    h.state_mut().console.title = long.clone();
+    h.run();
+    let whole = names_in(&header_row(&h), &long);
+    assert!(matches!(whole, (true, Some(_))), "{whole:?}");
+    let controls = |row: &[(String, egui::Rect)]| -> Vec<String> {
+        let from = row.iter().position(|(t, _)| t == header::SOURCES);
+        let from = from.unwrap_or_else(|| panic!("no Sources: {row:?}"));
+        row[from..].iter().map(|(t, _)| t.clone()).collect()
+    };
+    let all = controls(&header_row(&h));
+    assert_eq!(all.len(), 9, "{all:?}");
+    // From wide to narrower than any window the app opens, a point at a
+    // time around where a name goes.
+    let (mut app_gone, mut studio_gone) = (None, None);
+    let mut width = 1500.0;
+    while width >= 700.0 {
+        h.set_size(vec2(width, 120.0) + egui::Vec2::splat(2.0 * HARNESS_MARGIN));
+        h.step();
+        let row = header_row(&h);
+        let case = format!("{width} wide");
+        // Nothing is ever drawn over anything else, and no control is
+        // left out or moved, whatever becomes of the names.
+        assert_apart(&row, &case);
+        assert_eq!(controls(&row), all, "{case}");
+        let (app, studio) = names_in(&row, &long);
+        // The names are inside the bar, and no nearer to the buttons than
+        // the buttons are to one another.
+        let bounds = header_bounds(width);
+        let sources = row.iter().position(|(t, _)| t == header::SOURCES);
+        let sources = sources.expect("checked above");
+        if let (Some((_, first)), Some((_, last))) = (row.first(), row[..sources].last()) {
+            assert!(first.left() >= bounds.min, "{case}: {row:?}");
+            let gap = row[sources].1.left() - last.right();
+            assert!(gap >= 8.0, "{case}: {gap} points to the buttons: {row:?}");
+        }
+        // The studio's name goes first and for good; while it shows, it
+        // shows enough to be read, and the app's name is there too.
+        match studio {
+            Some(room) => {
+                assert!(studio_gone.is_none() && app, "{case}: {row:?}");
+                assert!(room.width() >= 40.0, "{case}: a name in {room:?}");
+            }
+            None => studio_gone = studio_gone.or(Some(width)),
+        }
+        // The app's name is whole or not there, and goes for good.
+        if app {
+            assert!(app_gone.is_none(), "{case}: {row:?}");
+            let name = row.iter().find(|(t, _)| t == "Auto Camera");
+            let name = name.map(|(_, r)| r.width()).unwrap_or_default();
+            assert!(name > 90.0, "{case}: the app's name in {name} points");
+        } else {
+            app_gone = app_gone.or(Some(width));
+        }
+        width -= 1.0;
+    }
+    // Both went, the studio's name in a wider window than the app's.
+    let (app_gone, studio_gone) = (app_gone.expect("gone"), studio_gone.expect("gone"));
+    assert!(studio_gone > app_gone, "{studio_gone} and {app_gone}");
+}

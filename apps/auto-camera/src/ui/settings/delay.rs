@@ -15,7 +15,12 @@
 //!
 //! The field is a drag value held to the range the engine takes
 //! ([`SOUND_DELAYS`]), so the form cannot hold a number the studio would
-//! refuse, and it is greyed while the studio has no sound to move.
+//! refuse, and it is greyed while the studio has no sound to move. The
+//! field itself holds only a typed or a dragged number to its range: one
+//! stepped past an end with the arrow keys, or set by an assistive tool,
+//! it lets through as long as it may not touch the number it opened on.
+//! So the form holds every number that is not the one it opened on to the
+//! range itself ([`Form::value`]).
 //!
 //! # Invariants
 //!
@@ -47,17 +52,28 @@ pub const NO_SOUND: &str = "This studio has no sound to move.";
 pub struct Form {
     /// The delay in milliseconds, as set.
     pub ms: i32,
+    /// The delay the form opened on, which it leaves as it is until the
+    /// operator sets another.
+    opened: i32,
 }
 
 impl Form {
     /// A form opened on `now`, the studio's sound delay in milliseconds.
     pub fn new(now: i32) -> Self {
-        Self { ms: now }
+        Self {
+            ms: now,
+            opened: now,
+        }
     }
 
-    /// The delay the form holds, in milliseconds.
+    /// The delay the form holds, in milliseconds: the one it opened on,
+    /// or one the operator set, which is within [`SOUND_DELAYS`] however
+    /// it got into the field.
     pub fn value(&self) -> i32 {
-        self.ms
+        if self.ms == self.opened {
+            return self.ms;
+        }
+        self.ms.clamp(*SOUND_DELAYS.start(), *SOUND_DELAYS.end())
     }
 
     /// Draws the field into `ui`; greyed unless the studio has `sound`.
@@ -81,6 +97,8 @@ impl Form {
                 SOUND_DELAYS.end()
             ));
         });
+        // What the field let through beyond its range (module docs).
+        self.ms = self.value();
         ui.add_space(2.0);
         hint(ui, if sound { HINT } else { NO_SOUND });
     }

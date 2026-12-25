@@ -31,11 +31,22 @@
 //! lopsided because the two sides cost differently: a second of held sound
 //! is a few hundred kilobytes, while every held picture is a whole program
 //! frame (8 MB at 1080p, so half a second at 30 fps is 124 MB).
+//!
+//! Milliseconds alone do not bound that memory: the frames held grow with
+//! the frame rate and each with the picture's size, up to 8 GB for half a
+//! second of the largest program the encoder takes (7680x4320 at 120
+//! frames a second), which no machine this runs on has to spare in the
+//! middle of a show. So the pictures held may take [`HELD_PICTURES_BYTES`]
+//! at most, and a table that asks for more is refused when it is loaded,
+//! in words that say what to change, rather than found out by the memory
+//! running out.
 
 use std::path::PathBuf;
 
 use ac_output::{AudioFormat, Encoder, OutputConfig};
 use serde::{Deserialize, Serialize};
+
+use crate::output::delay::Offset;
 
 /// The recording path checked when the table names no destination: any
 /// valid one, since only the other values are in question then.
@@ -54,6 +65,11 @@ const STAND_IN_AUDIO: AudioFormat = AudioFormat {
 /// network), or the picture up to half a second later than the sound; see
 /// the module docs.
 pub const AUDIO_DELAY_MS: std::ops::RangeInclusive<i32> = -500..=2000;
+
+/// Most memory the pictures held back for a negative sound offset may
+/// take, in bytes: one gibibyte, which half a second of a 4K program at 60
+/// frames a second stays within (949 MiB); see the module docs.
+pub const HELD_PICTURES_BYTES: u64 = 1 << 30;
 
 /// Which H.264 encoder to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -175,8 +191,35 @@ impl OutputSettings {
                 AUDIO_DELAY_MS.start(),
                 AUDIO_DELAY_MS.end()
             ));
+        } else if self.held_picture_bytes() > HELD_PICTURES_BYTES {
+            problems.push(format!(
+                "output: audio_delay_ms = {} holds {} pictures of {}x{} back, {} MB of memory \
+                 (at most {} MB): set a shorter delay, a smaller picture or a lower frame rate",
+                self.audio_delay_ms,
+                self.held_pictures(),
+                self.width,
+                self.height,
+                self.held_picture_bytes() >> 20,
+                HELD_PICTURES_BYTES >> 20
+            ));
         }
         problems
+    }
+
+    /// The program frames a session holds back for the sound offset: none
+    /// for an offset that holds the sound. The sound's rate decides only
+    /// the sound's share ([`Offset::of`]).
+    pub fn held_pictures(&self) -> u32 {
+        Offset::of(self.audio_delay_ms, self.fps, STAND_IN_AUDIO.sample_rate).frames
+    }
+
+    /// The memory the pictures held back for the sound offset take, in
+    /// bytes: [`Self::held_pictures`] whole RGBA program frames.
+    pub fn held_picture_bytes(&self) -> u64 {
+        u64::from(self.held_pictures())
+            .saturating_mul(u64::from(self.width))
+            .saturating_mul(u64::from(self.height))
+            .saturating_mul(4)
     }
 
     /// The encoder config for one output session.

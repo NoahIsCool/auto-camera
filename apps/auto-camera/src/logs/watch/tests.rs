@@ -200,13 +200,33 @@ fn the_sound_delay_and_the_mute_are_in_the_log() {
     snap.output.muted = true;
     let notes = w.observe(&snap);
     assert_eq!(at(&notes, Level::INFO), ["program sound muted"]);
-    // The session's line says what it starts with.
+    // The session's line says what it starts with, and a session that
+    // runs muted is a warning of its own: silence goes out from here.
     snap.output.state = OutputState::Running;
     snap.output.audio_format = Some(stereo);
     snap.output.audio_delay_ms = 120;
+    let notes = w.observe(&snap);
     assert_eq!(
-        texts(&w.observe(&snap)),
-        ["output running, sound 120 ms later than the picture, program sound muted"]
+        texts(&notes),
+        [
+            "output running, sound 120 ms later than the picture",
+            "the output runs with the program sound muted"
+        ]
+    );
+    assert_eq!(
+        at(&notes, Level::WARN),
+        ["the output runs with the program sound muted"]
+    );
+    assert!(w.observe(&snap).is_empty(), "said once");
+    // An encoder that dies and is started again runs muted again.
+    snap.output.state = OutputState::Failed("ffmpeg exited".into());
+    w.observe(&snap);
+    snap.output.state = OutputState::Starting;
+    w.observe(&snap);
+    snap.output.state = OutputState::Running;
+    assert_eq!(
+        at(&w.observe(&snap), Level::WARN),
+        ["the output runs with the program sound muted"]
     );
     snap.output.muted = false;
     assert_eq!(
@@ -237,13 +257,20 @@ fn the_sound_delay_and_the_mute_are_in_the_log() {
         snap.output.audio_delay_ms = delay;
         assert_eq!(texts(&w.observe(&snap)), [wanted], "{delay} {format:?}");
     }
-    // A mute in a session without sound silences nothing: no warning.
+    // A mute in a session without sound silences nothing: no warning,
+    // when it is set and when such a session starts.
     let mut w = Watcher::default();
     let mut snap = fixtures::snapshot();
     snap.output.state = OutputState::Running;
     w.observe(&snap);
     snap.output.muted = true;
     assert_eq!(at(&w.observe(&snap), Level::INFO), ["program sound muted"]);
+    snap.output.state = OutputState::Finished;
+    w.observe(&snap);
+    snap.output.state = OutputState::Running;
+    let notes = w.observe(&snap);
+    assert_eq!(texts(&notes), ["output running"]);
+    assert!(at(&notes, Level::WARN).is_empty());
 }
 
 #[test]

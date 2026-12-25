@@ -691,10 +691,23 @@ fn destinations_are_stored_and_cleared_without_losing_their_comments() {
         out,
         format!("{bare}\n[output]\nrtmp_url = \"rtmp://a.example/live/key\"\n")
     );
-    // An inline table is edited too.
+    // An inline table is edited too, and takes a new key at its end.
     let inline = format!("output = {{ fps = 30 }}\n{bare}");
     let out = write(&inline, |s| s.output.fps = 50);
     assert!(out.starts_with("output = { fps = 50 }\n"), "{out}");
+    let out = write(&inline, |s| {
+        s.output.recording = "show.mp4".into();
+        s.output.width = 1280;
+    });
+    let line = "output = { fps = 30, width = 1280, record_path = \"show.mp4\" }\n";
+    assert!(out.starts_with(line), "{out}");
+    // Written as closely as the operator wrote it, it stays so.
+    let close = format!("output = {{fps = 30}}\n{bare}");
+    let out = write(&close, |s| s.output.width = 1280);
+    assert!(
+        out.starts_with("output = {fps = 30, width = 1280 }\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -739,6 +752,17 @@ fn the_sound_delay_is_one_key_of_the_output_table() {
         write(bare, |s| s.sound_delay_ms = 250),
         format!("{bare}\n[output]\naudio_delay_ms = 250\n")
     );
+    // An inline table gets the key, read from it and changed in it.
+    let inline = format!("output = {{ fps = 30 }}\n{bare}");
+    assert_eq!(read(&inline).sound_delay_ms, 0);
+    let set = write(&inline, |s| s.sound_delay_ms = 80);
+    let line = "output = { fps = 30, audio_delay_ms = 80 }\n";
+    assert_eq!(set, format!("{line}{bare}"));
+    assert_eq!(read(&set).sound_delay_ms, 80);
+    assert_eq!(loaded(&set).output.audio_delay_ms, 80);
+    let changed = write(&set, |s| s.sound_delay_ms = -80);
+    let line = "output = { fps = 30, audio_delay_ms = -80 }\n";
+    assert_eq!(changed, format!("{line}{bare}"));
     // The ends of what the engine takes are written and load.
     for ms in [*SOUND_DELAYS.start(), *SOUND_DELAYS.end()] {
         let out = write(STUDIO, |s| s.sound_delay_ms = ms);

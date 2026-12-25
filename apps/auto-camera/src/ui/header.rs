@@ -13,6 +13,17 @@
 //! one control that is a lamp too, the Mute button of a studio with
 //! program sound (`super::sound`), red while the program is muted.
 //!
+//! The buttons and the lamps are what the header is for, so they are laid
+//! out first, from the right, and take the room they need; the app's name
+//! and the studio's name are drawn in what is left, the studio's cut short
+//! with an ellipsis and either left out when not even that fits. Nothing
+//! in the bar is ever drawn over anything else. (Laid out in reading
+//! order, the names came first and in a narrow window the buttons ran
+//! over them.) The window is never narrower than the controls at their
+//! widest ([`super::MIN_SIZE`]), so no button or lamp is cut off either;
+//! in a window that narrow a live show leaves the names little room or
+//! none.
+//!
 //! Once the engine has stopped, a red banner across the central area
 //! says that nothing is going out ([`stopped_banner`]), so a dead engine
 //! is never mistaken for a quiet one: the last pictures would otherwise
@@ -177,47 +188,98 @@ pub fn show(
 ) -> Pressed {
     let mut pressed = Pressed::default();
     ui.horizontal_centered(|ui| {
-        logo(ui);
-        ui.label(theme::semibold(ui, "Auto Camera", theme::LARGE).color(theme::TEXT_STRONG));
-        divider(ui);
-        ui.label(RichText::new(title).color(theme::TEXT_WEAK));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(clock(snap.media_time))
-                    .monospace()
-                    .size(CLOCK)
-                    .color(theme::TEXT_STRONG),
-            )
-            .on_hover_text("Studio time: the clock alarms are stamped with");
-            ui.label(theme::caps(ui, "Time"));
-            divider(ui);
-            for pill in pills(snap, fps).iter().rev() {
-                draw(ui, pill);
-            }
-            divider(ui);
-            let mute = super::sound::mute_button(ui, &snap.output);
-            pressed.command = mute.or(super::save::button(ui));
-            let live = super::close_guard::output_live(snap);
-            let restarting = |ui: &mut Ui, label: &str, does: &str, while_live: &str| {
-                ui.add_enabled(locked.is_none() && !live, egui::Button::new(label))
-                    .on_hover_text(does)
-                    .on_disabled_hover_text(locked.unwrap_or(while_live))
-                    .clicked()
-            };
-            pressed.settings = restarting(
-                ui,
-                SETTINGS,
-                "Choose the sound, the detector and the output; restarts the studio",
-                SETTINGS_LIVE,
-            );
-            pressed.sources = restarting(
-                ui,
-                SOURCES,
-                "Choose the video file or cameras; restarts the studio",
-                SOURCES_LIVE,
-            );
-        });
+        // The controls first, from the right; the names in what is left.
+        let row = ui.available_rect_before_wrap();
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(from_right));
+        pressed = controls(&mut right, snap, fps, locked);
+        let taken = right.min_rect();
+        let left = egui::Rect::from_min_max(
+            row.min,
+            egui::pos2((taken.left() - NAMES_GAP).max(row.left()), row.bottom()),
+        );
+        let from_left = egui::Layout::left_to_right(egui::Align::Center);
+        let mut names_ui = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(from_left));
+        names(&mut names_ui, title);
+        ui.advance_cursor_after_rect(row.union(taken));
     });
+    pressed
+}
+
+/// Room kept between the names and the leftmost control, in points.
+const NAMES_GAP: f32 = 12.0;
+
+/// Narrowest room the studio's name is drawn in, cut short: below it the
+/// name would be an ellipsis and little else.
+const TITLE_MIN: f32 = 48.0;
+
+/// Draws the app's mark and name and, behind a divider, the studio's name
+/// `title` into `ui`, as far as its width has room: the mark, then the
+/// app's name whole or not at all, then the studio's name, cut short with
+/// an ellipsis where it is too long.
+fn names(ui: &mut Ui, title: &str) {
+    if ui.available_width() < MARK {
+        return;
+    }
+    logo(ui);
+    let app = theme::semibold(ui, "Auto Camera", theme::LARGE).color(theme::TEXT_STRONG);
+    let app = egui::WidgetText::from(app).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    if app.size().x > ui.available_width() {
+        return;
+    }
+    ui.label(app);
+    // The divider, the spacing around it and the least of a name.
+    if ui.available_width() < 9.0 + 2.0 * ui.spacing().item_spacing.x + TITLE_MIN {
+        return;
+    }
+    divider(ui);
+    ui.add(egui::Label::new(RichText::new(title).color(theme::TEXT_WEAK)).truncate());
+}
+
+/// Draws the header's controls into `ui`, which lays out from the right:
+/// the clock, the lamps, then Mute, Save show, Settings and Sources. Returns
+/// what the buttons asked for.
+fn controls(ui: &mut Ui, snap: &EngineSnapshot, fps: u32, locked: Option<&str>) -> Pressed {
+    let mut pressed = Pressed::default();
+    ui.label(
+        RichText::new(clock(snap.media_time))
+            .monospace()
+            .size(CLOCK)
+            .color(theme::TEXT_STRONG),
+    )
+    .on_hover_text("Studio time: the clock alarms are stamped with");
+    ui.label(theme::caps(ui, "Time"));
+    divider(ui);
+    for pill in pills(snap, fps).iter().rev() {
+        draw(ui, pill);
+    }
+    divider(ui);
+    let mute = super::sound::mute_button(ui, &snap.output);
+    pressed.command = mute.or(super::save::button(ui));
+    let live = super::close_guard::output_live(snap);
+    let restarting = |ui: &mut Ui, label: &str, does: &str, while_live: &str| {
+        ui.add_enabled(locked.is_none() && !live, egui::Button::new(label))
+            .on_hover_text(does)
+            .on_disabled_hover_text(locked.unwrap_or(while_live))
+            .clicked()
+    };
+    pressed.settings = restarting(
+        ui,
+        SETTINGS,
+        "Choose the sound, the detector and the output; restarts the studio",
+        SETTINGS_LIVE,
+    );
+    pressed.sources = restarting(
+        ui,
+        SOURCES,
+        "Choose the video file or cameras; restarts the studio",
+        SOURCES_LIVE,
+    );
     pressed
 }
 
@@ -228,9 +290,12 @@ const LAMP_HEIGHT: f32 = 26.0;
 /// Narrowest tally lamp, so the lamps line up as a bank.
 const LAMP_WIDTH: f32 = 84.0;
 
+/// Side of the app's mark, in points.
+const MARK: f32 = 24.0;
+
 /// The app's mark: a red lens in a dark rounded square.
 fn logo(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(MARK, MARK), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(6), theme::SURFACE_ACTIVE);
     painter.circle_filled(rect.center(), 7.0, theme::PROGRAM_RED);
@@ -307,150 +372,4 @@ fn draw(ui: &mut Ui, pill: &Pill) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::fixtures::{encoder_stats, snapshot};
-    use ac_output::{EncoderStats, StreamHealth};
-
-    /// The pills' texts.
-    fn texts(snap: &EngineSnapshot) -> Vec<String> {
-        pills(snap, 30).into_iter().map(|p| p.text).collect()
-    }
-
-    /// The look of the pill whose text starts with `prefix`.
-    fn look(snap: &EngineSnapshot, prefix: &str) -> Look {
-        pills(snap, 30)
-            .into_iter()
-            .find(|p| p.text.starts_with(prefix))
-            .unwrap_or_else(|| panic!("no {prefix} pill in {:?}", texts(snap)))
-            .look
-    }
-
-    /// Statistics with a stream in `state`.
-    fn streaming(state: StreamState, stalled: bool) -> EncoderStats {
-        EncoderStats {
-            stream: Some(StreamHealth {
-                state,
-                stalled,
-                outages: 0,
-                reconnects: 0,
-                bitrate_kbps: None,
-            }),
-            ..encoder_stats()
-        }
-    }
-
-    #[test]
-    fn an_idle_studio_shows_its_lamps_off() {
-        let snap = snapshot();
-        assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OFF AIR", "REC"]);
-        assert_eq!(look(&snap, "OFF AIR"), Look::Idle);
-        assert_eq!(look(&snap, "REC"), Look::Idle);
-        assert_eq!(look(&snap, "DIRECTOR"), Look::Selected);
-    }
-
-    #[test]
-    fn a_live_session_counts_its_output_time() {
-        let mut snap = snapshot();
-        snap.output.state = OutputState::Running;
-        snap.output.rtmp_url = Some("rtmp://ingest/app/****".into());
-        snap.output.record_path = Some("/tmp/show.mp4".into());
-        snap.output.frames_pushed = 30 * 75;
-        snap.output.stats = Some(streaming(StreamState::Connected, false));
-        assert_eq!(
-            texts(&snap),
-            ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC 1:15"]
-        );
-        assert_eq!(look(&snap, "ON AIR"), Look::Live);
-        assert_eq!(look(&snap, "REC"), Look::Live);
-        // A recording that could not be written does not count on: the
-        // stream goes on without it.
-        snap.output.recording_failed = Some("No space left on device".into());
-        assert_eq!(
-            texts(&snap),
-            ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC FAILED"]
-        );
-        assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
-        snap.output.recording_failed = None;
-        // A recording alone leaves the stream lamp off.
-        snap.output.rtmp_url = None;
-        assert_eq!(look(&snap, "OFF AIR"), Look::Idle);
-    }
-
-    #[test]
-    fn a_troubled_stream_turns_amber() {
-        let mut snap = snapshot();
-        snap.output.state = OutputState::Running;
-        snap.output.rtmp_url = Some("rtmp://ingest/app/****".into());
-        assert_eq!(look(&snap, "CONNECTING"), Look::Warning, "no stats yet");
-        for (state, stalled, text) in [
-            (StreamState::Connecting, false, "CONNECTING"),
-            (
-                StreamState::Reconnecting { attempt: 2 },
-                false,
-                "RECONNECTING",
-            ),
-            (StreamState::Down, false, "STREAM DOWN"),
-            (StreamState::Connected, true, "STREAM STALLED"),
-        ] {
-            snap.output.stats = Some(streaming(state, stalled));
-            assert_eq!(look(&snap, text), Look::Warning, "{state:?}");
-        }
-        snap.output.state = OutputState::Starting;
-        assert_eq!(look(&snap, "STREAM STARTING"), Look::Warning);
-    }
-
-    #[test]
-    fn a_failed_output_and_a_stopped_engine_say_so_first() {
-        let mut snap = snapshot();
-        snap.output.state = OutputState::Failed("ffmpeg exited".into());
-        assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OUTPUT FAILED"]);
-        // One the engine is starting again says that instead.
-        snap.output.restart = Some(ac_engine::OutputRestart {
-            attempt: 1,
-            error: "ffmpeg exited".into(),
-            retry_in: Some(std::time::Duration::from_secs(1)),
-        });
-        assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OUTPUT RESTARTING"]);
-        assert_eq!(look(&snap, "OUTPUT RESTARTING"), Look::Warning);
-        snap.output.restart = None;
-        snap.running = false;
-        assert_eq!(texts(&snap)[0], "ENGINE STOPPED");
-        assert_eq!(look(&snap, "ENGINE"), Look::Live);
-    }
-
-    #[test]
-    fn the_director_lamp_follows_its_mode() {
-        let mut snap = snapshot();
-        snap.director.mode = DirectorMode::Auto;
-        assert_eq!(look(&snap, "DIRECTOR AUTO"), Look::Live);
-        snap.director.mode = DirectorMode::Off;
-        assert_eq!(look(&snap, "DIRECTOR OFF"), Look::Idle);
-    }
-
-    #[test]
-    fn elapsed_time_needs_a_frame_rate() {
-        assert_eq!(elapsed(90, 30), Duration::from_secs(3));
-        assert_eq!(elapsed(89, 30), Duration::from_secs(2), "whole seconds");
-        assert_eq!(elapsed(1000, 0), Duration::ZERO);
-    }
-
-    #[test]
-    fn the_header_and_banner_render_headless() {
-        let ctx = egui::Context::default();
-        let mut snap = snapshot();
-        let painted = |snap: &EngineSnapshot| {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                egui::Panel::top("header").show(ui, |ui| show(ui, snap, "Stage", 30, None));
-                stopped_banner(ui, snap);
-            });
-            out.shapes.iter().any(|c| {
-                matches!(&c.shape, egui::Shape::Text(t)
-                    if t.galley.text().starts_with("Nothing is going out"))
-            })
-        };
-        assert!(!painted(&snap), "a running engine has no banner");
-        snap.running = false;
-        assert!(painted(&snap));
-    }
-}
+mod tests;

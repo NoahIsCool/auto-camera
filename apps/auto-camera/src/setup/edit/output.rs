@@ -16,6 +16,11 @@
 //! written here by itself ([`sound_delay`], [`set_sound_delay`]): the
 //! panel shows it with the sound, not with the picture and the encoder.
 //!
+//! A table written on one line (`output = { fps = 30 }`) takes a new key
+//! at its end. The space before its closing brace is kept with the value
+//! that was last, and would then stand before the new comma, so it is
+//! taken out there ([`tidy`]).
+//!
 //! # Invariants
 //!
 //! * Reading a file and writing the value back changes nothing.
@@ -74,6 +79,23 @@ pub fn sound_delay(doc: &DocumentMut) -> i32 {
 /// Writes the sound delay `ms` into `doc`.
 pub fn set_sound_delay(doc: &mut DocumentMut, ms: i32) {
     set_value(table(doc), "audio_delay_ms", value(i64::from(ms)));
+    tidy(doc);
+}
+
+/// Takes the spaces off the values of a one-line `output` table that a
+/// comma now follows; see the module docs. A table of its own lines is
+/// left as it is.
+fn tidy(doc: &mut DocumentMut) {
+    let Some(inline) = doc.get_mut("output").and_then(Item::as_inline_table_mut) else {
+        return;
+    };
+    let last = inline.len().saturating_sub(1);
+    for (_, value) in inline.iter_mut().take(last) {
+        let suffix = value.decor().suffix().and_then(|s| s.as_str());
+        if suffix.is_some_and(|s| !s.is_empty() && s.trim().is_empty()) {
+            value.decor_mut().set_suffix("");
+        }
+    }
 }
 
 /// Writes into `doc` every setting of `wanted` that differs from `now`,
@@ -108,6 +130,7 @@ pub fn write(doc: &mut DocumentMut, wanted: &Output, now: &Output) {
             set_value(output, key, value(wanted.as_str()));
         }
     }
+    tidy(doc);
 }
 
 /// The `[output]` table of `doc`, made at the end of the file when there
