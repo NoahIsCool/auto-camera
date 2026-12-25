@@ -1,6 +1,6 @@
 # Handoff (temporary)
 
-Updated 2026-12-24. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2026-12-25. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
@@ -1079,6 +1079,78 @@ reverts `5c91915`), and the head is the build S of the table.** The
 ninth round's tracker, its tests and its scenes are in the history and
 in the project's files.
 
+**Parts N to P: exact replays, what holds the box behind, and the rule
+that came of it (2026-12-24 and 25).** Two real-time runs of one build
+differ as much as two builds do, so the Mac now measures on replays.
+`apps/eval-runner` records the detector's answers for a clip once
+(`--record-detections`, `--latency-ticks 16`, `--seconds 300`) and
+replays them per build (`--replay`, 75 to 90 seconds): the same build
+gives the same trace to the byte, so every difference between two traces
+is a difference between two builds. The recordings (sermon, band,
+walk-on) are in the Mac checkout under `scratch/pr39-run/partN/`, the
+report is `scratch/mac-checks-main.md`. Replayed, the builds T and S of
+the table above are equal to the byte on all three clips: the ninth
+round's store changes nothing there, and the differences Part M counted
+between them were run-to-run noise. N stays worse (5 wrong jumps
+against 1, 182 uncertain frames of the speaker against 43).
+
+What holds the box behind, from three stays printed tick by tick:
+
+- The tracker compares the speaker at about 9 by 17 pixels. That picture
+  fits plain stage at 0.55 to 0.70, as well as it fits the walking
+  speaker. A fit at the place where the subject was last known needs
+  only `accept_score` (0.5), so the box is accepted on the stage the
+  speaker has left on every tick, with a score that is constant to three
+  decimals.
+- The store sees a tracker that reports with confidence and gives the
+  subject one width around its box. The speaker is 1.1 to 1.4 widths
+  away at the first look, is left over, and the subject is lost only
+  when the engine stops believing the tracker, 4.5 seconds after the
+  detector last found it.
+- A picture of the empty stage does not tell the two apart: a walking
+  person differs from it on every tick, a person who stays put fits it
+  at 0.99 to 1.00.
+
+The rule (Part O measured it on main's store before it was written
+here): a trusted step whose box stands and whose score has not changed
+for eight steps, below `update_score`, after the box had moved in the
+second before, is scenery and is reported uncertain. On the sermon
+replayed at detector latencies of 16, 13 and 25 ticks, stays that end in
+a loss went from 1, 2 and 3 to none, the longest stay from 105, 120 and
+131 frames to 16, 16 and 19, and the speaker's new numbers from 1, 1 and
+3 to none. It fired on 63, 57 and 124 subject-ticks there, 13 on the
+band and 247 on the walk-on, with those two clips' outcomes unchanged.
+Five steps were too eager and fifteen too slow. Without the test for
+movement the outcomes were the same with more firings (108, 75 and 158),
+and a guitar on its stand was called uncertain for up to 30 ticks
+running. A finer picture (`template_size` 48) was clean on the sermon
+and worse on the other two clips, for reasons not found; 64 and 96 were
+worse everywhere.
+
+It is in `ac-vision` as `tracker/still.rs` (`[tracker] still_steps` and
+`still_travel`; `still_steps = 0` switches it off), with what the
+measurement does and does not show in its module docs. The store's half
+is new and was not part of that measurement:
+
+- An unconfident report is remembered as a silence in the subject's
+  trail. A look about a frame of a silence, applied while the tracker
+  is unsure again, reaches as far as the subject may have walked since
+  the tracker last held it (`SubjectRecord::let_go_at`,
+  `associate/reidentify.rs`, "A tracker that stayed behind").
+- When the rule fires, the tracker says since which frame its box has
+  stood where it stands (`TrackObservation::unsure_since`), and the
+  store takes the boxes from that frame on out of the trail, except
+  what a detection bore out (`trail.rs`, "Taken back"). The subject's
+  box and the time it was last seen stay, so a take-back on a subject
+  that the next look finds where it is costs nothing.
+
+In two of the printed stays the first look after the tracker left was
+refused by a fraction of a width (1.13 and 1.09 widths against one);
+with the store's half both should be within the walk (about 3.2 and
+2.0 widths).
+**Whether that holds on the replays, and what the walk costs on the
+band and the walk-on, is Part Q, which the Mac has been asked for.**
+
 **The microphone in the speaker's hand is open.** Nothing in the ninth
 round is aimed at it. A rule to try, not built: after two looks that miss
 a subject where its tracker has it, give the subject the walk of a lost
@@ -1164,11 +1236,16 @@ open:
   (eight runs of the two builds that have it). What an operator still
   sees: four to six times in fifteen minutes the box stays some four
   seconds on a place the speaker has left, until the subject is lost
-  and found again. These begin without a jump, and what holds the box
-  there has not been printed; that is the first thing to ask of the
-  Mac. The ninth round's tracker did not cure it and added jumps (Part
-  M). To try, each measured on the Mac before it is kept, because the
-  synthetic scenes have now mispredicted the footage:
+  and found again. These begin without a jump. What holds the box
+  there is printed and answered (Parts N to P, above): the still-picture
+  rule ends such a stay within 16 to 19 frames, and the store's half is
+  being measured (Part Q). The ninth round's tracker did not cure it and
+  added jumps (Part M). What is left of the speaker's shot after that
+  are the wrong jumps themselves (none to three in five minutes), a
+  subject on air or pinned, which gets no walk, and a subject that is
+  lost, which is still measured from the box it was lost in. Ideas from
+  before the rule, none built, each to be measured on replays before it
+  is kept, because the synthetic scenes have mispredicted the footage:
   - The ninth round's two witness frames with the frame of a moment ago
     as a third judge of old news, which is what the first rule has. By
     the Mac's prints it would call a place the subject has just left,
@@ -1280,7 +1357,9 @@ and how to run them, in the project's files, which cloud threads see at
 `/mnt/project-files/research/tracker-probes/`. **The run on the Mac
 with the head is the proof that counts.** On the Mac,
 `scratch/pr39-run/rerun.sh COMMIT LABEL` builds a commit and repeats all
-the runs above in about 13 minutes. Reasoned, not tuned on footage: the
+the runs above in about 13 minutes; since Part N a build is compared on
+replays of the recorded detector answers instead (above), which is
+exact. Reasoned, not tuned on footage: the
 narrowest bearer (2% of the frame's width) and a hand's lift (8% of its
 height) in `associate/reidentify.rs`, and the three looks of four. Seen
 once and not looked into: "a person playing drums" matched nobody in one
