@@ -1,18 +1,21 @@
 //! Shot-query tests: an alias holds for matching from its first box, makes
-//! shots once two looks have found the subject under it, and stops when
-//! eight looks running have found the subject without it. What a look is
-//! and what it counts, in the scenes the rule was made for and at its
-//! edges. Promotion is in [`promotion`], and the rule under random input
-//! in [`random`] and, against a model, in `tests/shot_queries.rs`.
+//! shots once two looks, fewer than eight apart, have found the subject
+//! under it, and stops when 120 looks running have found the subject
+//! without it. What a look is and what it counts, in the scenes the rule
+//! was made for and at its edges. Promotion is in [`promotion`], a
+//! sequence that was measured on footage in [`measured`], and the rule
+//! under random input in [`random`] and, against a model, in
+//! `tests/shot_queries.rs`.
 
 use std::collections::HashSet;
 
 use ac_core::{Extent, Point, QueryId, Rect, SourceId, SubjectId, TrackState};
 
-use super::{AliasLooks, SHOT_LOOKS, STALE_LOOKS};
+use super::{AliasLooks, EARN_WITHIN, SHOT_LOOKS, STALE_LOOKS};
 use crate::testkit::*;
 use crate::{Detection, StoreEvent, SubjectRecord, SubjectStore};
 
+mod measured;
 mod promotion;
 mod random;
 
@@ -94,8 +97,8 @@ fn found(rec: &mut SubjectRecord, alias: &str, look: Option<u64>) {
 }
 
 #[test]
-fn the_numbers_are_two_looks_to_start_and_eight_to_stop() {
-    assert_eq!((SHOT_LOOKS, STALE_LOOKS), (2, 8));
+fn the_numbers_are_two_looks_within_eight_to_start_and_120_to_stop() {
+    assert_eq!((SHOT_LOOKS, EARN_WITHIN, STALE_LOOKS), (2, 8, 120));
 }
 
 #[test]
@@ -140,15 +143,16 @@ fn a_look_is_counted_once_however_many_boxes_it_has() {
     let mut rec = record();
     found(&mut rec, "guitarist", Some(1));
     rec.found_under(&q("guitarist"), Some(2));
-    // Looks 3 to 9, seven without the guitar, three boxes each.
-    for n in 3..10 {
+    // Looks 3 to 121, 119 without the guitar, three boxes each.
+    let last = 1 + u64::from(STALE_LOOKS);
+    for n in 3..=last {
         for _ in 0..3 {
             rec.found_under(&q("speaker"), Some(n));
         }
         assert_eq!(shot_names(&rec), ["speaker", "guitarist"], "look {n}");
     }
-    assert_eq!(rec.alias_looks.counted, 9);
-    rec.found_under(&q("speaker"), Some(10));
+    assert_eq!(rec.alias_looks.counted, last);
+    rec.found_under(&q("speaker"), Some(last + 1));
     assert_eq!(shot_names(&rec), ["speaker"]);
     // And a second box of the alias in one look is no second sighting.
     let mut rec = record();
@@ -171,20 +175,22 @@ fn a_query_the_subject_does_not_answer_is_not_kept() {
 }
 
 /// An alias the store did not make (the field is public) has no looks:
-/// it makes no shots, and counts as found by none, not as stale.
+/// it makes no shots, and counts as found by none, not as lapsed,
+/// however many looks find the subject.
 #[test]
 fn an_alias_set_by_hand_was_never_found() {
     let mut rec = record();
     rec.aliases.insert(q("guitarist"));
-    for n in 1..=20 {
+    let many = u64::from(STALE_LOOKS) + 20;
+    for n in 1..=many {
         rec.found_under(&q("speaker"), Some(n));
     }
     assert_eq!(shot_names(&rec), ["speaker"]);
-    assert!(!rec.alias_looks.is_stale(&q("guitarist")));
+    assert!(!rec.alias_looks.has_lapsed(&q("guitarist")));
     assert!(!rec.alias_looks.makes_shots(&q("guitarist")));
     // Its first box makes the entry, and from there it is like any other.
-    rec.found_under(&q("guitarist"), Some(21));
-    rec.found_under(&q("guitarist"), Some(22));
+    rec.found_under(&q("guitarist"), Some(many + 1));
+    rec.found_under(&q("guitarist"), Some(many + 2));
     assert_eq!(shot_names(&rec), ["speaker", "guitarist"]);
 }
 
@@ -310,10 +316,21 @@ fn an_alias_found_on_every_other_look_keeps_its_shots() {
 }
 
 /// The two looks need not follow each other: seven looks without the
-/// alias may lie between them, not eight.
+/// alias may lie between them, not eight, and not as many as an alias
+/// that makes shots is kept for.
 #[test]
-fn the_two_looks_must_be_less_than_eight_apart() {
-    for (between, makes) in [(0, true), (6, true), (7, true), (8, false), (30, false)] {
+fn the_two_looks_must_be_fewer_than_eight_apart() {
+    let (near, far) = (EARN_WITHIN - 1, STALE_LOOKS - 1);
+    let cases = [
+        (0, true),
+        (near - 1, true),
+        (near, true),
+        (near + 1, false),
+        (30, false),
+        (far, false),
+        (far + 1, false),
+    ];
+    for (between, makes) in cases {
         let mut s = store();
         look(&mut s, 0.0, &[speaker(home())]);
         look(&mut s, 1.0, &[speaker(home()), guitarist(home())]);
@@ -336,11 +353,43 @@ fn the_two_looks_must_be_less_than_eight_apart() {
     }
 }
 
-/// An alias that makes shots keeps them through seven looks that find the
-/// subject without it and is stale with the eighth. It still holds for
+/// A sighting that came too late to be a second one is a first one, and
+/// its own claim stands for as long: the next sighting is measured from
+/// it, not from the one before it.
+#[test]
+fn a_claim_that_lapsed_starts_over_with_the_next_sighting() {
+    // The looks without the alias before its second, third and fourth
+    // sighting, and whether the alias makes shots after each of them.
+    let (near, far) = (EARN_WITHIN - 1, EARN_WITHIN);
+    let cases = [
+        ([far, near, 0], [false, true, true]),
+        ([far, far, near], [false, false, true]),
+        ([far, far, far], [false, false, false]),
+        ([near, far, far], [true, true, true]),
+    ];
+    for (pauses, makes) in cases {
+        let mut s = store();
+        look(&mut s, 0.0, &[speaker(home())]);
+        look(&mut s, 1.0, &[speaker(home()), guitarist(home())]);
+        let mut time = 1.0;
+        for (pause, makes) in pauses.into_iter().zip(makes) {
+            for _ in 0..pause {
+                time += 1.0;
+                look(&mut s, time, &[speaker(home())]);
+            }
+            time += 1.0;
+            look(&mut s, time, &[speaker(home()), guitarist(home())]);
+            let made = shots(&s, ONE).contains(&"guitarist");
+            assert_eq!(made, makes, "{pauses:?} at {time} s");
+        }
+    }
+}
+
+/// An alias that makes shots keeps them through 119 looks that find the
+/// subject without it and is stale with the 120th. It still holds for
 /// matching, and makes shots again after two looks, not one.
 #[test]
-fn an_alias_is_stale_after_eight_looks_without_it_and_needs_two_to_return() {
+fn an_alias_is_stale_after_120_looks_without_it_and_needs_two_to_return() {
     let mut s = player();
     let mut time = 2.0;
     for without in 1..STALE_LOOKS {
@@ -366,6 +415,29 @@ fn an_alias_is_stale_after_eight_looks_without_it_and_needs_two_to_return() {
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
 }
 
+/// An alias that makes shots is not held to the window it earned them
+/// in. It keeps them through pauses that would end a claim, and through
+/// one of 119 looks: the sighting after each pause takes none away, and
+/// the looks without are counted from it again.
+#[test]
+fn a_sighting_keeps_the_shots_and_the_count_of_looks_without_starts_again() {
+    let mut s = player();
+    let mut time = 2.0;
+    let (near, far) = (EARN_WITHIN, STALE_LOOKS - 1);
+    for pause in [near - 1, near, 3 * near, far, far, 1, far] {
+        for _ in 0..pause {
+            time += 1.0;
+            look(&mut s, time, &[speaker(home())]);
+            assert_eq!(shots(&s, ONE), ["speaker", "guitarist"], "{time} s");
+        }
+        time += 1.0;
+        let events = look(&mut s, time, &[speaker(home()), guitarist(home())]);
+        assert_eq!(events, vec![StoreEvent::Updated { id: ONE }]);
+        assert_eq!(shots(&s, ONE), ["speaker", "guitarist"], "{time} s");
+    }
+    assert_eq!(s.len(), 1);
+}
+
 /// A look that finds the subject under the alias alone is a sighting
 /// too, and a look in which only the alias finds it counts against the
 /// subject's other aliases.
@@ -375,9 +447,10 @@ fn a_look_that_only_the_alias_finds_counts_for_it_and_against_the_others() {
     look(&mut s, 3.0, &[speaker(home()), det("singer", home())]);
     look(&mut s, 4.0, &[speaker(home()), det("singer", home())]);
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist", "singer"]);
-    // Looks 5 to 10: six more without the guitar, eight in all.
-    for n in 5..11 {
-        look(&mut s, f64::from(n), &[det("singer", home())]);
+    // 118 more looks without the guitar, 120 in all.
+    for n in 2..STALE_LOOKS {
+        assert_eq!(shots(&s, ONE), ["speaker", "guitarist", "singer"], "{n}");
+        look(&mut s, 3.0 + f64::from(n), &[det("singer", home())]);
     }
     assert_eq!(shots(&s, ONE), ["speaker", "singer"]);
     assert_eq!(s.len(), 1);
@@ -410,26 +483,28 @@ fn a_lost_subject_keeps_what_the_looks_said_of_it() {
     let events = look(&mut s, time + 0.5, &back);
     assert_eq!(recovered(&events), vec![ONE]);
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
-    // Seven looks without the guitar are not eight.
+    // 119 looks without the guitar are not 120.
     for n in 1..STALE_LOOKS - 1 {
         look(&mut s, time + 0.5 + f64::from(n), &back);
     }
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
-    look(&mut s, time + 8.0, &back);
+    look(&mut s, time + 0.5 + f64::from(STALE_LOOKS - 1), &back);
     assert_eq!(shots(&s, ONE), ["speaker"]);
 }
 
 /// Cameras that take turns on one detector: a look every 4 s, the subject
 /// lost by its silent tracker before each and found again by it. The
-/// guitarist prompt misses three looks running, 16 s between two
-/// sightings, and keeps its shots: looks are counted, not seconds.
+/// guitarist prompt finds them twice, 16 s apart with three looks
+/// between, and makes its shots; it keeps them through 119 looks
+/// without, close to eight minutes, and is stale with the 120th. Looks
+/// are counted, not seconds.
 #[test]
 fn looks_are_counted_not_seconds() {
     let mut s = store();
     s.ingest_detections(t(0.0), &[speaker(home())]);
-    let hits = [true, true, true, false, false, false, true, true];
     let mut time = 0.0;
-    for (n, &hit) in hits.iter().enumerate() {
+    // One look, 4 s after the one before; with the guitar when `hit`.
+    let mut turn = |s: &mut SubjectStore, hit: bool| {
         for _ in 0..4 {
             time += 1.0;
             s.tick(t(time));
@@ -440,14 +515,20 @@ fn looks_are_counted_not_seconds() {
             dets.push(guitarist(home()));
         }
         let events = s.ingest_detections(t(time), &dets);
-        assert_eq!(recovered(&events), vec![ONE], "look {n}");
-        let want: &[&str] = if n == 0 {
-            &["speaker"]
-        } else {
-            &["speaker", "guitarist"]
-        };
-        assert_eq!(shots(&s, ONE), want, "look {n} at {time} s");
+        assert_eq!(recovered(&events), vec![ONE], "at {time} s");
+    };
+    for hit in [true, false, false, false] {
+        turn(&mut s, hit);
+        assert_eq!(shots(&s, ONE), ["speaker"]);
     }
+    turn(&mut s, true);
+    for without in 1..STALE_LOOKS {
+        assert_eq!(shots(&s, ONE), ["speaker", "guitarist"], "{without}");
+        turn(&mut s, false);
+    }
+    assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
+    turn(&mut s, false);
+    assert_eq!(shots(&s, ONE), ["speaker"]);
     assert_eq!(s.len(), 1);
 }
 
@@ -484,26 +565,27 @@ fn a_late_result_is_no_look() {
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
 }
 
-/// An alias that only a late result ever found is stale once eight looks
-/// have found the subject without it, like one that a look found once.
+/// The claim of an alias that only a late result ever found lapses once
+/// eight looks have found the subject without it, like the claim of one
+/// that a look found once.
 #[test]
-fn an_alias_that_only_a_late_result_found_goes_stale_too() {
+fn the_claim_of_an_alias_that_only_a_late_result_found_lapses_too() {
     let mut s = store();
     look(&mut s, 0.0, &[speaker(home())]);
     look(&mut s, 1.0, &[speaker(home())]);
     s.ingest_detections(t(0.5), &[guitarist(home())]);
-    let stale = |s: &SubjectStore| said(s, ONE).is_stale(&q("guitarist"));
-    for n in 1..STALE_LOOKS {
+    let lapsed = |s: &SubjectStore| said(s, ONE).has_lapsed(&q("guitarist"));
+    for n in 1..EARN_WITHIN {
         look(&mut s, 1.0 + f64::from(n), &[speaker(home())]);
-        assert!(!stale(&s), "{n} looks without");
+        assert!(!lapsed(&s), "{n} looks without");
     }
-    look(&mut s, 9.0, &[speaker(home())]);
-    assert!(stale(&s));
+    look(&mut s, 1.0 + f64::from(EARN_WITHIN), &[speaker(home())]);
+    assert!(lapsed(&s));
     assert_eq!(shots(&s, ONE), ["speaker"]);
 }
 
 /// A further result about a look's frame is part of that look. What it
-/// finds was found by the look: the eighth look without the guitar is no
+/// finds was found by the look: the 120th look without the guitar is no
 /// such look once its second part has found the guitar, and the alias
 /// has not started over.
 #[test]
@@ -576,13 +658,14 @@ fn a_stale_alias_still_holds_for_matching() {
         look(&mut s, 3.0 + f64::from(n), &[speaker(a)]);
     }
     assert_eq!(shots(&s, ONE), ["speaker"]);
-    let events = look(&mut s, 11.0, &[guitarist(wide)]);
+    let next = 3.0 + f64::from(STALE_LOOKS);
+    let events = look(&mut s, next, &[guitarist(wide)]);
     assert!(created(&events).is_empty(), "{events:?}");
     assert!(events.contains(&StoreEvent::Updated { id: ONE }));
     assert_eq!(s.len(), 1);
     // That look was its first again.
     assert_eq!(shots(&s, ONE), ["speaker"]);
-    look(&mut s, 12.0, &[guitarist(wide)]);
+    look(&mut s, next + 1.0, &[guitarist(wide)]);
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
 }
 
@@ -616,7 +699,7 @@ fn boxes_the_store_drops_are_no_sightings() {
     }
     assert!(!s.record(ONE).unwrap().answers(&q("guitarist")));
     assert_eq!((shots(&s, ONE), s.len()), (vec!["speaker"], 1));
-    // and keep none: eight looks with nothing better leave it stale.
+    // and keep none: 120 looks with nothing better leave it stale.
     let mut s = player();
     for n in 0..STALE_LOOKS {
         let mut dets = vec![speaker(home())];
@@ -642,7 +725,7 @@ fn the_operator_s_hand_changes_nothing_of_the_count() {
     assert!(s.record(ONE).unwrap().answers(&q("guitarist")));
     for n in 0..SHOT_LOOKS {
         assert_eq!(shots(&s, ONE), ["speaker"]);
-        let time = 11.0 + f64::from(n);
+        let time = 3.0 + f64::from(STALE_LOOKS + n);
         look(&mut s, time, &[speaker(home()), guitarist(home())]);
     }
     assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
@@ -659,7 +742,7 @@ fn only_a_batch_changes_which_aliases_make_shots() {
         look(&mut s, 2.0 + f64::from(n), &[speaker(home())]);
     }
     let before = said(&s, ONE);
-    let mut time = 9.0;
+    let mut time = 2.0 + f64::from(STALE_LOOKS - 1);
     for frame in 0..300 {
         time += 1.0 / 30.0;
         s.ingest_tracks(t(time), &[track(ONE, home())]);

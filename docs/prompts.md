@@ -53,8 +53,16 @@ operator's text, only what the parser makes of it:
   same thing ("speaker close-up" and "speaker wide" both ask for "a person
   speaking") find the same person, who becomes one subject answering both
   queries and gets the shots of both, each named after its query ("Speaker
-  tight 1 Close"). A shot on air keeps how it is framed when its query is
-  removed or replaced.
+  tight 1 Close"). The second query's shots come with the second detector
+  pass that finds the person under it, within eight passes of the first,
+  so one stray box of another prompt adds no shots. They go when 120
+  passes running have found the person without that query (two minutes at
+  one pass a second): late on purpose, because they are listed after the
+  person's own shots, and the tiles after them, with their number keys,
+  move when shots come or go. Only passes that find the person count. A
+  shot on air keeps its name for as long as its query is there, also when
+  that query stops finding the person or another one starts to, and it
+  keeps how it is framed when its query is removed or replaced.
 - **Lexicon.** The words are data. A `[lexicon]` table adds entries or
   replaces built-in ones: `roles = [{ word = "worship leader", phrase = "a
   person singing", needs = "action" }]` (`needs`, `action` or `object`, is

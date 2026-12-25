@@ -166,22 +166,38 @@ shots of every query it answers, the primary query's first, de-duplicated by
 preset id (design §4.4, rule 7), each named after its own query ("Speaker
 tight 1 Close"), so typing one query per shot works.
 
-Update (2026-12-24): "every query it answers" gave too much, because one
-box is all an alias takes. A single pass that boxed the wrong person under
-"guitarist" left that person with a "Guitarist 2 Close" for as long as
-they were a subject, and a speaker who played one song kept the
-guitarist's shots for good. A subject still answers a second query from
-that query's first box, for matching. Its shots are now those of its
-primary query and of each alias that two looks of the detector have found
-it under, until eight looks running find it without
+Update (2026-12-24, its numbers of 2026-12-25): "every query it answers"
+gave too much, because one box is all an alias takes. A single pass that
+boxed the wrong person under "guitarist" left that person with a
+"Guitarist 2 Close" for as long as they were a subject, and a speaker who
+played one song kept the guitarist's shots for good. A subject still
+answers a second query from that query's first box, for matching. Its
+shots are now those of its primary query and of each alias that two looks
+of the detector have found it under, with fewer than eight looks between
+them, until 120 looks running find it without
 (`ac_subjects::shot_queries`). A look is one whole answer of the detector
-about a newer frame, so a second query's shots come one look after the
-first's. A shot on program or preview keeps its id and its name whatever
-the looks say, until its subject leaves the air. And when the primary
-query is removed, the alias that takes its place is one that makes shots,
-or else one found a moment ago; never one whose prompt has stopped finding
-the subject. The numbers two and eight are reasoned, not measured on
-footage (item 8 below).
+about a newer frame, and only the looks that find the subject count, so a
+second query's shots come one look after the first's. A shot on program or
+preview keeps its id and its name whatever the looks say, until its
+subject leaves the air. And when the primary query is removed, the alias
+that takes its place is one that makes shots, or else one found a moment
+ago; never one whose prompt has stopped finding the subject.
+
+Starting is quick and stopping slow on purpose. An alias's shots are
+listed after its subject's own, so every tile after them moves when they
+come and when they go, and the number keys with it: a shot that goes and
+comes back is worse for the operator than one that lingers. The numbers
+were read against the detection logs of three recorded stage clips of
+five minutes each. Two looks within eight refuse every lone box there.
+To stop after eight looks, as this update first had it, was too soon: a
+prompt that boxed another prompt's subject on a third of the looks would
+have earned its shots and lost them again six times in five minutes. The
+longest pause of a prompt that kept coming back to a subject was 74 looks,
+so the shots now go after 120, two minutes at one look a second, and on
+those clips none goes and comes back. What stays as it was: a prompt that
+boxes a subject wrongly but regularly still gets its shots there, once,
+and keeps them. No count of looks tells a wrong prompt that hits on a
+third of them from a right one with poor recall (item 8 below).
 
 ### Framing
 
@@ -391,8 +407,10 @@ query, notices included.
 8. A subject found by several queries getting the shots of all of them,
    each named after its query. Since the update of 2026-12-24 under
    Presets: a second query's shots only from the second look that finds
-   the subject under it, and no longer once eight looks running have
-   found the subject without it. Both numbers are for approval.
+   the subject under it, within eight looks of the first, and no longer
+   once 120 looks running have found the subject without it. The
+   three numbers are for approval, and so is leaving the shots of a
+   prompt that is wrong on a third of the looks as they are.
 9. The built-in person words and their rules: plurals are people, group
    nouns and nouns that also name a thing are objects. And, once measured
    on footage, the thresholds: a bare person noun ("host", "bassist") on

@@ -17,7 +17,8 @@
 //!   or revive one;
 //! * prompts that find the same entity become aliases of one subject, and
 //!   an alias makes shots only once two looks have found the subject
-//!   under it, until eight have found it without ([`shot_queries`]);
+//!   under it, and then until 120 running have found it without
+//!   ([`shot_queries`]);
 //! * admission is fair across prompts and bounded by a configured number
 //!   of slots (at most [`HARD_CAP`]); subjects the operator hid hold none,
 //!   and are bounded separately;

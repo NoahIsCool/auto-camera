@@ -420,9 +420,9 @@ impl SubjectStore {
     ///
     /// The query is dropped from every alias list, with what the looks
     /// said of it there. A subject whose primary query it was is promoted
-    /// to an alias: the first that makes shots, or else the first that is
-    /// not stale ([`crate::shot_queries`], "Promotion"). A subject that has
-    /// no such alias was matched by this query alone: it is kept as an
+    /// to an alias: the first that makes shots, or else the first whose
+    /// claim stands ([`crate::shot_queries`], "Promotion"). A subject that
+    /// has no such alias was matched by this query alone: it is kept as an
     /// orphan while it is protected, and retired otherwise (pinned and
     /// hidden subjects included: this is an operator action, not
     /// automatic). A promoted subject has no score of its new primary

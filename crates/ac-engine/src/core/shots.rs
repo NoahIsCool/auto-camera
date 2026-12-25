@@ -9,14 +9,18 @@
 //!   the queries that make its shots
 //!   ([`SubjectRecord::shot_queries`], `ac_subjects::shot_queries`): its
 //!   primary query first, then each alias that two looks of the detector
-//!   have found it under, until eight looks running find it without;
+//!   have found it under, until 120 looks running find it without;
 //!   de-duplicated by preset id (the first query to name an id frames it).
 //!   Prompts that the parser reads to one detector phrase ("speaker upper
 //!   body" and "speaker close-up" both ask for "a person speaking") find the
 //!   same boxes and become aliases of one subject, so each query's shot
 //!   words still make their shots, the second query's one look after the
 //!   first's. One box of another prompt makes none: the subject answers
-//!   that prompt for matching, and that is all. A protected subject also
+//!   that prompt for matching, and that is all. An alias's shots are
+//!   listed after the subject's own and before the next subject's, so the
+//!   tiles after them move on by as many places when they come, and back
+//!   when they go, and their number keys with them: which is why the
+//!   store lets an alias's shots go so late. A protected subject also
 //!   keeps every shot it already has, whatever happened to its queries:
 //!   removed (the subject is an orphan), replaced by an alias (the store
 //!   promoted it), or an alias gone stale. The operator must never see the

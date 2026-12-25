@@ -1,12 +1,13 @@
 //! Alias shots: a second prompt that finds a subject makes its shots only
-//! once two looks have found the subject under it, stops when eight looks
+//! once two looks have found the subject under it, stops when 120 looks
 //! running have found the subject without it, and neither renames nor
 //! removes a shot that is on air (`ac_subjects::shot_queries` for the
 //! count, [`crate::core`]'s shot planning for the air).
 //!
-//! Every scene is a still picture and a scripted detector at the rig's one
-//! look a second, so a look is counted by the tick that applies its answer
-//! ([`run_looks`]).
+//! Every scene is a still picture and a scripted detector, so a look is
+//! counted by the tick that applies its answer ([`run_looks`]). The
+//! detector looks once a second, as the rig does, except in the scenes
+//! that count to 120 ([`QUICK_HZ`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,8 +22,13 @@ use crate::config::preset_for;
 const SHOT_LOOKS: u64 = shot_queries::SHOT_LOOKS as u64;
 
 /// Looks running that found a subject without a second prompt, after
-/// which that prompt makes no shots for it: eight.
+/// which that prompt makes no shots for it: 120.
 const STALE_LOOKS: u64 = shot_queries::STALE_LOOKS as u64;
+
+/// Looks a second in the scenes that count to [`STALE_LOOKS`]. Looks are
+/// counted, not seconds, and at one look a second each of those scenes
+/// would run through two minutes of ticks.
+const QUICK_HZ: f64 = 10.0;
 
 /// A speaker prompt that frames medium shots and a guitarist prompt that
 /// frames close-ups.
@@ -86,14 +92,34 @@ fn stage(
 /// prompt from the second look on while `playing` is set. The first look
 /// is the speaker's alone, so "speaker" is the subject's primary query.
 fn player(playing: &Arc<AtomicBool>) -> Rig {
+    player_at(playing, 1.0)
+}
+
+/// [`player`] with [`QUICK_HZ`] looks a second.
+fn quick_player(playing: &Arc<AtomicBool>) -> Rig {
+    player_at(playing, QUICK_HZ)
+}
+
+/// [`player`] with `rate_hz` looks a second.
+fn player_at(playing: &Arc<AtomicBool>, rate_hz: f64) -> Rig {
     let playing = playing.clone();
-    stage(studio(1, &BAND), move |look| {
+    let mut c = studio(1, &BAND);
+    c.discovery.rate_hz = rate_hz;
+    stage(c, move |look| {
         let mut found = vec![("speaker", 0)];
         if look > 1 && playing.load(Ordering::SeqCst) {
             found.push(("guitarist", 0));
         }
         found
     })
+}
+
+/// Has the guitarist prompt of a scene find nobody from the next look on.
+/// One more look is run first: at [`QUICK_HZ`] an answer with the guitar
+/// may be on its way after a few ticks without a look.
+fn put_the_guitar_down(rig: &mut Rig, playing: &AtomicBool) {
+    run_looks(rig, 1);
+    playing.store(false, Ordering::SeqCst);
 }
 
 /// How many of the detector's answers the core has applied.
@@ -196,8 +222,7 @@ fn two_prompts_that_always_find_one_person_keep_both_prompts_shots() {
 }
 
 /// A prompt that finds the person on every other look makes its shots
-/// with the second look that finds them, and keeps them: one look
-/// without is far from eight.
+/// with the second look that finds them, and keeps them.
 #[test]
 fn a_prompt_that_finds_the_subject_on_every_other_look_keeps_its_shots() {
     let mut rig = stage(studio(1, &BAND), |look| {
@@ -220,19 +245,19 @@ fn a_prompt_that_finds_the_subject_on_every_other_look_keeps_its_shots() {
 }
 
 /// A speaker who plays the guitar for a while and then puts it down. The
-/// guitarist's close-up stays through seven looks that find them without
-/// the guitar and goes with the eighth, for good; for matching they
+/// guitarist's close-up stays through 119 looks that find them without
+/// the guitar and goes with the 120th, for good; for matching they
 /// answer "guitarist" as before.
 #[test]
 fn the_shots_of_a_prompt_that_stopped_finding_the_subject_go() {
     let playing = Arc::new(AtomicBool::new(true));
-    let mut rig = player(&playing);
+    let mut rig = quick_player(&playing);
     run_looks(&mut rig, 4);
     assert_eq!(
         names(&rig),
         ["Wide", "Speaker 1 Medium", "Guitarist 1 Close"]
     );
-    playing.store(false, Ordering::SeqCst);
+    put_the_guitar_down(&mut rig, &playing);
     for without in 1..STALE_LOOKS {
         run_looks(&mut rig, 1);
         let close = name(&rig, "cam/1/close");
@@ -254,7 +279,7 @@ fn the_shots_of_a_prompt_that_stopped_finding_the_subject_go() {
 #[test]
 fn a_pinned_subject_loses_the_shots_of_a_prompt_that_stopped_finding_it() {
     let playing = Arc::new(AtomicBool::new(true));
-    let mut rig = player(&playing);
+    let mut rig = quick_player(&playing);
     run_looks(&mut rig, 4);
     rig.apply(EngineCommand::Pin {
         source: cam(),
@@ -262,23 +287,144 @@ fn a_pinned_subject_loses_the_shots_of_a_prompt_that_stopped_finding_it() {
         pinned: true,
     })
     .unwrap();
-    playing.store(false, Ordering::SeqCst);
-    run_looks(&mut rig, STALE_LOOKS);
+    put_the_guitar_down(&mut rig, &playing);
+    run_looks(&mut rig, STALE_LOOKS - 1);
+    assert_eq!(
+        names(&rig),
+        ["Wide", "Speaker 1 Medium", "Guitarist 1 Close"]
+    );
+    run_looks(&mut rig, 1);
     assert_eq!(names(&rig), ["Wide", "Speaker 1 Medium"]);
     assert!(rig.snapshot().subjects[0].pinned);
 }
 
+/// What was counted on a recorded stage clip (`ac_subjects::shot_queries`,
+/// "What was measured"): the guitarist prompt boxed the drummer on 89 of
+/// 276 looks, with these pauses between the hits, in looks that found the
+/// drummer without. Their order is made up, as in that crate's test of
+/// the sequence.
+const DRUMMERS_PAUSES: [usize; 88] = [
+    0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 10, 5, 6, 0, 1, 2, 4, 0, 1, 2, 4, 0, 1, 19, 2, 4, 0, 1, 2,
+    4, 0, 1, 2, 4, 0, 1, 8, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 15, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2,
+    0, 1, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// The drummer of that clip gets the guitarist's close-up with the second
+/// look that finds them under "guitarist" and keeps it to the end: the
+/// shot list changes twice in the 276 looks, when the drummer is found
+/// and when the close-up comes. Six of the pauses are eight looks or
+/// longer; while eight looks without also ended a prompt's shots, the
+/// close-up went and came back six times.
+#[test]
+fn a_prompt_that_finds_a_subject_on_a_third_of_the_looks_makes_its_shots_once() {
+    // One look that finds the drummer alone, the hits with their pauses,
+    // and two looks more.
+    let mut hits = vec![false, true];
+    for pause in DRUMMERS_PAUSES {
+        hits.extend(vec![false; pause]);
+        hits.push(true);
+    }
+    hits.extend([false; 2]);
+    let found = hits.iter().filter(|&&hit| hit).count();
+    assert_eq!((hits.len(), found), (276, 89));
+    let long = DRUMMERS_PAUSES.iter().filter(|&&pause| pause >= 8);
+    assert_eq!(long.count(), 6);
+
+    let mut c = studio(
+        1,
+        &[
+            ("Drummer", &[ShotSize::Medium]),
+            ("Guitarist", &[ShotSize::Close]),
+        ],
+    );
+    c.discovery.rate_hz = QUICK_HZ;
+    let script = hits.clone();
+    let mut rig = stage(c, move |look| {
+        let mut found = vec![("drummer", 0)];
+        if script.get(look - 1).is_some_and(|&hit| hit) {
+            found.push(("guitarist", 0));
+        }
+        found
+    });
+    // Every shot list there was, in order.
+    let mut lists = vec![names(&rig)];
+    while looks(&rig) < hits.len() as u64 {
+        rig.step();
+        if lists.last() != Some(&names(&rig)) {
+            lists.push(names(&rig));
+        }
+    }
+    assert_eq!(
+        lists,
+        [
+            vec!["Wide"],
+            vec!["Wide", "Drummer 1 Medium"],
+            vec!["Wide", "Drummer 1 Medium", "Guitarist 1 Close"],
+        ]
+    );
+    assert_eq!(rig.core.store(0).unwrap().len(), 1);
+}
+
+/// The ids of all shots as the window gets them: its tiles in order,
+/// which the keys `1` to `9` stage.
+fn tiles(rig: &Rig) -> Vec<String> {
+    let snap = rig.snapshot();
+    snap.shots.iter().map(|s| s.id.0.clone()).collect()
+}
+
+/// Two speakers, of whom the first plays the guitar for a while. The
+/// guitarist's close-up is listed after that speaker's own shot and
+/// before the other speaker's, whose tile moves one place on when the
+/// close-up comes and back when it goes: a shot that comes and goes
+/// changes the number keys of every tile after it.
+#[test]
+fn an_alias_s_shots_come_and_go_in_the_middle_of_the_shot_list() {
+    let playing = Arc::new(AtomicBool::new(true));
+    let mut c = studio(2, &BAND);
+    c.discovery.rate_hz = QUICK_HZ;
+    let script = playing.clone();
+    let mut rig = stage(c, move |look| {
+        let mut found = vec![("speaker", 0), ("speaker", 1)];
+        if look > 1 && script.load(Ordering::SeqCst) {
+            found.push(("guitarist", 0));
+        }
+        found
+    });
+    run_looks(&mut rig, 2);
+    let apart = ["cam/wide", "cam/1/medium", "cam/2/medium"];
+    assert_eq!(tiles(&rig), apart);
+    run_looks(&mut rig, 1);
+    assert_eq!(
+        tiles(&rig),
+        ["cam/wide", "cam/1/medium", "cam/1/close", "cam/2/medium"]
+    );
+    assert_eq!(
+        names(&rig),
+        [
+            "Wide",
+            "Speaker 1 Medium",
+            "Guitarist 1 Close",
+            "Speaker 2 Medium"
+        ]
+    );
+    put_the_guitar_down(&mut rig, &playing);
+    run_looks(&mut rig, STALE_LOOKS - 1);
+    assert_eq!(tiles(&rig).len(), 4);
+    run_looks(&mut rig, 1);
+    assert_eq!(tiles(&rig), apart);
+}
+
 /// The guitarist's close-up is on program when the guitar is put down. On
-/// air the shot keeps its id and its name, long after the eighth look
+/// air the shot keeps its id and its name, also after the 120th look
 /// without the guitar; off program and preview it goes.
 #[test]
 fn an_alias_s_shot_on_air_stays_as_it_is_until_it_leaves_the_air() {
     let playing = Arc::new(AtomicBool::new(true));
-    let mut rig = player(&playing);
+    let mut rig = quick_player(&playing);
     run_looks(&mut rig, 4);
     preview_and_cut(&mut rig, "cam/1/close");
     rig.run(2);
-    playing.store(false, Ordering::SeqCst);
+    put_the_guitar_down(&mut rig, &playing);
     let until = looks(&rig) + STALE_LOOKS + 4;
     while looks(&rig) < until {
         rig.step();
@@ -496,11 +642,11 @@ fn the_shot_of_an_orphan_on_air_follows_its_query_added_again() {
 #[test]
 fn a_prompt_that_stopped_finding_the_subject_does_not_take_it_over() {
     let playing = Arc::new(AtomicBool::new(true));
-    let mut rig = player(&playing);
+    let mut rig = quick_player(&playing);
     run_looks(&mut rig, 4);
     preview_and_cut(&mut rig, "cam/1/medium");
     rig.run(2);
-    playing.store(false, Ordering::SeqCst);
+    put_the_guitar_down(&mut rig, &playing);
     run_looks(&mut rig, STALE_LOOKS);
     rig.apply(EngineCommand::RemoveQuery {
         query: QueryId("speaker".into()),

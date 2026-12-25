@@ -1,5 +1,5 @@
 //! Which of a subject's queries make its shots: an alias has to be found
-//! twice, and to go on being found.
+//! twice to start, and is let go only long after it was last found.
 //!
 //! # Theory
 //!
@@ -19,7 +19,7 @@
 //!   boxed that way once had a "Guitarist 2 Close" beside their own shots
 //!   from then on, for as long as they were a subject.
 //! * A speaker who played the guitar for one song kept the guitarist's
-//!   shots long after putting it down, because nothing ends an alias.
+//!   shots for good, because nothing ends an alias.
 //! * When the operator then removed the speaker prompt, that subject
 //!   became a guitarist altogether: the first alias took the place of the
 //!   primary query, whatever had made it.
@@ -32,14 +32,27 @@
 //! [`SubjectRecord::answers`], as before, and nothing in the phases of
 //! [`crate::associate`] asks which query makes shots.
 //!
+//! Starting and stopping are not the two sides of one test. To start, the
+//! question is whether a box was a slip, and a second look answers it. To
+//! stop is to clean up after a prompt that has moved on, and nothing
+//! needs that to be quick, while stopping too soon costs the operator
+//! more than stopping late: shots that go and come back change the shot
+//! list under their hands (the tiles after them move up and back, and
+//! the number keys with them), and shots that linger cost a tile. So the
+//! bar to start is low, and the rule is slow to stop.
+//!
 //! # The rule
 //!
 //! * The **primary query** always makes shots.
-//! * An **alias makes shots** once [`SHOT_LOOKS`] looks have found the
-//!   subject under it.
-//! * It is **stale**, and makes none, once [`STALE_LOOKS`] looks running
-//!   have found the subject, and not under it. From then on it has to be
-//!   found [`SHOT_LOOKS`] times again.
+//! * An alias **earns** its shots with [`SHOT_LOOKS`] looks that found the
+//!   subject under it, with fewer than [`EARN_WITHIN`] looks between them
+//!   that found the subject, and not under it. A first sighting is a
+//!   claim that stands for that long; after that the next sighting is a
+//!   first one again.
+//! * It then **keeps** them, however seldom it is found, until
+//!   [`STALE_LOOKS`] looks running have found the subject, and not under
+//!   it. Then it is **stale**: it makes no shots, and has to earn them
+//!   again.
 //!
 //! # What is counted
 //!
@@ -54,9 +67,8 @@
 //!   back with the shots they had, and the look that finds them again,
 //!   as a speaker only, is the first one without the guitar.
 //! * Seconds are not counted. Cameras that take turns on one detector
-//!   are each looked at every few seconds, and a limit in seconds that
-//!   suits one look a second would end a prompt there after two or three
-//!   looks without it.
+//!   are each looked at every few seconds, and eight seconds to be found
+//!   twice in would be two looks there.
 //! * A further result about a look's frame is part of that look: an alias
 //!   it finds was found by the look, and the look is counted once.
 //! * A result about an older frame, arriving late, is no look. It can
@@ -73,28 +85,65 @@
 //! [`SHOT_LOOKS`] is 2: the smallest number that one stray box cannot
 //! reach, and the measure the store already has for a subject, which its
 //! second look confirms. It costs one look: at one look a second, a
-//! second prompt's shots come a second after the subject's own. The two
-//! looks need not follow each other, only lie less than [`STALE_LOOKS`]
-//! apart, so a prompt that finds its subject on every other look makes
-//! its shots with the second of them and keeps them.
+//! second prompt's shots come a second after the subject's own.
 //!
-//! [`STALE_LOOKS`] is 8. To stop is the worse mistake of the two: shots
-//! that stop vanish from the multiview and come back as new ones two
-//! looks later, while shots that stay too long cost a tile for a few
-//! seconds. So it takes four times as many looks to stop as to start. A
-//! prompt that misses its subject on a share `q` of the looks, at random,
-//! misses it eight times running once in `(1 - q^8) / ((1 - q) q^8)`
-//! looks on average. For one that finds its subject on three looks in
-//! four that is once in 87,380 looks, a day at one look a second. For
-//! one that finds it on every other look it is once in 510, eight and a
-//! half minutes: a prompt as unsure as that loses its shots now and then.
-//! At one look a second the shots of a prompt that has moved on leave
-//! eight seconds later.
+//! [`EARN_WITHIN`] is 8. The two looks need not follow each other, so a
+//! prompt that finds its subject on every other look, or on one in five,
+//! makes its shots with its second sighting, while two boxes a minute
+//! apart are taken for two slips.
 //!
-//! Both numbers are reasoned, not measured: neither has been tuned on
-//! footage. They are constants, like the store's other counts of looks
+//! [`STALE_LOOKS`] is 120: two minutes at one look a second, where a
+//! subject that is lost is kept for 30 s
+//! ([`StoreConfig::retire_after`](crate::StoreConfig::retire_after)), and
+//! well past the longest pause of a prompt that was seen to keep coming
+//! back to its subject (74 looks, below).
+//!
+//! The three are constants, like the store's other counts of looks
 //! ([`crate::associate::bystanders::STEADY_LOOKS`],
 //! [`crate::associate::given_up::PROOF_LOOKS`]), not configuration.
+//!
+//! ## What was measured
+//!
+//! The rule first had one number, 8, to earn within and to go stale
+//! after. It was then held against the detection logs of three recorded
+//! stage clips, five minutes each at about one look a second: for every
+//! subject and every other prompt that boxed it, the looks that found the
+//! subject, those of them with a box of that prompt on it (hits), and the
+//! pauses, the looks running between two hits that found the subject
+//! without one.
+//!
+//! * Lone hits (2 in 263 looks, 1 in 44, 1 in 248, and 3 in 289 with
+//!   pauses of 16 and 190) never came twice within eight looks: two looks
+//!   refuse them all.
+//! * Prompts for what the subject is, in other words (a person who is the
+//!   speaker), boxed it on 84% to 100% of the looks. Their pauses were
+//!   mostly one look long, and six at the most.
+//! * One prompt boxed two subjects on 54% of their looks, and came back
+//!   after pauses of 22, 32, 35 and 74.
+//! * A prompt that was wrong, and regularly: "guitarist" boxed the
+//!   drummer on 89 of 276 looks, with pauses of 1 to 19 looks, six of
+//!   them of 8 or more. With one number for both, the drummer earned the
+//!   guitarist's shots once, then lost them and earned them again six
+//!   times in five minutes.
+//! * A prompt for a thing, "guitar", boxed people on a few looks: on 7 of
+//!   99 (pauses of 5, 11, 14 and 15), on 3 of 24 and on 4 of 30, and in
+//!   each of the three twice within eight.
+//!
+//! So 2 and 8 do to start what they were meant to, and 8 was wrong to
+//! stop: it outlasts the pauses of a prompt that is right on most looks,
+//! and not those of the prompt on the drummer, whose shots it took away
+//! six times to give them back. No pause above reaches 120 but the one
+//! of 190, between lone hits that had earned nothing: with
+//! [`STALE_LOOKS`] at 120, nothing in these logs loses shots to get them
+//! back.
+//!
+//! All of this is read off the sequences; what one number did to them
+//! was worked out apart from this code. The drummer's sequence, in an
+//! order made up to fit its pauses, is among this module's tests. None of
+//! it was seen on the clips: every prompt of those studios asked for the
+//! same presets, so an alias's shots had the ids of shots its subject
+//! already had, and replays with and without the rule showed the same
+//! shots.
 //!
 //! # Promotion
 //!
@@ -103,16 +152,20 @@
 //! and as the primary query it makes shots whatever the looks said. So
 //! the looks choose it ([`SubjectRecord::promote_alias`]):
 //!
-//! 1. the first alias, in sorted order, that makes shots;
-//! 2. failing that, the first that is not stale: one look found it a
-//!    moment ago, and the prompt may be about to earn its shots. Without
-//!    this, an operator who replaces a prompt by adding the new one and
-//!    removing the old a second later would have the subject retired and
-//!    admitted again under a new number.
-//! 3. A stale alias is never promoted. Its prompt has stopped finding the
-//!    subject, so the subject is one that only the removed query matched:
-//!    it goes with that query (or is kept as an orphan while it is on
-//!    air), as if it had no alias.
+//! 1. the first alias, in sorted order, that makes shots (for as long as
+//!    it keeps them: a speaker who put the guitar down a minute ago is
+//!    the guitarist prompt's subject when the speaker prompt goes);
+//! 2. failing that, the first whose claim stands: it has not earned its
+//!    shots, and a look found it, or a box made it, fewer than
+//!    [`EARN_WITHIN`] counted looks ago, so the prompt may be about to
+//!    earn them. Without this, an operator who replaces a prompt by
+//!    adding the new one and removing the old a second later would have
+//!    the subject retired and admitted again under a new number.
+//! 3. An alias that is stale, or whose claim has lapsed, is never
+//!    promoted. Its prompt has stopped finding the subject, or never
+//!    found it twice, so the subject is one that only the removed query
+//!    matched: it goes with that query (or is kept as an orphan while it
+//!    is on air), as if it had no alias.
 //!
 //! # On air
 //!
@@ -124,18 +177,29 @@
 //!
 //! # Limits
 //!
+//! * A prompt that boxes a subject wrongly but regularly still earns its
+//!   shots, once, and keeps them, as before this rule: the drummer above,
+//!   whom "guitarist" boxed on a third of the looks, and a person holding
+//!   a guitar, whom "guitar" boxed on 7% of them and twice within
+//!   [`EARN_WITHIN`]. No count of looks tells a wrong prompt that hits on
+//!   30% of them from a right one with poor recall, and the operator
+//!   asked for the prompt's shots, so the bar to start stays low. What
+//!   the rule refuses is the lone box.
+//! * Two stray boxes of one prompt on one subject, with fewer than
+//!   [`EARN_WITHIN`] counted looks between them, make that prompt's
+//!   shots, for [`STALE_LOOKS`] counted looks at least.
+//! * A prompt that has moved on keeps its shots for [`STALE_LOOKS`]
+//!   counted looks: the speaker who put the guitar down has the
+//!   guitarist's shots for two more minutes at one look a second, and
+//!   for as many looks at any other rate.
+//! * A prompt whose sightings of a subject always lie [`EARN_WITHIN`]
+//!   counted looks or more apart never makes shots for it.
 //! * The primary query is outside the rule. A subject that a stray box
 //!   *admitted* keeps that prompt's name and shots for as long as another
 //!   prompt keeps finding it: a speaker whom the guitarist prompt boxed
 //!   first is "Guitarist 3" until they are retired. Changing a subject's
 //!   primary query would change what it is matched by first, the scores
 //!   it defends and the director's priority, and is not done here.
-//! * Two stray boxes of one prompt on one subject, less than
-//!   [`STALE_LOOKS`] looks apart, make that prompt's shots, for
-//!   [`STALE_LOOKS`] looks at least.
-//! * A prompt that finds its subject less often than one look in
-//!   [`STALE_LOOKS`] never makes shots for it. One that finds it at
-//!   about that rate, irregularly, gains and loses them.
 //! * The count belongs to the subject. A subject that is retired and
 //!   admitted again starts over, as does a prompt that was removed and
 //!   added again.
@@ -145,9 +209,14 @@
 //! * [`SubjectRecord::shot_queries`] is [`SubjectRecord::queries`] with
 //!   some aliases left out: the primary query first, always, then aliases
 //!   in sorted order.
-//! * An alias that makes shots was found by at least [`SHOT_LOOKS`]
-//!   looks, the newest of them fewer than [`STALE_LOOKS`] counted looks
-//!   ago.
+//! * An alias that makes shots was found by two looks with fewer than
+//!   [`EARN_WITHIN`] counted looks between them, and since the second of
+//!   the two there have never been [`STALE_LOOKS`] counted looks running
+//!   that did not find it.
+//! * An alias that makes shots stops making them only with the counted
+//!   look that is the [`STALE_LOOKS`]th running without it, or when its
+//!   query is removed or becomes the primary query. A sighting never
+//!   takes shots away.
 //! * No look is counted twice for a subject, and none that had no box of
 //!   it. A result about an older frame counts for nothing, and so would
 //!   a look numbered below one already counted: the store's looks only
@@ -173,10 +242,16 @@ use crate::record::SubjectRecord;
 /// makes shots: one box is a claim (module docs, "The numbers").
 pub const SHOT_LOOKS: u32 = 2;
 
-/// Looks running that found a subject, and not under an alias, after
-/// which the alias is stale and makes no shots (module docs, "The
-/// numbers").
-pub const STALE_LOOKS: u32 = 8;
+/// How close together those looks must lie: fewer than this many looks
+/// that found the subject, and not under the alias, between one and the
+/// next. A first sighting is a claim that stands for as many (module
+/// docs, "The numbers").
+pub const EARN_WITHIN: u32 = 8;
+
+/// Looks running that found a subject, and not under an alias that has
+/// earned its shots, after which the alias is stale and makes none
+/// (module docs, "The numbers").
+pub const STALE_LOOKS: u32 = 120;
 
 /// What the looks said of one alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,9 +263,11 @@ struct Sightings {
     /// counted since found the subject without the alias. While no look
     /// has found the alias, the count as it was when the alias was made.
     at: u64,
-    /// Looks that found the subject under the alias, up to
-    /// [`SHOT_LOOKS`]. A sighting after the alias went stale starts the
-    /// count again, at one.
+    /// Looks that found the subject under the alias, each fewer than
+    /// [`EARN_WITHIN`] counted looks after the one before, up to
+    /// [`SHOT_LOOKS`]: at that number the alias has earned its shots. A
+    /// sighting after the claim lapsed, or after the alias went stale,
+    /// starts the count again, at one.
     count: u32,
 }
 
@@ -225,15 +302,27 @@ impl AliasLooks {
         self.counted.saturating_sub(seen.at)
     }
 
-    /// True when `alias` is stale: [`STALE_LOOKS`] looks or more have
-    /// been counted since the newest that found it.
-    fn is_stale(&self, alias: &QueryId) -> bool {
-        let seen = self.seen.get(alias);
-        seen.is_some_and(|s| self.without(s) >= u64::from(STALE_LOOKS))
+    /// How many counted looks without it end what the alias of `seen`
+    /// has: [`STALE_LOOKS`] the shots of one that has earned them,
+    /// [`EARN_WITHIN`] the claim of one that has not.
+    fn holds_for(seen: &Sightings) -> u64 {
+        u64::from(if seen.count >= SHOT_LOOKS {
+            STALE_LOOKS
+        } else {
+            EARN_WITHIN
+        })
     }
 
-    /// True when `alias` makes shots: [`SHOT_LOOKS`] looks found it, and
-    /// it is not stale.
+    /// True when `alias` has lapsed: it earned its shots and is stale, or
+    /// it has not earned them and its claim, from its one sighting or
+    /// from the box that made it, stands no longer.
+    fn has_lapsed(&self, alias: &QueryId) -> bool {
+        let seen = self.seen.get(alias);
+        seen.is_some_and(|s| self.without(s) >= Self::holds_for(s))
+    }
+
+    /// True when `alias` makes shots: it has earned them, and is not
+    /// stale.
     fn makes_shots(&self, alias: &QueryId) -> bool {
         let seen = self.seen.get(alias);
         seen.is_some_and(|s| s.count >= SHOT_LOOKS && self.without(s) < u64::from(STALE_LOOKS))
@@ -256,8 +345,10 @@ impl AliasLooks {
             // No look, or a further box of one that found the alias.
             return;
         };
-        let stale = before.saturating_sub(seen.at) >= u64::from(STALE_LOOKS);
-        seen.count = if stale {
+        // What the alias had may be over: then this sighting is a first
+        // one. Otherwise it is one more, or one that keeps the shots.
+        let lapsed = before.saturating_sub(seen.at) >= Self::holds_for(seen);
+        seen.count = if lapsed {
             1
         } else {
             (seen.count + 1).min(SHOT_LOOKS)
@@ -268,10 +359,9 @@ impl AliasLooks {
 
 impl SubjectRecord {
     /// The queries whose presets make the subject's shots: the primary
-    /// query, then, in sorted order, each alias that at least
-    /// [`SHOT_LOOKS`] looks found the subject under, the newest of them
-    /// fewer than [`STALE_LOOKS`] looks ago (module docs, "The rule").
-    /// Changes only with a detection batch or the removal of a query.
+    /// query, then, in sorted order, each alias that has earned its shots
+    /// and is not stale (module docs, "The rule"). Changes only with a
+    /// detection batch or the removal of a query.
     pub fn shot_queries(&self) -> impl Iterator<Item = &QueryId> {
         let looks = &self.alias_looks;
         let aliases = self.aliases.iter().filter(|a| looks.makes_shots(a));
@@ -303,13 +393,14 @@ impl SubjectRecord {
     }
 
     /// Makes an alias the primary query, in place of one that was
-    /// removed: the first that makes shots, or else the first that is not
-    /// stale (module docs, "Promotion"). False, and nothing changes, when
-    /// there is none: every alias is stale, or the subject has no alias.
+    /// removed: the first that makes shots, or else the first whose claim
+    /// stands (module docs, "Promotion"). False, and nothing changes,
+    /// when there is none: every alias has lapsed, or the subject has no
+    /// alias.
     pub(crate) fn promote_alias(&mut self) -> bool {
         let looks = &self.alias_looks;
         let heir = (self.aliases.iter().find(|a| looks.makes_shots(a)))
-            .or_else(|| self.aliases.iter().find(|a| !looks.is_stale(a)))
+            .or_else(|| self.aliases.iter().find(|a| !looks.has_lapsed(a)))
             .cloned();
         let Some(heir) = heir else {
             return false;

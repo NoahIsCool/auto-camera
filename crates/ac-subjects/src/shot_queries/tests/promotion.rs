@@ -1,7 +1,7 @@
 //! Promotion and removal: when the operator removes a subject's primary
-//! query, the looks choose the alias that takes its place, and a stale
-//! alias never does; removing an alias's query forgets what the looks
-//! said of it and of nothing else.
+//! query, the looks choose the alias that takes its place, and one that
+//! is stale, or whose claim has lapsed, never does; removing an alias's
+//! query forgets what the looks said of it and of nothing else.
 
 use super::*;
 use crate::RetireReason;
@@ -17,9 +17,11 @@ fn aliases(s: &SubjectStore, id: SubjectId) -> Vec<&str> {
     rec.aliases.iter().map(|query| query.0.as_str()).collect()
 }
 
-/// [`player`] after eight more looks, at 3 s to 10 s, that found the
-/// speaker without the guitar: the alias is stale. The next look is at
-/// 11 s.
+/// When the next look of [`put_down`]'s store is due, in seconds.
+const NEXT: f64 = 3.0 + STALE_LOOKS as f64;
+
+/// [`player`] after 120 more looks, from 3 s on, that found the speaker
+/// without the guitar: the alias is stale. The next look is at [`NEXT`].
 fn put_down() -> SubjectStore {
     let mut s = player();
     for n in 0..STALE_LOOKS {
@@ -82,6 +84,22 @@ fn of_the_aliases_that_make_shots_the_first_in_sorted_order_is_promoted() {
     assert_eq!(shots(&s, ONE), ["alto", "bass"]);
 }
 
+/// An alias that makes shots is promoted for as long as it keeps them:
+/// 119 looks after the last that found it, the guitarist prompt takes
+/// over the speaker who put the guitar down.
+#[test]
+fn an_alias_that_keeps_its_shots_is_promoted_long_after_it_was_found() {
+    let mut s = player();
+    for n in 1..STALE_LOOKS {
+        look(&mut s, 2.0 + f64::from(n), &[speaker(home())]);
+    }
+    assert_eq!(shots(&s, ONE), ["speaker", "guitarist"]);
+    let events = s.remove_query(&q("speaker"));
+    assert_eq!(events, vec![StoreEvent::QueriesChanged { id: ONE }]);
+    assert_eq!(s.record(ONE).unwrap().subject.query, q("guitarist"));
+    assert_eq!(shots(&s, ONE), ["guitarist"]);
+}
+
 /// With no alias that makes shots, one that a look found a moment ago is
 /// promoted: its prompt may be about to earn its shots, and the subject
 /// would otherwise be retired and admitted again under a new number. As
@@ -92,8 +110,8 @@ fn an_alias_found_a_moment_ago_is_promoted_for_want_of_a_better() {
         let mut s = store();
         look(&mut s, 0.0, &[speaker(home())]);
         look(&mut s, 1.0, &[speaker(home()), guitarist(home())]);
-        // Seven looks without it: not stale yet.
-        for n in 1..STALE_LOOKS {
+        // Seven looks without it: its claim stands.
+        for n in 1..EARN_WITHIN {
             look(&mut s, 1.0 + f64::from(n), &[speaker(home())]);
         }
         assert_eq!(shots(&s, ONE), ["speaker"]);
@@ -107,6 +125,39 @@ fn an_alias_found_a_moment_ago_is_promoted_for_want_of_a_better() {
         assert!(!rec.orphaned && rec.aliases.is_empty());
         assert_eq!(shots(&s, ONE), ["guitarist"]);
         assert!(said(&s, ONE).seen.is_empty());
+    }
+}
+
+/// An alias that one look found, eight looks ago or more, is never
+/// promoted: its claim has lapsed, however far it is from the 120 looks
+/// that end an alias's shots. So is one that a late result made as long
+/// ago and no look has found. The subject goes with its query.
+#[test]
+fn an_alias_whose_claim_has_lapsed_is_never_promoted() {
+    for by_a_look in [true, false] {
+        let mut s = store();
+        look(&mut s, 0.0, &[speaker(home())]);
+        look(&mut s, 1.0, &[speaker(home())]);
+        if by_a_look {
+            look(&mut s, 2.0, &[speaker(home()), guitarist(home())]);
+        } else {
+            s.ingest_detections(t(0.5), &[guitarist(home())]);
+            look(&mut s, 2.0, &[speaker(home())]);
+        }
+        assert_eq!(aliases(&s, ONE), ["guitarist"]);
+        // By a look: found by the look at 2 s, and eight without it. By
+        // a late result: made after the look at 1 s, and eight since.
+        let without = EARN_WITHIN - u32::from(!by_a_look);
+        for n in 0..without {
+            look(&mut s, 3.0 + f64::from(n), &[speaker(home())]);
+        }
+        let events = s.remove_query(&q("speaker"));
+        let retired = StoreEvent::Retired {
+            id: ONE,
+            reason: RetireReason::QueryRemoved,
+        };
+        assert!(events.contains(&retired), "{by_a_look}: {events:?}");
+        assert!(s.is_empty());
     }
 }
 
@@ -131,7 +182,7 @@ fn a_stale_alias_is_never_promoted() {
             ]
         );
         assert!(s.is_empty());
-        let events = look(&mut s, 11.0, &[guitarist(home())]);
+        let events = look(&mut s, NEXT, &[guitarist(home())]);
         assert_eq!(created(&events), vec![TWO]);
         assert_eq!(shots(&s, TWO), ["guitarist"]);
     }
@@ -152,11 +203,11 @@ fn a_stale_alias_leaves_a_subject_on_air_an_orphan() {
     assert_eq!(shots(&s, ONE), ["speaker"]);
     // An orphan matches nothing: the guitarist's box there is a new
     // subject, and the orphan's alias stays stale.
-    let events = look(&mut s, 10.5, &[guitarist(home())]);
+    let events = look(&mut s, NEXT - 0.5, &[guitarist(home())]);
     assert_eq!(created(&events), vec![TWO]);
     assert_eq!(shots(&s, ONE), ["speaker"]);
     s.set_protected(&HashSet::new());
-    let events = s.tick(t(10.6));
+    let events = s.tick(t(NEXT - 0.4));
     assert_eq!(
         events,
         vec![
@@ -182,14 +233,14 @@ fn a_stale_alias_is_passed_over_for_one_found_a_moment_ago() {
     for n in 0..STALE_LOOKS {
         look(&mut s, 3.0 + f64::from(n), &[speaker(home())]);
     }
-    look(&mut s, 11.0, &[speaker(home()), det("bass", home())]);
+    look(&mut s, NEXT, &[speaker(home()), det("bass", home())]);
     assert_eq!(aliases(&s, ONE), ["alto", "bass"]);
     assert_eq!(shots(&s, ONE), ["speaker"]);
     s.remove_query(&q("speaker"));
     assert_eq!(s.record(ONE).unwrap().subject.query, q("bass"));
     assert_eq!(aliases(&s, ONE), ["alto"]);
     assert_eq!(shots(&s, ONE), ["bass"]);
-    assert!(said(&s, ONE).is_stale(&q("alto")));
+    assert!(said(&s, ONE).has_lapsed(&q("alto")));
 }
 
 /// Removing an alias's query takes its shots at once and forgets what

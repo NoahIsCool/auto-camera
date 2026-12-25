@@ -7,23 +7,32 @@
 //! with a prompt's box twice, in either order), in late results about an
 //! older frame, with stretches in which nothing is reported and the
 //! subject is lost, while the operator hides it, puts it on air and
-//! removes prompts. How often each prompt finds them is drawn per case,
-//! from never to nearly always, and drawn again half way, so that aliases
-//! are made, earn their shots, go stale and come back.
+//! removes prompts, the subject's own among them. How often each prompt
+//! finds them is drawn per case, from never to nearly always, and drawn
+//! again half way. Prompts that box at random are never silent for
+//! [`STALE_LOOKS`] looks, so a case also has runs of looks that all find
+//! the same prompts and no others, most of them as long as one of the
+//! rule's two limits, or a look or two shorter or longer. So aliases are
+//! made, earn their shots or come too late to, keep them through pauses,
+//! go stale and start over.
 //!
 //! The model keeps the whole history: for each alias the looks that found
 //! the subject under it, as positions among the looks that found the
-//! subject at all. It states the rule in closed form:
+//! subject at all. It states the rule in closed form, with a pause being
+//! the looks that found the subject between two sightings of the alias:
 //!
-//! * an alias makes shots when at least [`SHOT_LOOKS`] looks found it,
-//!   fewer than [`STALE_LOOKS`] looks that found the subject lie between
-//!   each two of the newest [`SHOT_LOOKS`] of them, and fewer than
-//!   [`STALE_LOOKS`] lie after the newest;
-//! * it is stale when [`STALE_LOOKS`] or more looks have found the subject
-//!   since the newest that found it, or since it was made if none did;
+//! * an alias has earned its shots when [`SHOT_LOOKS`] sightings in a
+//!   row have pauses shorter than [`EARN_WITHIN`] between them, and no
+//!   pause since is as long as [`STALE_LOOKS`];
+//! * it makes shots when it has earned them and fewer than
+//!   [`STALE_LOOKS`] looks have found the subject since its newest
+//!   sighting;
+//! * its claim stands when it has not earned them and fewer than
+//!   [`EARN_WITHIN`] looks have found the subject since its newest
+//!   sighting, or since it was made if it has none;
 //! * when the primary query is removed, the first alias in sorted order
-//!   that makes shots takes its place, or else the first that is not
-//!   stale; with none, the subject is retired, or orphaned while on air.
+//!   that makes shots takes its place, or else the first whose claim
+//!   stands; with none, the subject is retired, or orphaned while on air.
 //!
 //! After every call the store's subject must have the model's primary
 //! query, aliases and shot queries, and no call may make a second subject:
@@ -33,7 +42,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use ac_core::{Extent, Point, QueryId, Rect, SourceId, SubjectId};
-use ac_subjects::shot_queries::{SHOT_LOOKS, STALE_LOOKS};
+use ac_subjects::shot_queries::{EARN_WITHIN, SHOT_LOOKS, STALE_LOOKS};
 use ac_subjects::{Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore};
 use proptest::prelude::*;
 
@@ -61,6 +70,14 @@ enum Op {
         /// The boxes come in reverse order.
         reversed: bool,
     },
+    /// A run of looks, a second apart, that each find the same prompts,
+    /// whatever the rates of the case.
+    Run {
+        /// How many looks.
+        looks: u32,
+        /// The prompts (as a bit mask) that every one of them finds.
+        found: u8,
+    },
     /// A result about a frame half a second before the newest that a look
     /// was about.
     Late {
@@ -73,8 +90,9 @@ enum Op {
     Hide(bool),
     /// The switcher puts the subject on air or takes it off.
     OnAir(bool),
-    /// The operator removes the prompt with this index.
-    Remove(usize),
+    /// The operator removes the prompt with this index, or, with none,
+    /// the prompt that is the subject's primary query.
+    Remove(Option<usize>),
 }
 
 /// Strategy for one call.
@@ -90,13 +108,23 @@ fn op() -> impl Strategy<Value = Op> {
             reversed,
         }
     });
+    // A run is as long as one of the limits, a look or two shorter or
+    // longer, or of any length up to a little over the longer limit.
+    let (earn, stale) = (EARN_WITHIN, STALE_LOOKS);
+    let length = prop_oneof![
+        2 => prop::sample::select(vec![earn - 1, earn, earn + 1]),
+        3 => prop::sample::select(vec![stale - 2, stale - 1, stale, stale + 1]),
+        1 => 1..stale + 10,
+    ];
+    let run = (length, 0u8..16).prop_map(|(looks, found)| Op::Run { looks, found });
     prop_oneof![
         24 => look,
+        3 => run,
         4 => rolls().prop_map(|rolls| Op::Late { rolls }),
         1 => Just(Op::Wait),
         1 => any::<bool>().prop_map(Op::Hide),
         1 => any::<bool>().prop_map(Op::OnAir),
-        1 => (0..PROMPTS.len()).prop_map(Op::Remove),
+        2 => prop::option::of(0..PROMPTS.len()).prop_map(Op::Remove),
     ]
 }
 
@@ -118,19 +146,25 @@ fn query(i: usize) -> QueryId {
     QueryId(PROMPTS[i].into())
 }
 
-/// The boxes of the prompts whose rolls are below their rates: each at
-/// [`home`], and once more just beside it for the prompts in `twice`.
-fn boxes(
-    rolls: [u8; 4],
-    rates: [u8; 4],
-    twice: u8,
-    reversed: bool,
-) -> (Vec<usize>, Vec<Detection>) {
-    let drawn: Vec<usize> = (0..PROMPTS.len())
+/// The prompts whose rolls are below their rates.
+fn drawn(rolls: [u8; 4], rates: [u8; 4]) -> Vec<usize> {
+    (0..PROMPTS.len())
         .filter(|&i| rolls[i] < rates[i])
-        .collect();
+        .collect()
+}
+
+/// The prompts in the bit mask `found`.
+fn masked(found: u8) -> Vec<usize> {
+    (0..PROMPTS.len())
+        .filter(|&i| found & (1 << i) != 0)
+        .collect()
+}
+
+/// The boxes of the prompts `drawn`: each at [`home`], and once more just
+/// beside it for the prompts in `twice`.
+fn boxes(drawn: &[usize], twice: u8, reversed: bool) -> Vec<Detection> {
     let mut dets = Vec::new();
-    for &i in &drawn {
+    for &i in drawn {
         let det = |bbox| Detection {
             query: query(i),
             bbox,
@@ -148,7 +182,7 @@ fn boxes(
     if reversed {
         dets.reverse();
     }
-    (drawn, dets)
+    dets
 }
 
 /// What the model keeps of one alias.
@@ -184,19 +218,29 @@ impl Model {
         self.counted - alias.sightings.last().copied().unwrap_or(alias.made)
     }
 
-    /// The rule for making shots, in closed form.
-    fn makes_shots(&self, alias: &History) -> bool {
-        let (need, stale) = (SHOT_LOOKS as usize, u64::from(STALE_LOOKS));
-        let seen = &alias.sightings;
-        let newest = &seen[seen.len().saturating_sub(need)..];
-        seen.len() >= need
-            && newest.windows(2).all(|pair| pair[1] - pair[0] - 1 < stale)
-            && self.without(alias) < stale
+    /// The rule for having earned shots, in closed form: since the last
+    /// pause that was too long to keep them through, if there was one,
+    /// some [`SHOT_LOOKS`] sightings in a row lay close enough together.
+    fn has_earned(alias: &History) -> bool {
+        let (earn, stale) = (u64::from(EARN_WITHIN), u64::from(STALE_LOOKS));
+        let pauses: Vec<u64> = (alias.sightings.windows(2))
+            .map(|pair| pair[1] - pair[0] - 1)
+            .collect();
+        let too_long = pauses.iter().rposition(|&pause| pause >= stale);
+        let since = &pauses[too_long.map_or(0, |at| at + 1)..];
+        // Sightings in a row have one pause fewer between them.
+        let row = SHOT_LOOKS as usize - 1;
+        (since.windows(row)).any(|close| close.iter().all(|&pause| pause < earn))
     }
 
-    /// The rule for being stale.
-    fn is_stale(&self, alias: &History) -> bool {
-        self.without(alias) >= u64::from(STALE_LOOKS)
+    /// The rule for making shots.
+    fn makes_shots(&self, alias: &History) -> bool {
+        Self::has_earned(alias) && self.without(alias) < u64::from(STALE_LOOKS)
+    }
+
+    /// The rule for a claim that stands.
+    fn claims(&self, alias: &History) -> bool {
+        !Self::has_earned(alias) && self.without(alias) < u64::from(EARN_WITHIN)
     }
 
     /// A result found the subject under the prompts `drawn`: a part of
@@ -230,7 +274,7 @@ impl Model {
             return true;
         }
         let heir = (self.aliases.iter().find(|(_, a)| self.makes_shots(a)))
-            .or_else(|| self.aliases.iter().find(|(_, a)| !self.is_stale(a)))
+            .or_else(|| self.aliases.iter().find(|(_, a)| self.claims(a)))
             .map(|(&i, _)| i);
         let Some(heir) = heir else {
             return false;
@@ -280,8 +324,7 @@ proptest! {
             .expect("the default config is valid");
         // The person, found as a speaker, and pinned: nothing but the
         // removal of their last prompt retires them.
-        let (_, dets) = boxes([0; 4], [0, 0, 0, 1], 0, false);
-        store.ingest_detections(t(0.0), &dets);
+        store.ingest_detections(t(0.0), &boxes(&[3], 0, false));
         store.set_pinned(ONE, true).expect("the subject is live");
         let mut model = Model {
             primary: 3,
@@ -302,15 +345,30 @@ proptest! {
                         newest = now;
                         model.newest_counted = false;
                         for part in std::iter::once(rolls).chain(second) {
-                            let (drawn, dets) = boxes(part, rates, twice, reversed);
+                            let drawn = drawn(part, rates);
+                            let dets = boxes(&drawn, twice, reversed);
                             events.extend(store.ingest_detections(t(now), &dets));
                             model.found(&drawn, false);
                             compare(&store, &model)?;
                         }
                         events.extend(store.tick(t(now)));
                     }
+                    Op::Run { looks, found } => {
+                        let drawn = masked(found);
+                        let dets = boxes(&drawn, 0, false);
+                        for _ in 0..looks {
+                            now += 1.0;
+                            newest = now;
+                            model.newest_counted = false;
+                            events.extend(store.ingest_detections(t(now), &dets));
+                            model.found(&drawn, false);
+                            compare(&store, &model)?;
+                            events.extend(store.tick(t(now)));
+                        }
+                    }
                     Op::Late { rolls } => {
-                        let (drawn, dets) = boxes(rolls, rates, 0, false);
+                        let drawn = drawn(rolls, rates);
+                        let dets = boxes(&drawn, 0, false);
                         let pts = (newest - 0.5).max(0.0);
                         events.extend(store.ingest_detections(t(pts), &dets));
                         // Before the second look there is no older frame:
@@ -329,6 +387,7 @@ proptest! {
                         events.extend(store.tick(t(now)));
                     }
                     Op::Remove(i) => {
+                        let i = i.unwrap_or(model.primary);
                         let removed = store.remove_query(&query(i));
                         if !model.remove(i) {
                             // Their last prompt: an orphan on air, as it
