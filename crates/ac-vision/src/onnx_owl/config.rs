@@ -91,7 +91,8 @@ pub struct OwlConfig {
     /// audience heads and screen photos never pushes the performer who
     /// scores below them out of the pass before the store sees them.
     pub max_per_query: usize,
-    /// Try the CoreML execution provider on macOS.
+    /// Try the platform's accelerator: CoreML on macOS, CUDA on a build
+    /// with the `cuda` feature (`coreml` module docs).
     pub use_coreml: bool,
     /// Intra-op CPU threads; `None` lets ONNX Runtime decide.
     pub intra_threads: Option<usize>,

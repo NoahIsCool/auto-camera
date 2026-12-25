@@ -3,10 +3,21 @@
 # feature: ac-vision's tests on a cuda build, and 30 s headless with the
 # real OWLv2 split export (~/repos/ac-ci/models) on the demo pattern, which
 # must apply detector passes with no timeout. Skipped (pass) on a checkout
-# without the feature.
+# without the feature, and while the card is in use by anything else.
 set -u
 out=${1:-/tmp}
 grep -q '^cuda = ' crates/ac-vision/Cargo.toml || { echo "no cuda feature here; skipped"; exit 0; }
+# Other work on the card comes first: with another compute process on it,
+# or less than AC_GPU_MIN_FREE_MB (default 6000) of its memory free, the
+# tier is skipped (pass) and says so. A card that cannot be asked counts as
+# busy.
+command -v nvidia-smi > /dev/null 2>&1 || { echo "no nvidia-smi here; skipped"; exit 0; }
+busy=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2> /dev/null | grep -c '[0-9]')
+free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2> /dev/null | head -n 1 | tr -dc '0-9')
+if [ "$busy" -gt 0 ] || [ "${free:-0}" -lt "${AC_GPU_MIN_FREE_MB:-6000}" ]; then
+  echo "the GPU is in use ($busy compute processes, ${free:-unknown} MiB free); skipped"
+  exit 0
+fi
 N=$HOME/repos/ac-ci/models/gpu-venv/lib/python3.12/site-packages/nvidia
 M=$HOME/repos/ac-ci/models/owlv2-split-onnx
 export LD_LIBRARY_PATH=$N/cu13/lib:$N/cudnn/lib CARGO_TARGET_DIR=$HOME/repos/ac-ci/target-cuda

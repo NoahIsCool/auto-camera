@@ -33,8 +33,9 @@
 //! prompt's own boxes (`Extent::Object`).
 //!
 //! The execution provider is CoreML on macOS when the loaded ONNX Runtime has
-//! it, and the CPU elsewhere; the `coreml` submodule says how CoreML is set
-//! up and where its compiled model is cached.
+//! it, CUDA on a build with the `cuda` feature, and the CPU elsewhere; the
+//! `coreml` submodule says how each is set up, where CoreML's compiled model
+//! is cached, and why a `cuda` build never runs on the CPU unasked.
 //!
 //! Status: the tests here run against synthetic graphs with the documented
 //! names and shapes. The crate README records what was run against a real
@@ -61,7 +62,10 @@ use crate::error::VisionError;
 use crate::matching::{MatchParams, MatchPlan};
 use crate::owl::pass::{self, RawOutputs, Scratch};
 use crate::owl::{DecodeParams, normalize_prompt, pack_tokens};
-use coreml::{cache_in_use, execution_providers, provider_name, with_cache_hint};
+use coreml::{
+    cache_in_use, execution_providers, no_accelerator, provider_hint, provider_name,
+    with_cache_hint,
+};
 
 /// The loaded graphs.
 enum Graphs {
@@ -148,11 +152,14 @@ fn load_session(
     }
     let eps = execution_providers(provider, path);
     if !eps.is_empty() {
-        builder = builder.with_execution_providers(eps).map_err(model_err)?;
+        builder = builder
+            .with_execution_providers(eps)
+            .map_err(|e| VisionError::Model(provider_hint(provider, true, e.to_string())))?;
     }
     let session = builder.commit_from_file(path).map_err(|e| {
         let cache = cache_in_use(provider, path);
-        VisionError::Model(with_cache_hint(e.to_string(), cache.as_deref()))
+        let said = with_cache_hint(e.to_string(), cache.as_deref());
+        VisionError::Model(provider_hint(provider, false, said))
     })?;
     let present: Vec<&str> = session.inputs().iter().map(|o| o.name()).collect();
     if let Some(missing) = inputs.iter().find(|n| !present.contains(n)) {
@@ -205,6 +212,9 @@ impl OnnxOwlDetector {
             .or_else(|| tok.token_to_id("!"))
             .unwrap_or(0);
         let provider = provider_name(config.use_coreml);
+        if let Some(why) = no_accelerator(cfg!(feature = "cuda"), config.use_coreml, provider) {
+            return Err(VisionError::Model(why));
+        }
         let n = &config.names;
         let threads = config.intra_threads;
         let graphs = match &model {
@@ -244,7 +254,8 @@ impl OnnxOwlDetector {
         })
     }
 
-    /// Name of the execution provider in use (`"CoreML"` or `"CPU"`).
+    /// Name of the execution provider in use (`"CoreML"`, `"CUDA"` or
+    /// `"CPU"`).
     pub fn provider(&self) -> &str {
         self.provider
     }

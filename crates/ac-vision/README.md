@@ -116,6 +116,35 @@ export LD_LIBRARY_PATH=$ORT_LIB_LOCATION                    # DYLD_LIBRARY_PATH 
 cargo test -p ac-vision --features onnx
 ```
 
+### On an NVIDIA GPU (`--features cuda`, Linux)
+
+The `cuda` feature (also on `ac-engine` and the app) builds against ONNX
+Runtime's CUDA 13 download and registers its CUDA provider when
+`use_coreml` is set (the default; the one switch asks for the platform's
+accelerator). It needs an NVIDIA driver for CUDA 13 and the CUDA 13 and
+cuDNN 9 libraries on the library path; no system install is needed, the
+pip wheels carry them:
+
+```sh
+python3 -m venv ~/cuda-libs && ~/cuda-libs/bin/pip install \
+    nvidia-cuda-runtime nvidia-cublas nvidia-cudnn-cu13 nvidia-cufft nvidia-curand nvidia-cuda-nvrtc
+N=$(echo ~/cuda-libs/lib/python3*/site-packages/nvidia)
+export LD_LIBRARY_PATH=$N/cu13/lib:$N/cudnn/lib
+cargo run --release -p auto-camera --features cuda -- --config <studio>
+```
+
+A `cuda` build runs the detector on CUDA or does not start it, and says
+why: the libraries are missing, there is no device, or the ONNX Runtime it
+was linked with has no CUDA provider. It never falls back to the CPU
+quietly, where OWLv2 takes seconds a look: measured on one machine, one
+look of the split export at 960 px takes 85 ms on an RTX 3090 and about
+4 s on its CPU (CoreML on an M3 Max: about 190 ms). `use_coreml = false`
+under `[detector]` runs on the CPU on purpose. With the libraries on the
+path, `cargo test -p ac-vision --features cuda` also runs the fixture
+graphs on the GPU. The Mac never takes this feature. The CUDA and cuDNN
+libraries are NVIDIA's, under NVIDIA's licences, and are not part of the
+app.
+
 ### Getting a model
 
 Two layouts are accepted (`OwlModel`):

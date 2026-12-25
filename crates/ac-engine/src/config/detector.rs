@@ -85,7 +85,8 @@ pub enum DetectorSettings {
         /// Score threshold for every query.
         #[serde(default)]
         score_threshold: Option<f32>,
-        /// Try CoreML on macOS.
+        /// Use the platform's accelerator (the default): CoreML on macOS,
+        /// CUDA on a build with the `cuda` feature. `false` runs on the CPU.
         #[serde(default)]
         use_coreml: Option<bool>,
         /// Return whole people chosen by each prompt (the default) instead
