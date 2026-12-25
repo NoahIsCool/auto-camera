@@ -334,6 +334,59 @@ fn a_step_of_exactly_a_quarter_pixel_is_a_move() {
     assert!(eight_steps(&mut still, there, 80, 0.25 - 1.0 / 1024.0).is_some());
 }
 
+/// A subject whose box is at `x` and whose state is `still`.
+fn with(still: Still, x: f64) -> Subject {
+    Subject {
+        still,
+        x,
+        config: config(),
+    }
+}
+
+#[test]
+fn a_restart_keeps_the_movement_before_its_frame() {
+    // Walked to 38 px by frame 18 and started again there. It walks two
+    // more pixels and stands: the walk before the restart is movement.
+    let before = walked();
+    let restarted = Still::restarting(at(38.0), frame(18), &before.still);
+    let mut subject = with(restarted, 38.0);
+    assert_eq!(subject.step(19, 39.0, 0.9), None);
+    assert_eq!(subject.step(20, 40.0, 0.9), None);
+    let verdicts = subject.stand((21, 28), 40.0, FAIR);
+    assert_eq!(verdicts[..7], [None; 7]);
+    assert_eq!(verdicts[7], Some(frame(20)));
+    // A subject first started there has moved a fifth of a width, and
+    // the same picture is believed.
+    let mut subject = with(Still::starting(at(38.0), frame(18)), 38.0);
+    subject.step(19, 39.0, 0.9);
+    subject.step(20, 40.0, 0.9);
+    let verdicts = subject.stand((21, 60), 40.0, FAIR);
+    assert!(verdicts.iter().all(Option::is_none));
+}
+
+#[test]
+fn a_restart_keeps_no_step_after_its_frame_and_no_run() {
+    // Twenty steps, on frames 1 to 20. A restart on frame 5 knows of
+    // five, one on frame 0 of none, one after the last of all.
+    let before = walked();
+    assert_eq!(before.still.remembered(), 20);
+    let on = |n: u32| Still::restarting(at(20.0 + f64::from(n)), frame(n), &before.still);
+    assert_eq!(on(5).remembered(), 5);
+    assert_eq!(on(0).remembered(), 0);
+    assert_eq!(on(25).remembered(), 20);
+    // The picture a subject showed before it was started again is not
+    // the picture it shows now: a run begins anew, and a verdict names
+    // no frame before the restart.
+    let mut stood = walked();
+    let verdicts = stood.stand((21, 28), 40.0, FAIR);
+    assert_eq!(verdicts[7], Some(frame(20)));
+    let restarted = Still::restarting(at(40.0), frame(28), &stood.still);
+    let mut subject = with(restarted, 40.0);
+    let verdicts = subject.stand((29, 36), 40.0, FAIR);
+    assert_eq!(verdicts[..7], [None; 7]);
+    assert_eq!(verdicts[7], Some(frame(28)));
+}
+
 #[test]
 fn a_score_exactly_at_the_edge_of_the_band_is_the_same_picture() {
     // Nought and the band's width are exact, and so is their difference.

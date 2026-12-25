@@ -102,6 +102,55 @@ fn a_box_left_on_a_look_alike_is_taken_back_after_eight_frames_of_one_picture() 
     }
 }
 
+/// Subject 1 on [`walks_on_and_is_gone`], started on the frame `first`
+/// (after the frames before it were only remembered) and, with
+/// `again`, started again on that frame where the tracker has it: the
+/// observations of the frames from `again` or `first` on up to 60, the
+/// first at index 0.
+fn started(first: u64, again: Option<u64>) -> Vec<TrackObservation> {
+    let frame = |seq: u64| render(seq, Background::Flat, &walks_on_and_is_gone(seq));
+    let on = |seq: u64| walks_on_and_is_gone(seq).last().unwrap().rect();
+    let mut tracker = TemplateTracker::new(TemplateTrackerConfig::default()).unwrap();
+    for seq in 0..first {
+        tracker.update(&frame(seq));
+    }
+    tracker
+        .start(&frame(first), SubjectId(1), on(first))
+        .unwrap();
+    let from = again.unwrap_or(first);
+    for seq in first + 1..=from {
+        tracker.update(&frame(seq));
+    }
+    if again.is_some() {
+        tracker.start(&frame(from), SubjectId(1), on(from)).unwrap();
+    }
+    (from + 1..60)
+        .map(|seq| tracker.update(&frame(seq))[0])
+        .collect()
+}
+
+#[test]
+fn a_subject_started_again_keeps_what_its_box_did_before() {
+    // Followed from frame 0 and started again on frame 18, two frames
+    // before it covers the look-alike: it has walked a tenth of its
+    // width since, and the walk before that still counts. The look-alike
+    // is taken back as it is without the restart.
+    let obs = started(0, Some(18));
+    let told = first_unsure(&obs).expect("the picture never changed") + 18;
+    assert!(
+        (LAST + 8..=LAST + 10).contains(&told),
+        "told on frame {told}"
+    );
+    let since = obs[(told - 19) as usize].unsure_since.unwrap();
+    assert_eq!(since, FRAME_DT * (LAST as u32 + 1));
+    // First started on frame 18, the subject has no walk to show, and
+    // the look-alike is believed.
+    let obs = started(18, None);
+    assert_eq!(first_unsure(&obs), None);
+    let fair = 0.5..0.8;
+    assert!(obs[20..].iter().all(|o| fair.contains(&o.confidence)));
+}
+
 #[test]
 fn with_the_rule_off_the_look_alike_is_the_subject_for_good() {
     let off = TemplateTrackerConfig {
@@ -375,18 +424,15 @@ fn a_subject_started_again_starts_over() {
     }
 }
 
-#[test]
-fn a_subject_started_again_has_not_moved_whatever_its_box_did_before() {
-    // The walk onto the look-alike, and the verdict. Then the subject is
-    // started again where the box is, and from the next frame on what
-    // stands there fits the new picture only fairly (the square itself,
-    // where the picture was taken of its half-faded look-alike). One
-    // fair picture in one place: but this subject was started here and
-    // has not moved, so it is left alone.
-    const AGAIN: u64 = LAST + 11;
+/// Subject 1 walks onto the look-alike and its box is taken back there.
+/// On frame `again` it is started again where the box is, and from the
+/// next frame on the square itself stands there, which fits the new
+/// picture (taken of its half-faded look-alike) only fairly: the
+/// observations of the 90 frames after `again`, the first at index 0.
+fn started_again_on_the_look_alike(again: u64) -> Vec<TrackObservation> {
     let mut tracker = TemplateTracker::default();
     let scene = |seq: u64| {
-        if seq <= AGAIN {
+        if seq <= again {
             walks_on_and_is_gone(seq)
         } else {
             vec![square(PLACE, 180.0, 64.0)]
@@ -398,17 +444,52 @@ fn a_subject_started_again_has_not_moved_whatever_its_box_did_before() {
         .start(&render(0, Background::Flat, &first), SubjectId(1), start)
         .unwrap();
     let mut last = None;
-    for seq in 1..AGAIN {
+    for seq in 1..again {
         last = Some(tracker.update(&render(seq, Background::Flat, &scene(seq)))[0]);
     }
     let last = last.unwrap();
     assert!(last.unsure_since.is_some());
-    let frame = render(AGAIN, Background::Flat, &scene(AGAIN));
+    let frame = render(again, Background::Flat, &scene(again));
     tracker.start(&frame, SubjectId(1), last.bbox).unwrap();
-    let config = tracker.config().clone();
+    (again + 1..=again + 90)
+        .map(|seq| tracker.update(&render(seq, Background::Flat, &scene(seq)))[0])
+        .collect()
+}
+
+#[test]
+fn a_subject_started_again_has_moved_as_its_box_did_before() {
+    let config = TemplateTrackerConfig::default();
     let fair = config.accept_score..config.update_score;
-    for seq in AGAIN + 1..AGAIN + 90 {
-        let o = tracker.update(&render(seq, Background::Flat, &scene(seq)))[0];
+    // Started again half a second after its walk, the subject is one
+    // whose box has moved lately, restart or not. The square shows on
+    // the frame after the restart, which moves the box by a fraction of
+    // a pixel; from then on there is one fair picture in one place. It
+    // is believed for eight frames and is scenery from the eighth frame
+    // of the one picture on, since the frame that brought the box there.
+    const SOON: u64 = LAST + 11;
+    let obs = started_again_on_the_look_alike(SOON);
+    for (i, o) in obs.iter().enumerate() {
+        let seq = SOON + 1 + i as u64;
+        if i < 8 {
+            assert_eq!(o.unsure_since, None, "frame {seq}");
+            assert!(
+                fair.contains(&o.confidence),
+                "frame {seq}: {}",
+                o.confidence
+            );
+        } else {
+            let since = FRAME_DT * (SOON as u32 + 1);
+            assert_eq!(o.unsure_since, Some(since), "frame {seq}");
+            assert!(o.confidence <= config.ambiguous_confidence, "frame {seq}");
+        }
+    }
+    // Started again more than a second after the walk, its box has not
+    // moved for as long as the rule looks back. It is a thing that was
+    // still all along and fits fairly: it is left alone.
+    const LATE: u64 = LAST + 32;
+    let obs = started_again_on_the_look_alike(LATE);
+    for (i, o) in obs.iter().enumerate() {
+        let seq = LATE + 1 + i as u64;
         assert_eq!(o.unsure_since, None, "frame {seq}");
         assert!(
             fair.contains(&o.confidence),

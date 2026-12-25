@@ -62,6 +62,18 @@
 //! new run needs `still_steps` steps again and, like the first, movement
 //! in the window before it.
 //!
+//! # Restarts
+//!
+//! A subject that is started again while it is tracked (the detector
+//! found it, and whoever owns it wants a new picture of it) is the same
+//! subject with the same past: its box moved as it did. The new state
+//! keeps the steps of the old one up to the frame of the restart
+//! ([`Still::restarting`]), and the steps of the walk from that frame to
+//! the present are added to them. Without them a subject restarted a
+//! moment before its box comes to stand on a look-alike would have no
+//! movement to show, and the look-alike would be believed for good: a
+//! restart must not undo what the rule knows of the subject.
+//!
 //! # What was measured
 //!
 //! On three recorded stage clips of five minutes, replayed from one
@@ -122,7 +134,9 @@
 //! * The frame a verdict names is never later than the step it is given
 //!   for, and never earlier than the subject's start.
 //! * What is remembered of the box's steps is bounded in time
-//!   ([`TRAVEL_WINDOW`]) and in number ([`MAX_STEPS`]).
+//!   ([`TRAVEL_WINDOW`]) and in number ([`MAX_STEPS`]), over restarts
+//!   too: a restart keeps no step later than its frame, and steps stay
+//!   in the order of their frames.
 //! * The two before this hold for steps whose PTS rise, which is how the
 //!   tracker gives them (a frame it is already on is not stepped, and
 //!   the engine keeps media time rising over a loop and a reconnect). A
@@ -205,6 +219,18 @@ impl Still {
             lively: false,
             at: center,
             since: pts,
+        }
+    }
+
+    /// The state of a subject that was tracked and is started again at
+    /// `center` on the frame at `pts`: it stands there, and its box has
+    /// moved as `before` remembers of the frames up to that one (module
+    /// docs, "Restarts").
+    pub(super) fn restarting(center: Point, pts: Duration, before: &Self) -> Self {
+        let known = |&(at, _): &(Duration, f64)| at <= pts;
+        Self {
+            steps: before.steps.iter().copied().filter(known).collect(),
+            ..Self::starting(center, pts)
         }
     }
 

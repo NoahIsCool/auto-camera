@@ -306,8 +306,14 @@ fn a_take_back_costs_a_subject_that_is_found_where_it_is_nothing() {
     let (mut s, id) = held_and_taken_back(12, None);
     let here: Rect = person(0.5, 0.5);
     let ev = s.ingest_detections(frame(LOOKED), &[det("person", here)]);
-    // Theirs by overlap: no new subject, and its tracker is left alone.
-    assert_eq!(ev, vec![StoreEvent::Updated { id }]);
+    // Theirs by overlap: no new subject, and the tracker that had let
+    // go is started again on the look's box (`renewed`).
+    let start = StoreEvent::NeedsTrackerStart {
+        id,
+        bbox: here,
+        pts: frame(LOOKED),
+    };
+    assert_eq!(ev, vec![StoreEvent::Updated { id }, start]);
     assert_eq!(s.subjects().count(), 1);
     assert_eq!(s.get(id).unwrap().bbox, here);
     // The tracker is sure again on the next frame, and the box follows.

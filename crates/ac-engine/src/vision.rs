@@ -219,10 +219,13 @@ impl SourceVision {
     /// then where the tracker last placed it with confidence or where the
     /// detector last found it, whichever is newer: as old as the
     /// detector's last look, and not where the subject is on this frame.
-    /// (A known gap: a detection that agrees with the box re-anchors it
-    /// without restarting the tracker, so a subject that changes its look
-    /// where it stands, and whose tracker fits it poorly from then on,
-    /// stays not sure although the detector finds it on every pass.)
+    /// It does not stay so for want of a picture: the next look that
+    /// finds a subject whose tracker has let go of it starts the tracker
+    /// again on what the subject looks like now, wherever it is found
+    /// (`ac_subjects::associate`), and from the frame that answer
+    /// arrives on the subject is sure again. So someone who turns round
+    /// where they stand is not believed for one look's time, not for as
+    /// long as they stay there.
     ///
     /// How closely the tracker's template fits above that line says how
     /// much the subject has changed since it was last seen (someone who

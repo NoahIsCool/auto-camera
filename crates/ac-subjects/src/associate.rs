@@ -148,6 +148,22 @@
 //! Either way the subject takes the detection's extent (whole person or
 //! object), since that is what its box now stands for; a detection older
 //! than the anchor changes nothing.
+//!
+//! A tracker that has let go of its subject when the detection arrives
+//! (it has been unsure of it since the last box it vouched for) is
+//! restarted on the detection as well, however well the boxes agree. It
+//! has said itself that its picture of the subject no longer finds it,
+//! and here is the subject, on a frame the tracker remembers: started
+//! there with a new picture it walks to the present through the frames
+//! since, which is how a subject is followed that the detector saw a
+//! second ago ([`crate::trail`]). Left alone it would stay unsure, the
+//! subject would be lost a second after its last report, and the look
+//! after that would start it again, on a later frame and with the
+//! subject's shots frozen in between. A detection about a frame before
+//! the tracker let go is as good for this as one about a later frame:
+//! it says where the subject was when the tracker still had it, and the
+//! new picture is followed from there past the place where the old one
+//! lost it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -474,7 +490,9 @@ impl SubjectStore {
         }
         rec.subject.extent = det.extent;
         let agrees = rec.box_at(pts).iou(&det.bbox) >= reseed_iou;
-        if !agrees || !rec.tracker_running {
+        // A tracker that has let go is given the subject anew, wherever
+        // the detection found it (module docs).
+        if !agrees || !rec.tracker_running || rec.has_let_go() {
             rec.reseed(det.bbox, pts);
             rec.tracker_running = true;
             events.push(StoreEvent::NeedsTrackerStart {

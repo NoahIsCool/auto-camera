@@ -36,6 +36,7 @@ mod one_thing;
 mod own_score;
 mod places;
 mod random;
+mod renewed;
 mod same_pass;
 mod seen_under;
 mod set_aside;
