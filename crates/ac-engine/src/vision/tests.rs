@@ -6,6 +6,8 @@
 use super::*;
 use ac_sources::SyntheticPattern;
 
+mod stayed_behind;
+
 /// The test source id.
 fn source() -> SourceId {
     SourceId("cam".into())
