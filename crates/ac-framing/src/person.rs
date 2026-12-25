@@ -74,25 +74,34 @@
 //!   long as the person stands there.
 //!
 //! A whole person whose feet are in the bottom band reads as cut too. Once
-//! the shot remembers them, the rule below sizes them by a head at least as
-//! large as their own box shows, and by exactly that while the memory is no
-//! larger; until then they are framed by the fill rule.
+//! the shot remembers them, the first rule below sizes them by a head at
+//! least as large as their own box shows, and by exactly that while the
+//! memory is no larger; until then the second rule frames them as it frames
+//! anyone the bottom of the picture cuts, looser than their sizes.
 //!
 //! An untruncated box is always measured on its own proportions, so Full is
-//! always the whole box, crown to feet. A truncated box falls back to the
-//! fill rule, unless the shot remembers a head height from earlier
-//! untruncated boxes: then the crown is still the box top and the scale
-//! comes from
+//! always the whole box, crown to feet. A truncated box is sized by the
+//! first of these that applies:
 //!
-//! ```text
-//! head = max(remembered, b.h / 7.5)
-//! ```
+//! 1. A head height the shot remembers from earlier untruncated boxes
+//!    (below). The crown is still the box top and the scale comes from
 //!
-//! The visible part of a body is never taller than the whole body, so
-//! `b.h / 7.5` ([`visible_head`]) is a lower bound on the head. The memory
-//! keeps a lectern hiding the legs from changing the zoom; the bound keeps a
-//! person who walked toward the camera until their feet left the picture
-//! from being sized by the smaller head they had further away.
+//!    ```text
+//!    head = max(remembered, b.h / 7.5)
+//!    ```
+//!
+//!    The visible part of a body is never taller than the whole body, so
+//!    `b.h / 7.5` ([`visible_head`]) is a lower bound on the head. The
+//!    memory keeps a lectern hiding the legs from changing the zoom; the
+//!    bound keeps a person who walked toward the camera until their feet
+//!    left the picture from being sized by the smaller head they had
+//!    further away.
+//! 2. For a box the bottom band cuts, at every size but Full, an assumed
+//!    head: the box is read as showing at most crown to waist, and cut down
+//!    from the crown ([`assumed`]). A person the frame cuts at the knees is
+//!    never seen whole, so the first rule never applies to them.
+//! 3. The fill rule: boxes the top band cuts or too squat, and the Full of
+//!    a box the bottom band cuts.
 //!
 //! # Head memory
 //!
@@ -131,6 +140,13 @@
 //! Shots of one subject made together see the same boxes and remember the
 //! same value; a shot made later starts from the boxes it sees.
 //!
+//! In a slot of its own the memory keeps how many head heights the boxes
+//! the bottom of the picture cuts are assumed to show
+//! ([`HeadMemory::assumed_heads`], see [`assumed`]), averaged with the same
+//! weights over the boxes that can be guessed. That count is a guess, so it
+//! never becomes a head: it does not seed, raise or lower the remembered
+//! head, and a remembered head always sizes a box before it does.
+//!
 //! # Why the width is not used
 //!
 //! A box's width looks like a second witness: shoulders are about two heads
@@ -146,6 +162,11 @@
 //! that: a speaker gesturing behind a lectern, whose memory holds the truth,
 //! would pump the zoom. So the head is measured on the height alone.
 //!
+//! The one place a width is read is the guess for a squat box the bottom of
+//! the picture cuts ([`assumed`]). There it is no witness of a head: it says
+//! how little of a body such a box can show, it can only loosen a shot, and
+//! the shot's memory averages it, so a gesture does not pump the zoom.
+//!
 //! # Limits
 //!
 //! The crown is the box top, so raised hands or a guitar headstock above the
@@ -159,9 +180,12 @@
 //! ending above the bottom band, still passes as whole when it is not squat,
 //! and measures a head too small. One such box can make a memory, and while
 //! only truncated boxes follow nothing corrects it, since they measure no
-//! head; the first untruncated boxes that come do. A person the frame cuts
-//! who was never seen whole is framed by the fill rule, looser than the
-//! size's name.
+//! head; the first untruncated boxes that come do. A remembered head sizes
+//! a box before the assumed one does, so a person the frame cuts, one of
+//! whose boxes ended above the band, is sized by that head from then on:
+//! tighter than their sizes, at the zoom ceiling when they are far away. A
+//! person the frame cuts who was never seen whole is framed on an assumed
+//! head, which is bounded and not right ([`assumed`], "Limits").
 //!
 //! All of these wait for a head source (a head detector, masks or pose).
 
@@ -169,8 +193,21 @@ use ac_core::{Preset, Rect, ShotSize};
 
 use crate::compose::{Composition, compose, headroom, is_finite, place};
 
+pub mod assumed;
+
 /// Height of a standing adult in head heights (the artistic canon).
 pub const HEADS_PER_BODY: f64 = 7.5;
+
+/// The Medium cut line, the waist, in head heights below the crown.
+pub const MEDIUM_CUT: f64 = 3.0;
+
+/// The Medium close cut line, the bottom of the sternum, in head heights
+/// below the crown.
+pub const MEDIUM_CLOSE_CUT: f64 = 2.3;
+
+/// The Close cut line, the tops of the shoulders, in head heights below the
+/// crown.
+pub const CLOSE_CUT: f64 = 1.6;
 
 /// Lowest pixel height-to-width ratio of a box that can be a whole standing
 /// body; squatter boxes look truncated (inferred threshold).
@@ -192,10 +229,28 @@ pub fn cut_heads(size: ShotSize) -> Option<f64> {
     match size {
         ShotSize::Wide => None,
         ShotSize::Full => Some(HEADS_PER_BODY),
-        ShotSize::Medium => Some(3.0),
-        ShotSize::MediumClose => Some(2.3),
-        ShotSize::Close => Some(1.6),
+        ShotSize::Medium => Some(MEDIUM_CUT),
+        ShotSize::MediumClose => Some(MEDIUM_CLOSE_CUT),
+        ShotSize::Close => Some(CLOSE_CUT),
     }
+}
+
+/// `source_aspect` (width over height) when it is a positive finite number,
+/// else `1`: an invalid aspect is read as square.
+fn usable_aspect(source_aspect: f64) -> f64 {
+    if source_aspect.is_finite() && source_aspect > 0.0 {
+        source_aspect
+    } else {
+        1.0
+    }
+}
+
+/// True when `bbox` is too squat in pixels to be a standing body in a
+/// source of `source_aspect` (width over height; `1` when invalid): its
+/// pixel height is below [`MIN_STANDING_ASPECT`] times its pixel width.
+/// Meaningful for finite boxes only.
+fn is_squat(bbox: &Rect, source_aspect: f64) -> bool {
+    bbox.h < MIN_STANDING_ASPECT * bbox.w * usable_aspect(source_aspect)
 }
 
 /// True when `bbox` cannot be a whole, standing person in a source of
@@ -203,17 +258,12 @@ pub fn cut_heads(size: ShotSize) -> Option<f64> {
 /// the top or bottom band of the source, is too squat in pixels, or is empty
 /// or not finite. See the module docs.
 pub fn looks_truncated(bbox: &Rect, source_aspect: f64) -> bool {
-    let aspect = if source_aspect.is_finite() && source_aspect > 0.0 {
-        source_aspect
-    } else {
-        1.0
-    };
     !is_finite(bbox)
         || bbox.w <= 0.0
         || bbox.h <= 0.0
         || bbox.y <= TOP_MARGIN
         || bbox.bottom() >= 1.0 - BOTTOM_MARGIN
-        || bbox.h < MIN_STANDING_ASPECT * bbox.w * aspect
+        || is_squat(bbox, source_aspect)
 }
 
 /// The head height of the person in `bbox`, as a fraction of the source
@@ -255,7 +305,9 @@ pub fn compose_person(
     )
 }
 
-/// A shot's memory of its person's head height; see the module docs.
+/// A shot's memory of its person's head height and, kept apart, of how
+/// many head heights its boxes cut by the bottom of the picture are assumed
+/// to show; see the module docs.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HeadMemory {
     /// The remembered head height, as a fraction of the source height.
@@ -263,6 +315,11 @@ pub struct HeadMemory {
     /// Seconds of untruncated boxes behind `head`: what it weighs against
     /// the next one.
     seen: f64,
+    /// The remembered assumed head count
+    /// ([`assumed::assumed_visible_heads`]). A guess: it never feeds `head`.
+    assumed: Option<f64>,
+    /// Seconds of boxes with an assumed head count behind `assumed`.
+    assumed_seen: f64,
 }
 
 impl HeadMemory {
@@ -274,6 +331,14 @@ impl HeadMemory {
     /// The remembered head height, if any untruncated box was seen.
     pub fn get(&self) -> Option<f64> {
         self.head
+    }
+
+    /// The remembered number of head heights the shot's boxes cut by the
+    /// bottom of the picture are assumed to show, once one that can be
+    /// guessed was seen ([`assumed::assumed_visible_heads`]); always in
+    /// [`assumed::MIN_ASSUMED_HEADS`]`..=`[`assumed::MAX_ASSUMED_HEADS`].
+    pub fn assumed_heads(&self) -> Option<f64> {
+        self.assumed
     }
 
     /// Folds in the head height measured on `bbox` (a person box in a source
@@ -290,6 +355,12 @@ impl HeadMemory {
     /// toward the box's [`visible_head`] when that is larger. A `dt` that is
     /// not positive moves nothing and counts for nothing, and a `half_life`
     /// that is not positive follows each box at once.
+    ///
+    /// The assumed head count ([`Self::assumed_heads`]) is averaged the same
+    /// way, in its own slot, over the boxes that have one
+    /// ([`assumed::assumed_visible_heads`]): the first seeds it, each later
+    /// one moves it by the larger of the two fractions, and no other box
+    /// touches it. It never touches the head, nor the head it.
     pub fn observe(
         &mut self,
         bbox: &Rect,
@@ -298,12 +369,16 @@ impl HeadMemory {
         dt: f64,
     ) -> Option<f64> {
         let alpha = smoothing(dt, half_life);
+        if let Some(count) = assumed::assumed_visible_heads(bbox, source_aspect) {
+            self.assumed = Some(averaged(self.assumed, self.assumed_seen, count, dt, alpha));
+            if dt > 0.0 {
+                self.assumed_seen += dt;
+            }
+        }
         let measured = head_height(bbox, source_aspect);
         match (measured, self.head) {
-            (Some(measured), None) => self.head = Some(measured),
-            (Some(measured), Some(m)) => {
-                let gain = alpha.max(share(dt, self.seen));
-                self.head = Some(m + gain * (measured - m));
+            (Some(measured), _) => {
+                self.head = Some(averaged(self.head, self.seen, measured, dt, alpha));
             }
             (None, Some(m)) => {
                 if let Some(bound) = visible_head(bbox).filter(|b| *b > m) {
@@ -316,6 +391,18 @@ impl HeadMemory {
             self.seen += dt;
         }
         self.head
+    }
+}
+
+/// `average`, which holds `seen` seconds of samples, after one more
+/// `sample` seen for `dt` seconds: the sample itself when there is no
+/// average yet, else the average moved toward it by the larger of
+/// `share(dt, seen)` and `alpha`, the half-life's fraction for `dt`
+/// ([`smoothing`]). See "Head memory" in the module docs.
+fn averaged(average: Option<f64>, seen: f64, sample: f64, dt: f64, alpha: f64) -> f64 {
+    match average {
+        None => sample,
+        Some(m) => m + alpha.max(share(dt, seen)) * (sample - m),
     }
 }
 

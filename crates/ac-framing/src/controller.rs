@@ -13,7 +13,14 @@
 //!   on its own proportions, so Full is always the whole box; the memory
 //!   sizes only truncated boxes, so a person whose legs go behind a lectern
 //!   keeps their zoom instead of falling back to the fill rule (see
-//!   [`crate::person`]). The memory lives and dies with the shot.
+//!   [`crate::person`]). In a slot of its own the memory averages, the same
+//!   way, how many head heights a box cut by the bottom of the picture is
+//!   assumed to show ([`crate::person::assumed`]): a speaker never seen
+//!   whole is framed down from the crown on that bounded guess, steady
+//!   through gestures, a walk to the side of the picture and a crown at its
+//!   top. The guess never becomes a remembered head, and a remembered head
+//!   sizes a box before the guess does. The memory lives and dies with the
+//!   shot.
 //! * **Dead zone with hysteresis.** The camera starts moving only when the
 //!   ideal centre leaves an engage band (a fraction of the current crop size)
 //!   and stops once the error is below a quarter of that band. Small sway gives
@@ -285,7 +292,8 @@ pub struct ShotFramer {
     limited_by_zoom: bool,
     /// [`Composition::zoom_fit`] of the newest target.
     zoom_fit: f64,
-    /// The shot's remembered head height; written only by [`Self::aim`].
+    /// The shot's remembered head height and assumed head count; written
+    /// only by [`Self::aim`].
     head: HeadMemory,
 }
 
@@ -322,20 +330,24 @@ impl ShotFramer {
     /// aspect ratios.
     ///
     /// A person box first updates the shot's head memory, which then sizes
-    /// the shot only if the box looks truncated ([`compose_subject`]).
-    /// Objects never touch the memory.
+    /// the shot only if the box looks truncated ([`compose_subject`]): by
+    /// the remembered head or, with none, by the assumed head count when
+    /// the bottom of the picture cuts the box. Objects never touch the
+    /// memory.
     pub fn aim(&mut self, bbox: &Rect, extent: Extent, preset: &Preset, dt: f64) -> Composition {
-        let remembered_head = match extent {
+        let (remembered_head, assumed_heads) = match extent {
             Extent::Person => {
                 let half_life = self.config.head_half_life;
-                self.head.observe(bbox, self.source_aspect, half_life, dt)
+                let head = self.head.observe(bbox, self.source_aspect, half_life, dt);
+                (head, self.head.assumed_heads())
             }
-            Extent::Object => None,
+            Extent::Object => (None, None),
         };
         let subject = SubjectGeometry {
             bbox: *bbox,
             extent,
             remembered_head,
+            assumed_heads,
         };
         compose_subject(&subject, preset, self.source_aspect, self.output_aspect)
     }
@@ -344,6 +356,13 @@ impl ShotFramer {
     /// height, once a person box could be measured.
     pub fn head_height(&self) -> Option<f64> {
         self.head.get()
+    }
+
+    /// How many head heights the shot's boxes cut by the bottom of the
+    /// picture are assumed to show, once one that can be guessed was seen
+    /// ([`HeadMemory::assumed_heads`]).
+    pub fn assumed_heads(&self) -> Option<f64> {
+        self.head.assumed_heads()
     }
 
     /// The current crop; inside the source picture (see "Picture edges" in

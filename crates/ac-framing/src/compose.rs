@@ -18,12 +18,17 @@
 //! * **Object basis** ([`compose`], the fill rule). For a subject box `b` and
 //!   a preset with fill `f` ([`ShotSize::fill`]): frame height `h = b.h / f`,
 //!   so the box fills `f` of the frame. Used for objects, for parts such as an
-//!   upper body, and for person boxes too truncated to measure.
+//!   upper body, and for person boxes too truncated to measure, remember or
+//!   guess: with nothing remembered, a box cut by the top of the picture or
+//!   too squat, and the Full of a box cut by the bottom.
 //! * **Person basis** ([`crate::person`]). A whole-person box is cut at a body
 //!   line measured in head heights from the crown, so "Close" on a person
 //!   half the frame high asks for a head-and-shoulders shot, not a
 //!   full-length one (and is drawn at the zoom ceiling, flagged, when it
-//!   needs more zoom than the preset allows).
+//!   needs more zoom than the preset allows). A truncated box uses the head
+//!   its shot remembers; one that the bottom of the picture cuts, with
+//!   nothing remembered, is cut down from the crown on a bounded assumed
+//!   head instead, never below the box ([`crate::person::assumed`]).
 //!
 //! Both then place the frame the same way:
 //!
@@ -60,7 +65,7 @@
 
 use ac_core::{Extent, Point, Preset, Rect, ShotSize};
 
-use crate::person;
+use crate::person::{self, assumed};
 
 /// Largest headroom applied, as a fraction of the frame height; the config
 /// accepts `0..=0.5`.
@@ -111,6 +116,14 @@ pub struct SubjectGeometry {
     /// ([`person::visible_head`]); an untruncated box is always measured on
     /// its own proportions. Ignored for objects.
     pub remembered_head: Option<f64>,
+    /// How many head heights the shot's boxes cut by the bottom of the
+    /// picture are assumed to show
+    /// ([`HeadMemory::assumed_heads`](crate::HeadMemory::assumed_heads)).
+    /// Used only when `bbox` is such a box and no head was measured or
+    /// remembered for it ([`assumed::framing_heads`]); without it, such a
+    /// box is framed on its own count, when it has one. Ignored for
+    /// objects.
+    pub assumed_heads: Option<f64>,
 }
 
 impl SubjectGeometry {
@@ -120,6 +133,7 @@ impl SubjectGeometry {
             bbox,
             extent,
             remembered_head: None,
+            assumed_heads: None,
         }
     }
 }
@@ -234,10 +248,15 @@ pub fn compose(
 /// Computes the ideal crop for `subject` under `preset`, on the basis its
 /// extent calls for; see the module docs and [`crate::person`].
 ///
-/// A person box is measured on its own proportions when it is untruncated
-/// ([`person::looks_truncated`]); a truncated one uses the larger of the
-/// remembered head and [`person::visible_head`], and falls back to the
-/// object basis when nothing is remembered.
+/// A person box is sized by the first of:
+///
+/// 1. its own proportions, when it is untruncated
+///    ([`person::looks_truncated`]);
+/// 2. the larger of the remembered head and [`person::visible_head`];
+/// 3. an assumed head ([`assumed::compose_assumed`], every size but Full),
+///    when the bottom of the picture cuts it: on the shot's stored count,
+///    or else on the box's own ([`assumed::framing_heads`]);
+/// 4. the object basis.
 pub fn compose_subject(
     subject: &SubjectGeometry,
     preset: &Preset,
@@ -252,9 +271,11 @@ pub fn compose_subject(
         .remembered_head
         .filter(|h| h.is_finite() && *h > 0.0)
         .map(|h| person::visible_head(bbox).map_or(h, |bound| h.max(bound)));
-    let head = person::head_height(bbox, source_aspect).or(remembered);
-    match head {
-        Some(head) => person::compose_person(bbox, head, preset, source_aspect, output_aspect),
+    if let Some(head) = person::head_height(bbox, source_aspect).or(remembered) {
+        return person::compose_person(bbox, head, preset, source_aspect, output_aspect);
+    }
+    match assumed::framing_heads(bbox, subject.assumed_heads, source_aspect) {
+        Some(heads) => assumed::compose_assumed(bbox, heads, preset, source_aspect, output_aspect),
         None => compose(bbox, preset, source_aspect, output_aspect),
     }
 }

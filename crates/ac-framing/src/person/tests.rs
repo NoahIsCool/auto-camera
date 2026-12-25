@@ -1,7 +1,9 @@
 //! Tests for person-basis composition, built around the worked example of
 //! the model-picker design (section 4.5): a whole person half the frame
 //! high, 16:9 in and out. The edge bands that make a box look cut by the
-//! frame are in [`bands`], the weights of the head memory in [`memory`].
+//! frame are in [`bands`], the weights of the head memory in [`memory`],
+//! the assumed head of a person the bottom of the picture cuts in
+//! [`bottom_cut`] and what the memory keeps of it in [`bottom_cut_memory`].
 
 use ac_core::{Extent, Preset, Rect, ShotSize};
 
@@ -9,6 +11,8 @@ use super::*;
 use crate::compose::{SubjectGeometry, compose_subject};
 
 mod bands;
+mod bottom_cut;
+mod bottom_cut_memory;
 mod memory;
 
 /// 16:9.
@@ -138,15 +142,28 @@ fn the_zoom_ceiling_limits_close_shots_of_a_distant_person() {
 }
 
 #[test]
-fn boxes_touching_an_edge_look_truncated_and_use_the_fill_rule() {
+fn boxes_touching_an_edge_look_truncated_and_are_not_measured() {
     let cut_by_bottom = Rect::new(0.4, 0.5, 0.15, 0.5);
     let cut_by_top = Rect::new(0.4, 0.0, 0.15, 0.6);
     for b in [cut_by_bottom, cut_by_top] {
         assert!(looks_truncated(&b, HD), "{b:?}");
         assert_eq!(head_height(&b, HD), None);
-        for size in SIZES {
-            let p = preset(size);
-            assert_eq!(person_crop(b, &p, HD, HD), compose(&b, &p, HD, HD));
+    }
+    for size in SIZES {
+        let p = preset(size);
+        // Cut by the top: the crown is gone, so the fill rule.
+        let top = person_crop(cut_by_top, &p, HD, HD);
+        assert_eq!(top, compose(&cut_by_top, &p, HD, HD), "{size:?}");
+        // Cut by the bottom: an assumed head from the crown down, and the
+        // fill rule for Full only (`bottom_cut` has the numbers).
+        let bottom = person_crop(cut_by_bottom, &p, HD, HD);
+        let fill = compose(&cut_by_bottom, &p, HD, HD);
+        if size == ShotSize::Full {
+            assert_eq!(bottom, fill);
+        } else {
+            let assumed = assumed::compose_assumed(&cut_by_bottom, 3.0, &p, HD, HD);
+            assert_eq!(bottom, assumed, "{size:?}");
+            assert!(bottom.width < fill.width, "{size:?}: tighter");
         }
     }
     // Within the margin still counts; just outside it does not.
@@ -288,6 +305,13 @@ fn degenerate_inputs_give_finite_crops() {
         Rect::new(0.4, 0.3, -0.1, -0.5),
         Rect::new(-3.0, 7.0, 0.1, 0.5),
         Rect::FULL,
+        // Cut by the bottom of the picture: whole, a sliver, far too wide,
+        // reaching far below the picture, and empty.
+        Rect::new(0.45, 0.65, 0.1, 0.35),
+        Rect::new(0.45, 0.999, 0.1, 0.001),
+        Rect::new(0.2, 0.6, 1e300, 0.4),
+        Rect::new(0.45, 0.65, 0.1, 1e300),
+        Rect::new(0.45, 1.0, 0.1, 0.0),
     ];
     let aspects = [HD, 9.0 / 16.0, 0.0, -1.0, f64::NAN, f64::INFINITY];
     let mut presets: Vec<Preset> = SIZES.iter().map(|&s| preset(s)).collect();
@@ -304,25 +328,37 @@ fn degenerate_inputs_give_finite_crops() {
         });
     }
     let heads = [None, Some(0.05), Some(f64::NAN), Some(0.0), Some(1e300)];
+    let counts = [
+        None,
+        Some(3.0),
+        Some(f64::NAN),
+        Some(0.0),
+        Some(-2.0),
+        Some(1e300),
+        Some(f64::INFINITY),
+    ];
     for b in boxes {
         for p in &presets {
             for src in aspects {
                 for out in aspects {
                     for head_height in heads {
-                        for extent in [Extent::Person, Extent::Object] {
-                            let g = SubjectGeometry {
-                                bbox: b,
-                                extent,
-                                remembered_head: head_height,
-                            };
-                            let c = compose_subject(&g, p, src, out);
-                            let r = c.rect(src, out);
-                            let ok = [c.center.x, c.center.y, c.width, r.h]
-                                .iter()
-                                .all(|v| v.is_finite())
-                                && c.width > 0.0
-                                && c.width <= 1.0;
-                            assert!(ok, "{b:?} {p:?} {src} {out} {head_height:?}: {c:?}");
+                        for assumed_heads in counts {
+                            for extent in [Extent::Person, Extent::Object] {
+                                let g = SubjectGeometry {
+                                    bbox: b,
+                                    extent,
+                                    remembered_head: head_height,
+                                    assumed_heads,
+                                };
+                                let c = compose_subject(&g, p, src, out);
+                                let r = c.rect(src, out);
+                                let ok = [c.center.x, c.center.y, c.width, r.h]
+                                    .iter()
+                                    .all(|v| v.is_finite())
+                                    && c.width > 0.0
+                                    && c.width <= 1.0;
+                                assert!(ok, "{g:?} {p:?} {src} {out}: {c:?}");
+                            }
                         }
                     }
                 }
