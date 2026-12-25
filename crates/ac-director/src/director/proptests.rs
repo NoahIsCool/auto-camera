@@ -7,17 +7,22 @@
 //! a random dwell, a random transition flag and a random clock step, which
 //! may go backwards. Candidates are at priority 0, as with one priority
 //! everywhere, except in the case that draws a random priority level for
-//! each: priority only moves scores, so the same invariants must hold.
+//! each: priority only weighs the turns, so the same invariants must hold.
 //! Every candidate has a random settledness, so due takes wait at random:
 //! a take held back for it must be one that could have gone (Auto mode,
-//! staged, no transition), of a shot less settled than the threshold, and
-//! for no longer than the wait.
+//! staged, no transition), of a shot less settled than the threshold, with
+//! no more than the whole wait left. (That the wait is one for a due take,
+//! however the ticks in between turn out, is a scenario in the turn
+//! tests; random programs seldom stay for two ticks.) A suggestion below
+//! the fallback quality is one whose quality has only just dropped
+//! ([`crate::doubt`]): never taken, given doubt as its reason, and with no
+//! more than the whole grace left.
 //!
 //! One more case checks the choice itself against the rule as written: on
-//! a fresh director's first tick the suggestion is the best score in the
-//! pool, among equal scores the shot longest off program, and among those
-//! the first listed. Its catalogs draw everything a score is made of from
-//! a few values, so that equal scores are the rule and not the exception.
+//! a fresh director's first tick the suggestion is, of the first tier in
+//! the pool, the largest claim, and among equal claims the first listed.
+//! Its catalogs draw everything a claim is made of from a few values, so
+//! that equal claims are common.
 
 use std::time::Duration;
 
@@ -27,7 +32,7 @@ use proptest::prelude::*;
 use super::{Director, DirectorInput};
 use crate::{
     CandidateKind, ContentProfile, DirectorConfig, DirectorDecision, DirectorMode, Reason,
-    ShotCandidate, is_jump_cut, score, waited_longer,
+    ShotCandidate, is_jump_cut,
 };
 
 /// One random tick.
@@ -164,7 +169,17 @@ fn check(
     let entry = entry.unwrap();
     prop_assert!(entry.available, "suggested unavailable shot {:?}", s);
     prop_assert!(entry.has_valid_crop());
-    prop_assert!(entry.quality() >= config.fallback_quality);
+    if let Reason::Doubted { remaining } = &decision.reason {
+        prop_assert!(
+            entry.quality() < config.fallback_quality,
+            "held a suggestion that is not in doubt"
+        );
+        prop_assert!(decision.take.is_none(), "took a shot in doubt");
+        prop_assert!(program.is_some(), "held a doubt with nothing on air");
+        prop_assert!(*remaining > Duration::ZERO && *remaining <= config.fallback_after);
+    } else {
+        prop_assert!(entry.quality() >= config.fallback_quality);
+    }
     if let Some(p) = program.and_then(|p| step.candidates.iter().find(|c| &c.id == p)) {
         prop_assert!(
             !is_jump_cut(p, entry, config.jump_cut_iou),
@@ -228,17 +243,17 @@ fn run_checked(
 }
 
 prop_compose! {
-    /// A candidate made of a few values of everything that moves a score or
-    /// breaks a tie, for a tick at 1,000 s: three qualities (one below the
-    /// fallback threshold), two priorities, and a last time on program that
-    /// is never, long ago (0, 500 or 900 s: the penalty has run out) or
-    /// inside the window (950 or 990 s). Crops come from four slots that do
-    /// not overlap, so only the same slot of the same source is a jump cut.
+    /// A candidate made of a few values of everything a claim is made of,
+    /// for a tick at 1,000 s: four qualities (one below the fallback
+    /// threshold, one below a wide's weight), two priorities, and a last
+    /// time on program that is never or 1,000, 500, 100, 50 or 10 s ago.
+    /// Crops come from four slots that do not overlap, so only the same
+    /// slot of the same source is a jump cut.
     fn arb_level_candidate()(
         source in 0u8..3,
         is_wide in prop::bool::weighted(0.2),
         slot in 0u8..4,
-        quality in prop_oneof![Just(1.0f32), Just(0.9f32), Just(0.2f32)],
+        quality in prop_oneof![Just(1.0f32), Just(0.9f32), Just(0.5f32), Just(0.2f32)],
         available in prop::bool::weighted(0.9),
         used_s in prop::option::of(prop::sample::select(vec![0u64, 500, 900, 950, 990])),
         priority in 0u8..2,
@@ -265,7 +280,8 @@ prop_compose! {
 
 /// What step 5 of the director's module docs says the first suggestion of
 /// a fresh director is, worked out the long way: `None` when no candidate
-/// is eligible.
+/// is eligible. On a first tick every shot is first seen now, so one that
+/// was never on program has waited exactly the window it is credited with.
 fn expected_first_suggestion(
     config: &DirectorConfig,
     candidates: &[ShotCandidate],
@@ -294,13 +310,28 @@ fn expected_first_suggestion(
     } else {
         eligible
     };
-    let value = |c: &ShotCandidate| score(c, now, &config.scoring);
+    let w = &config.scoring;
+    let claim = |c: &ShotCandidate| {
+        let level = f64::from(w.priority_ratio).powi(i32::from(c.priority));
+        let waited = match c.recently_used_at {
+            Some(used) => now - used,
+            None => w.variety_window,
+        };
+        f64::from(c.quality()) * level * waited.as_secs_f64()
+    };
+    // Subject shots that show their subject at least as well as a wide
+    // counts for come before wides, and those before the rest.
+    let tier = |c: &ShotCandidate| match c.kind {
+        CandidateKind::Subject if c.quality() >= w.wide_weight => 0,
+        CandidateKind::Wide => 1,
+        CandidateKind::Subject => 2,
+    };
     pool.iter()
         .find(|(i, c)| {
             pool.iter().all(|(j, o)| {
-                let (mine, theirs) = (value(c), value(o));
-                mine > theirs
-                    || (mine == theirs && !waited_longer(o, c) && (waited_longer(c, o) || i <= j))
+                tier(c) < tier(o)
+                    || (tier(c) == tier(o)
+                        && (claim(c) > claim(o) || (claim(c) == claim(o) && i <= j)))
             })
         })
         .map(|(_, c)| c.id.clone())
@@ -328,7 +359,7 @@ proptest! {
     }
 
     #[test]
-    fn the_first_suggestion_is_the_best_and_among_equals_the_longest_off_program(
+    fn the_first_suggestion_is_the_largest_claim_and_among_equals_the_first_listed(
         mode in prop_oneof![Just(DirectorMode::Suggest), Just(DirectorMode::Auto)],
         profile in arb_profile(),
         mut candidates in prop::collection::vec(arb_level_candidate(), 0..10),

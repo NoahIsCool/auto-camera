@@ -1,4 +1,5 @@
-//! Shot candidates, the scoring function, turn-taking and the jump-cut rule.
+//! Shot candidates, the score that says when one shot is better than
+//! another, and the jump-cut rule.
 //!
 //! Each tick the engine describes every shot it could put on air as a
 //! [`ShotCandidate`]: its source, whether it is a wide or a subject shot, its
@@ -6,21 +7,30 @@
 //! well the shot shows its subject, computed by the engine), how `settled`
 //! its camera is, and a `priority`, how many levels the operator ranked the
 //! prompt of the shot's subject above the lowest-ranked one among the
-//! subjects on offer. The director turns that into one number per shot with
-//! [`score`]:
+//! subjects on offer.
+//!
+//! The director asks two separate questions about these shots. *Whose turn
+//! is it?* is answered by [`crate::turn`], from how long each shot has
+//! waited and how much its prompt's priority makes that waiting count.
+//! *Is the shot that is waiting better than the one on air?* is answered
+//! here, with one number per shot:
 //!
 //! ```text
-//! score(c) = k(c) · q(c) + u · p(c) − v · r(c)
+//! score(c) = k(c) · q(c) − v · r(c)
 //!
 //!   q(c) = quality clamped to 0..=1 (NaN counts as 0)
 //!   k(c) = ScoreWeights::wide_weight for a wide, 1 for a subject shot
-//!   p(c) = ShotCandidate::priority: levels above the lowest priority on
-//!          offer, 0 for a wide and for every shot when all share one
 //!   r(c) = clamp(1 − (now − t_used) / W, 0, 1) when the shot was last on
 //!          program at t_used, else 0                       (recency, 0..=1)
-//!   u    = ScoreWeights::priority_weight
 //!   v    = ScoreWeights::variety_penalty, W = ScoreWeights::variety_window
 //! ```
+//!
+//! The shot on program is given [`base_score`], the same without the
+//! recency term: being on air is not "recent use" that should count against
+//! it. When the suggested shot's score leads program's base score by the
+//! director's margin for its hold time, the director cuts before the shot
+//! on air has had its full time ([`crate::director`], step 7). That is the
+//! score's whole use.
 //!
 //! *What quality is, and is not.* Quality answers one question: does the
 //! picture show the subject? The engine gives 1 to every shot that does,
@@ -36,53 +46,30 @@
 //! who paced was never chosen. What to show is a question about the
 //! subject; whether the camera is at rest is a question about the moment of
 //! the cut, and is asked there ([`ShotCandidate::settled`], which the
-//! director's take rule reads and its scores do not).
+//! director's take rule reads and neither its scores nor its turns do).
 //!
 //! *Why a wide weight.* A wide has no tracking to lose, so the engine reports
-//! it at quality 1 and it would win every comparison. Weighting it below 1
-//! keeps it as the safety shot (fallback, establishing, rhythm breaks forced by
-//! maximum dwell) without letting it crowd out well-tracked singles.
+//! it at quality 1. Weighting it below 1 puts a subject shot that shows its
+//! subject ahead of the wide by more than the margin: a wide on program
+//! gives way to such a shot as soon as the minimum dwell allows (unless
+//! that shot has only just been on air), and a subject shot on program
+//! never gives way to the wide for being worse. The wide stays the safety
+//! shot (fallback, establishing, a breath in the rotation) without
+//! crowding out the singles.
 //!
-//! *Why a recency penalty.* Professional rules ask for shots to change often
-//! but not predictably. Penalising a shot that left program recently, with a
-//! penalty that decays linearly to zero over `W`, makes the director rotate
-//! among otherwise equal shots instead of bouncing between the top two.
+//! *Why a recency penalty.* A shot that has only just left program should
+//! not cut its successor short: without the penalty two shots of unequal
+//! quality would alternate at the minimum dwell. The penalty decays
+//! linearly to zero over `W`.
 //!
-//! *Why turns.* The penalty orders the shots that left program within the
-//! last `W`. A stage with more good shots than fit in that time (a dozen
-//! instruments, twenty seconds each) has several whose penalty has run out,
-//! and since quality is 1 for each of them their scores are equal, to the
-//! bit. An arbitrary rule for such ties (the first in the list, say) would
-//! go round the same few shots for ever and never reach the others. So
-//! equal scores take turns ([`waited_longer`]): the shot longest off program
-//! goes first, and one that was never on program before any that was. With
-//! the penalty that makes one order, by time off program, over all the
-//! shots of one quality and priority, however many there are: each has its
-//! turn before any has a second one, as far as the other rules allow (a
-//! jump cut from program is never suggested).
+//! *Why no priority term.* The operator's ranking of prompts says how often
+//! a shot should come round, not that it is a better picture: a well-shown
+//! drummer is no worse to look at than a well-shown pastor. Priority
+//! therefore weighs the turns ([`crate::turn`]) and is absent here, so a
+//! shot of a lower prompt, once its turn has come, has its full time on air
+//! like any other.
 //!
-//! *Why a priority term.* Quality says whether a shot shows its subject, not
-//! whether that is the right subject: a well-tracked drummer and a
-//! well-tracked pastor look the same to it. The operator ranks prompts
-//! ("role priority"), and each level adds a fixed `u` to the shot, so with
-//! equal quality the higher-priority prompt's shot wins. The term counts
-//! levels above the lowest priority in use rather than the configured
-//! number, so that only differences between prompts matter: with one
-//! priority everywhere, every `p` is 0 and every score is exactly what it is
-//! without the term, and a wide, which shows no prompt in particular, stands
-//! with the lowest. At the default `u` = 0.05, two levels equal the
-//! director's default margin δ (0.1), enough to displace an equal-quality
-//! incumbent, while the widest spread the engine allows (four levels, 0.2)
-//! stays below the variety penalty (0.3): priority tilts the rotation
-//! towards the important subjects without ending it. A shot one level up is
-//! worth the same as one shown 0.05 better, and loses to one shown more
-//! than 0.05 better.
-//!
-//! Scores therefore lie in `−v..=max(1, k) + u · p_max`. The program shot is
-//! compared with [`base_score`], which leaves out the recency term: being on
-//! air is not "recent use" that should count against the incumbent. It keeps
-//! the priority term, so an important shot on program is as hard to replace
-//! as it was to choose.
+//! Scores therefore lie in `−v..=max(1, k)`.
 //!
 //! The jump-cut rule ([`is_jump_cut`]) forbids cutting between two shots of
 //! the same source whose crops overlap with IoU above a threshold (0.4 by
@@ -139,8 +126,9 @@ pub struct ShotCandidate {
     /// When the shot was last on program (media clock), if ever.
     pub recently_used_at: Option<Duration>,
     /// Priority levels the prompt of the shot's subject stands above the
-    /// lowest priority among the subjects on offer (`p` in the [module
-    /// docs](self)): 0 for a wide, and for every shot when all share one.
+    /// lowest priority among the subjects on offer (`p` of
+    /// [`crate::turn`]): 0 for a wide, and for every shot when all share
+    /// one.
     pub priority: u8,
 }
 
@@ -174,17 +162,22 @@ fn unit(value: f32) -> f32 {
     }
 }
 
-/// Weights of the scoring function (see the [module docs](self)).
+/// Weights of the score (see the [module docs](self)) and of the turns
+/// ([`crate::turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ScoreWeights {
-    /// Multiplier `k` applied to a wide's quality; subject shots use 1.
+    /// Multiplier `k` applied to a wide's quality, in its score and in its
+    /// turn weight; subject shots use 1.
     pub wide_weight: f32,
-    /// Bonus `u` per priority level of a shot's prompt.
-    pub priority_weight: f32,
+    /// Ratio `ρ` by which each priority level of a shot's prompt multiplies
+    /// its turn weight: how many times as often a shot one level up comes
+    /// round. At 1 priorities change nothing.
+    pub priority_ratio: f32,
     /// Penalty `v` for a shot that has just left program.
     pub variety_penalty: f32,
-    /// Window `W` over which the recency penalty decays to zero. A zero
-    /// window disables the penalty.
+    /// Window `W` over which the recency penalty decays to zero, and the
+    /// wait a shot new to the director is credited with. A zero window
+    /// disables both.
     pub variety_window: Duration,
 }
 
@@ -192,7 +185,7 @@ impl Default for ScoreWeights {
     fn default() -> Self {
         Self {
             wide_weight: 0.75,
-            priority_weight: 0.05,
+            priority_ratio: 1.5,
             variety_penalty: 0.3,
             variety_window: Duration::from_secs(60),
         }
@@ -214,36 +207,20 @@ pub fn recency(used_at: Option<Duration>, now: Duration, window: Duration) -> f3
     (1.0 - age.as_secs_f32() / window.as_secs_f32()).clamp(0.0, 1.0)
 }
 
-/// `k(c) · q(c) + u · p(c)`: the score without the recency term, used for
-/// program.
-///
-/// With `p(c)` = 0 the priority term adds exactly zero, so the result is
-/// `k(c) · q(c)` to the bit.
+/// `k(c) · q(c)`: the score without the recency term, used for program.
 pub fn base_score(candidate: &ShotCandidate, weights: &ScoreWeights) -> f32 {
     let k = match candidate.kind {
         CandidateKind::Wide => weights.wide_weight,
         CandidateKind::Subject => 1.0,
     };
-    k * candidate.quality() + weights.priority_weight * f32::from(candidate.priority)
+    k * candidate.quality()
 }
 
-/// `k(c) · q(c) + u · p(c) − v · r(c)`: how much the director wants
-/// `candidate` next.
+/// `k(c) · q(c) − v · r(c)`: how good a picture `candidate` would be on air
+/// now, for comparing it with the shot on program.
 pub fn score(candidate: &ShotCandidate, now: Duration, weights: &ScoreWeights) -> f32 {
     base_score(candidate, weights)
         - weights.variety_penalty * recency(candidate.recently_used_at, now, weights.variety_window)
-}
-
-/// True when `a` has been off program longer than `b`: `a` was never on
-/// program and `b` was, or `a` left it earlier. It is the director's rule
-/// for equal scores ("Why turns" in the [module docs](self)); two shots that
-/// were never on program, or left at the same instant, have waited equally.
-pub fn waited_longer(a: &ShotCandidate, b: &ShotCandidate) -> bool {
-    match (a.recently_used_at, b.recently_used_at) {
-        (None, Some(_)) => true,
-        (Some(a), Some(b)) => a < b,
-        (_, None) => false,
-    }
 }
 
 /// True when cutting from `from` to `to` would be a jump cut: both shots crop
@@ -302,46 +279,22 @@ mod tests {
     }
 
     #[test]
-    fn each_priority_level_adds_the_priority_weight() {
+    fn priority_is_in_no_score() {
         let w = ScoreWeights::default();
-        let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, 0.8);
-        c.priority = 2;
-        assert!((score(&c, secs(100.0), &w) - (0.8 + 2.0 * 0.05)).abs() < 1e-6);
-        // The program comparison keeps the priority, only recency goes.
-        c.recently_used_at = Some(secs(85.0));
-        assert!((base_score(&c, &w) - 0.9).abs() < 1e-6);
-        assert!((score(&c, secs(100.0), &w) - (0.9 - 0.3 * 0.75)).abs() < 1e-6);
-        // A level is worth the same on a wide, after its weight.
-        let mut wide = cand(CandidateKind::Wide, "cam", Rect::FULL, 1.0);
-        wide.priority = 1;
-        assert!((score(&wide, secs(0.0), &w) - 0.8).abs() < 1e-6);
-        // The largest level stays finite, and a zero weight ignores levels.
-        c.priority = u8::MAX;
-        assert!(score(&c, secs(100.0), &w).is_finite());
-        let off = ScoreWeights {
-            priority_weight: 0.0,
-            ..w
-        };
-        assert!((base_score(&c, &off) - 0.8).abs() < 1e-6);
-    }
-
-    #[test]
-    fn one_level_is_worth_0_05_of_quality() {
-        let w = ScoreWeights::default();
-        for quality in [0.5, 0.6, 0.7, 0.8, 0.85] {
-            let mut up = cand(CandidateKind::Subject, "cam", Rect::FULL, quality);
-            up.priority = 1;
-            let better = |by: f32| cand(CandidateKind::Subject, "cam", Rect::FULL, quality + by);
-            let now = secs(0.0);
-            // Tracked 0.05 better: the same score, up to f32 rounding.
-            assert!((score(&up, now, &w) - score(&better(0.05), now, &w)).abs() < 1e-6);
-            // Tracked more than 0.05 better: the level loses.
-            assert!(score(&up, now, &w) < score(&better(0.06), now, &w));
+        for kind in [CandidateKind::Wide, CandidateKind::Subject] {
+            let mut c = cand(kind, "cam", Rect::FULL, 0.8);
+            c.recently_used_at = Some(secs(85.0));
+            let (waiting, on_air) = (score(&c, secs(100.0), &w), base_score(&c, &w));
+            for priority in [1, 2, 4, u8::MAX] {
+                c.priority = priority;
+                assert_eq!(score(&c, secs(100.0), &w).to_bits(), waiting.to_bits());
+                assert_eq!(base_score(&c, &w).to_bits(), on_air.to_bits());
+            }
         }
     }
 
     #[test]
-    fn zero_priority_scores_exactly_as_without_the_term() {
+    fn the_score_is_weighted_quality_less_recency_to_the_bit() {
         let w = ScoreWeights::default();
         for kind in [CandidateKind::Wide, CandidateKind::Subject] {
             let k = if kind == CandidateKind::Wide {
@@ -354,11 +307,11 @@ mod tests {
                     let mut c = cand(kind, "cam", Rect::FULL, quality);
                     c.recently_used_at = used;
                     let now = secs(100.0);
-                    // The formula before priorities: k · q − v · r.
                     let base = k * c.quality();
-                    let old = base - w.variety_penalty * recency(used, now, w.variety_window);
+                    let whole = base - w.variety_penalty * recency(used, now, w.variety_window);
                     assert_eq!(base_score(&c, &w).to_bits(), base.to_bits());
-                    assert_eq!(score(&c, now, &w).to_bits(), old.to_bits());
+                    assert_eq!(score(&c, now, &w).to_bits(), whole.to_bits());
+                    assert!(score(&c, now, &w).is_finite());
                 }
             }
         }
@@ -401,47 +354,6 @@ mod tests {
             c.settled = settled;
             assert_eq!(score(&c, secs(100.0), &w).to_bits(), at_rest.to_bits());
             assert_eq!(base_score(&c, &w).to_bits(), on_air.to_bits());
-        }
-    }
-
-    #[test]
-    fn the_shot_longest_off_program_has_waited_longer() {
-        let at = |used: Option<f64>| {
-            let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, 1.0);
-            c.recently_used_at = used.map(secs);
-            c
-        };
-        let (never, early, late) = (at(None), at(Some(10.0)), at(Some(70.0)));
-        // Never on program: before any shot that was.
-        assert!(waited_longer(&never, &early) && waited_longer(&never, &late));
-        assert!(!waited_longer(&early, &never) && !waited_longer(&late, &never));
-        // Of two that were: the one that left earlier.
-        assert!(waited_longer(&early, &late) && !waited_longer(&late, &early));
-        // Equal waits: neither has waited longer, so the listing decides.
-        assert!(!waited_longer(&never, &at(None)));
-        assert!(!waited_longer(&early, &at(Some(10.0))));
-    }
-
-    #[test]
-    fn shots_whose_penalty_has_run_out_score_alike_to_the_bit() {
-        // The rule for equal scores is what orders these, so they must be
-        // equal exactly, not nearly: a shot never on program, one that left
-        // exactly a window ago and one that left long before.
-        let w = ScoreWeights::default();
-        let now = secs(1000.0);
-        let at = |used: Option<f64>, priority: u8| {
-            let mut c = cand(CandidateKind::Subject, "cam", Rect::FULL, 1.0);
-            c.recently_used_at = used.map(secs);
-            c.priority = priority;
-            score(&c, now, &w).to_bits()
-        };
-        for priority in [0, 1, 4] {
-            let never = at(None, priority);
-            assert_eq!(at(Some(940.0), priority), never);
-            assert_eq!(at(Some(3.5), priority), never);
-            // Inside the window the score is lower, by the time off program.
-            assert!(f32::from_bits(at(Some(950.0), priority)) < f32::from_bits(never));
-            assert!(at(Some(950.0), priority) < at(Some(945.0), priority));
         }
     }
 

@@ -85,21 +85,28 @@ record_path = "recordings/show.mp4"
 A query's `priority` ranks its subjects for the director: a whole number
 from 1 to 5, higher first. When no query gives one, the list order is the
 ranking: the first query has 5 and each later one a level less, down to 1.
-Once any query gives one, a query without one has 3. Each level a
-subject's query stands above the lowest-ranked query that has subjects
-adds 0.05 to the score of its shots. A shot scores in full when its
-picture shows its subject, whether the subject stands or walks, so among
-such shots the higher-priority prompt's is suggested (and taken, in Auto
-mode) first and comes round sooner; shots of one priority take turns, the
-one longest off air first. A shot that shows only part of its subject
-scores less and can lose to a lower prompt's. A subject is ranked by the
-query that first found it, not
-by other prompts that also box it (one stray box would otherwise rank the
-wrong person up). Only differences count: queries that all share one
-priority are directed exactly as before priorities existed, a query that
-finds no one changes nothing, and a wide counts as the lowest. A query
-added in the window joins the end of the list (or gets 3 when priorities
-are given), and a priority outside 1 to 5 is a configuration error.
+Once any query gives one, a query without one has 3. Shots take turns, the
+one longest off air first, and each level a subject's query stands above
+another's makes its shots' waiting count one and a half times. So a higher
+prompt's shots come round sooner: about one and a half times as often per
+level on a full stage, less on a small one, where turns come whole (among
+five shots, one two levels up has every third or fourth turn; among three,
+a level changes nothing). A higher prompt's shot never comes round less
+often than a lower one's, and no prompt is left out, however many shots
+the others have. A shot
+counts in full when its picture shows its subject, whether the subject
+stands or walks; one that shows only part of it waits longer, and one that
+shows under five sixths of it goes on air only when there is neither a
+better shot nor a wide to go to. A subject that has just appeared is
+treated as having waited a minute. A subject is ranked by the query that
+first found it, not by other prompts that also box it (one stray box would
+otherwise rank the wrong person up). Only differences count: queries that
+all share one priority are directed as with no ranking at all, and a query
+that finds no one changes nothing. The wide stands outside the ranking: it
+opens the show and is where the director goes when no subject shot is good
+enough. A query added in the window joins the end of the list (or gets 3
+when priorities are given), and a priority outside 1 to 5 is a
+configuration error.
 
 Further sections tune the `tracker`, `subjects` (limits and lost/retire
 times), `framing`, `switcher` (default transition, `start_on_wide`,

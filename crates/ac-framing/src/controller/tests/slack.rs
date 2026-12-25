@@ -50,10 +50,12 @@ fn slack_is_the_dead_zones_plus_half_the_zoom_band_a_side() {
 fn a_crop_at_rest_has_its_ideal_within_the_slack() {
     // Ideal crops that wander anywhere in the picture, in small steps and
     // large, at two aspect ratios. Whenever the framer rests, the ideal
-    // crop is inside the crop grown by the slack, give or take the quarter
-    // of a dead zone a spring that has just come to rest still travels.
-    let give = 1.0 + RELEASE_RATIO + 0.05;
-    let mut rests = 0;
+    // crop is inside the crop grown by the slack: the engine's score
+    // counts on exactly that, so there is no give beyond rounding. The
+    // walk comes close to the bound, so the slack is no looser than it
+    // need be either.
+    let give = 1.0 + 1e-9;
+    let (mut rests, mut closest) = (0, (0.0_f64, 0.0_f64));
     for (source, seed) in [(A, 7u64), (4.0 / 3.0, 99)] {
         let mut state = seed;
         let mut f = ShotFramer::new(FramerConfig::default(), at(0.5, 0.5, 0.4), source, A);
@@ -87,10 +89,16 @@ fn a_crop_at_rest_has_its_ideal_within_the_slack() {
                 over_x <= slack_x * give && over_y <= slack_y * give,
                 "step {step}: the ideal reaches {over_x:.4} and {over_y:.4} past a resting crop"
             );
+            closest = (
+                closest.0.max(over_x / slack_x),
+                closest.1.max(over_y / slack_y),
+            );
         }
     }
-    // The walk rests often enough for the claim to mean something.
+    // The walk rests often enough for the claim to mean something, and
+    // uses three quarters of the slack and more both ways.
     assert!(rests > 10_000, "{rests}");
+    assert!(closest.0 > 0.75 && closest.1 > 0.75, "{closest:?}");
 }
 
 #[test]

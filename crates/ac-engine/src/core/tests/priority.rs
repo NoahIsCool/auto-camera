@@ -3,8 +3,9 @@
 //! queries that have subjects, the director then suggests the
 //! higher-priority subject, a stray alias box does not lift the wrong
 //! person, a config without priorities is ranked by its list order, and a
-//! studio whose queries all share one priority directs exactly as the
-//! director does with its priority weight at zero.
+//! studio whose queries all share one priority directs exactly as a
+//! director does to which priority is nothing (a ratio of one between
+//! levels).
 
 use ac_core::Extent;
 use ac_director::{DirectorConfig, ScoreWeights, ShotCandidate};
@@ -473,14 +474,14 @@ fn without_priorities_the_list_order_ranks_the_subjects() {
 type Tick = (Vec<ShotCandidate>, DirectorDecision, Option<ShotId>);
 
 /// Every tick of 20 s of unattended (Auto, music) directing of `config`,
-/// with the director's `priority_weight` set to `weight`.
-fn auto_run(config: StudioConfig, weight: f32) -> Vec<Tick> {
+/// with the director's `priority_ratio` set to `ratio`.
+fn auto_run(config: StudioConfig, ratio: f32) -> Vec<Tick> {
     let mut c = config;
     c.director.mode = DirectorMode::Auto;
     c.director.profile = ContentProfile::Music;
     let mut rig = still_rig(c, None);
     let scoring = ScoreWeights {
-        priority_weight: weight,
+        priority_ratio: ratio,
         ..rig.core.director.config().scoring
     };
     rig.core
@@ -505,32 +506,36 @@ fn auto_run(config: StudioConfig, weight: f32) -> Vec<Tick> {
 
 #[test]
 fn equal_priorities_everywhere_direct_exactly_as_without_priorities() {
-    // Today's scoring: the director ignores priority levels, here those of
-    // the list order of an unranked config.
+    // A director to which priority is nothing (a ratio of one between
+    // levels), given the levels of the list order of an unranked config.
     let mut c = band_and_pastor(3, 3);
     for q in &mut c.queries {
         q.priority = None;
     }
-    let mut today = auto_run(c, 0.0);
+    let mut plain = auto_run(c, 1.0);
     assert!(
-        today
+        plain
             .iter()
             .any(|(cands, _, _)| cands.iter().any(|c| c.priority > 0))
     );
-    let takes = today.windows(2).filter(|w| w[0].2 != w[1].2).count();
+    let takes = plain.windows(2).filter(|w| w[0].2 != w[1].2).count();
     assert!(takes >= 3, "the run switches between shots ({takes} takes)");
-    for (cands, _, _) in &mut today {
+    for (cands, _, _) in &mut plain {
         for c in cands {
             c.priority = 0;
         }
     }
-    // Same candidates (so the same scores), decisions and program, tick by
+    // Same candidates (so the same claims), decisions and program, tick by
     // tick, at either end of the range and in the middle.
-    let weight = ScoreWeights::default().priority_weight;
+    let ratio = ScoreWeights::default().priority_ratio;
+    assert!(ratio > 1.0);
     for level in [1, 3, 5] {
-        let ranked = auto_run(band_and_pastor(level, level), weight);
-        assert!(ranked == today, "both at {level} directs differently");
+        let ranked = auto_run(band_and_pastor(level, level), ratio);
+        assert!(ranked == plain, "both at {level} directs differently");
     }
-    // Unequal priorities do change the run, so the comparison can fail.
-    assert!(auto_run(band_and_pastor(1, 5), weight) != today);
+    // Unequal priorities do change what goes on air, so the comparison
+    // can fail.
+    let on_air =
+        |run: &[Tick]| -> Vec<Option<ShotId>> { run.iter().map(|t| t.2.clone()).collect() };
+    assert!(on_air(&auto_run(band_and_pastor(1, 5), ratio)) != on_air(&plain));
 }

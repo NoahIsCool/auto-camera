@@ -1,8 +1,10 @@
 //! What the director puts on air, through the whole core, on a stage where
-//! one person stands and one walks: both are on air about as much, their
-//! shots in turn; the walker's shots count in full while their cameras
-//! follow; and when the walker runs out of a shot that is on air, the
-//! director cuts back to the wide.
+//! one person stands and one walks: both have as many turns, their shots
+//! in turn (the walker a little less time, since a take of a camera on
+//! the move waits up to half a second); the walker's shots count in full
+//! while their cameras follow; and when the walker runs out of a shot
+//! that is on air, the director cuts back to the wide. [`doubt`] has the
+//! same stage with a tracker that blinks.
 //!
 //! The stage is drawn: smooth noise with two textured blocks the template
 //! tracker follows, so the walker is followed frame by frame by a real
@@ -108,7 +110,7 @@ fn subject_of(id: &ShotId) -> Option<u32> {
 }
 
 #[test]
-fn a_person_who_walks_is_on_air_as_much_as_one_who_stands() {
+fn a_person_who_walks_has_as_many_turns_as_one_who_stands() {
     // The walker paces a third of the picture at a pixel a frame: a tenth
     // of the picture a second, which both their cameras can follow.
     let mut rig = on_stage(|seq| pacing(seq, 30, 130, 1));
@@ -240,3 +242,5 @@ fn the_director_cuts_back_to_the_wide_when_a_person_runs_out_of_their_shot() {
     assert!(lost_at < 150 + 60, "lost within two seconds: {lost_at}");
     assert_eq!(wide_at, lost_at + 15, "half a second after");
 }
+
+mod doubt;

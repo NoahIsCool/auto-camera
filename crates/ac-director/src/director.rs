@@ -14,64 +14,92 @@
 //!    director is in *fallback*. The timer restarts when program changes.
 //! 3. **Eligibility.** A candidate may be suggested only if it is available,
 //!    has a valid crop, has quality of at least `fallback_quality` (a weaker
-//!    shot would itself trigger fallback), is not the program shot, is not
-//!    a jump cut from program, and is not a shot the operator skipped
-//!    within the last `skip` ([`operator`]).
+//!    shot would itself trigger fallback; for a quality that has only just
+//!    dropped see step 6), is not the program shot, is not a jump cut from
+//!    program, and is not a shot the operator skipped within the last
+//!    `skip` ([`operator`]).
 //! 4. **Pool.** In fallback, or with nothing on program, the pool is the
 //!    eligible wides (all eligible shots if there is no eligible wide).
 //!    Otherwise it is every eligible shot.
-//! 5. **Hysteresis.** Each pool member is scored with [`score`] (quality,
-//!    prompt priority and recency). If the current suggestion is not in the
-//!    pool it is replaced by the best-scoring pool member at once. Otherwise
-//!    it changes only after the best challenger has led it by at least
-//!    `margin` continuously for `hold`; the timer tracks the lead, not the
-//!    challenger's identity, so near-equal challengers swapping places
-//!    cannot starve a switch away from a clearly worse incumbent. Equal
-//!    scores take turns: the best of them is the shot longest off program
-//!    ([`waited_longer`]), then the earlier candidate in the input list.
-//! 6. **Take (Auto only, never during a transition or while the operator's
+//! 5. **Turns.** Each pool member has a tier and a claim
+//!    ([`crate::turn`]). Subject shots that are as good a picture as a wide
+//!    come before wides, and wides before the other subject shots. The
+//!    claim is how long a shot has waited off program, times a weight from
+//!    its quality and its prompt's priority. The shot whose turn it is has
+//!    the largest claim of the first tier that is not empty, and among
+//!    equal claims is the earlier candidate in the input list. If there is
+//!    no suggestion, or the suggestion has left the pool, that shot becomes
+//!    the suggestion at once. Otherwise the suggestion changes only after
+//!    that shot has led it continuously for `hold`: by tier, or within one
+//!    tier by a claim more than `1 + margin` times as large. The timer
+//!    tracks the lead, not the challenger's identity, so near-equal
+//!    challengers swapping places cannot starve a switch away from an
+//!    incumbent that is clearly behind.
+//! 6. **Doubt.** Steps 3 to 5 go by each shot's quality as the director
+//!    believes it ([`crate::doubt`]): a quality that has fallen under
+//!    `fallback_quality` counts, for up to `fallback_after`, as what it was
+//!    on the tick before. That is the time a shot on program is given
+//!    before the director falls back from it, and a shot that waits has
+//!    the same. Trackers blink: a subject is doubted for a tick and
+//!    believed again the next, and a shot dropped from the pool on such a
+//!    tick loses its place, its lead or its turn for nothing. While the
+//!    suggestion itself is in doubt nothing is taken, since this once the
+//!    shot may be gone ([`Reason::Doubted`]); when a doubt has lasted
+//!    `fallback_after` the shot is out of the pool, and a suggestion is
+//!    then replaced as in step 5. In fallback and with nothing on program
+//!    there is no such grace: the picture cannot wait, and the pool holds
+//!    only what is good on this very tick.
+//! 7. **Take (Auto only, never during a transition or while the operator's
 //!    switching pauses it, [`operator`]).** With nothing on
 //!    program, or in fallback, the suggestion is taken at once (fallback with
 //!    a cut). Otherwise no take before the minimum dwell; after it, a take is
 //!    due when program reaches its maximum dwell (wide or shot) or when the
-//!    suggestion has beaten program's [`base_score`] by `margin` for `hold`.
+//!    suggestion's [`score`] has beaten program's [`base_score`] by `margin`
+//!    for `hold`: the shot that is waiting is the better picture.
 //!    A due take waits until the engine has staged the suggestion on preview,
 //!    so what is taken is what the operator saw, and then until the
-//!    suggested shot's camera has settled (step 7).
-//! 7. **Settling.** A take that is due and staged is held back while the
+//!    suggested shot's camera has settled (step 8).
+//! 8. **Settling.** A take that is due and staged is held back while the
 //!    suggestion is less settled than `settled_at`, for at most
 //!    `settle_wait` from the tick it could first have gone. A camera still
 //!    travelling to its subject is no reason to show something else, which
-//!    is why settledness is in no score ([`crate::candidate`]); it is a
-//!    reason to cut a moment later, on a camera that has arrived. The wait
-//!    is one per due take, however often the suggestion changes meanwhile,
-//!    and it ends when the take is no longer due. A take that cannot wait
-//!    (nothing on program, fallback) never does: its shot is a wide when
-//!    there is one, and the picture on air is the worse of the two.
+//!    is why settledness is in no score and no claim; it is a reason to cut
+//!    a moment later, on a camera that has arrived. The wait is one per due
+//!    take, however often the suggestion changes meanwhile and whether or
+//!    not every tick in between has a suggestion at all, and it ends when
+//!    the take is no longer due. A take that cannot wait (nothing on
+//!    program, fallback) never does: its shot is a wide when there is one,
+//!    and the picture on air is the worse of the two.
 //!
 //! A step of `now` backwards is treated as a clock discontinuity and restarts
-//! every timer, a skip window and a pause included. Off mode clears all
-//! state, so re-enabling starts fresh.
+//! every timer and every wait, a skip window and a pause included. Off mode
+//! clears all state, so re-enabling starts fresh.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use ac_core::ShotId;
 
-use crate::candidate::{
-    CandidateKind, ShotCandidate, base_score, is_jump_cut, score, waited_longer,
-};
+use crate::candidate::{CandidateKind, ShotCandidate, base_score, is_jump_cut, score};
 use crate::config::{ConfigError, DirectorConfig, DirectorMode};
 use crate::decision::{DirectorDecision, Reason, TakeRequest, TransitionHint};
+use crate::doubt::Doubts;
+use crate::turn::{Seen, Tier, claim, leads, tier, waited, weight};
 
 mod operator;
 
+#[cfg(test)]
+mod doubt_tests;
 #[cfg(test)]
 mod operator_tests;
 #[cfg(test)]
 mod priority_tests;
 #[cfg(test)]
 mod proptests;
+#[cfg(test)]
+mod rotation_proptests;
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -107,6 +135,13 @@ struct State {
     program: Option<ShotId>,
     /// The incumbent suggestion.
     suggestion: Option<ShotId>,
+    /// When each listed shot was first seen: where the wait of a shot that
+    /// was never on program starts ([`crate::turn`]).
+    seen: Seen,
+    /// What each listed shot's quality was before it fell under the
+    /// floor, and since when it has been there (the *Doubt* step of the
+    /// module docs).
+    doubts: Doubts,
     /// Since when a challenger has led the suggestion by the margin.
     challenged_since: Option<Duration>,
     /// Since when the suggestion has beaten program by the margin.
@@ -114,7 +149,7 @@ struct State {
     /// Since when program quality has been below the fallback threshold.
     low_since: Option<Duration>,
     /// Since when a due, staged take has been waiting for its shot to
-    /// settle (step 7 of the module docs).
+    /// settle (the *Settling* step of the module docs).
     settling_since: Option<Duration>,
     /// Since when the operator's own switching has paused auto-takes
     /// ([`operator`]); kept only in Auto mode.
@@ -124,13 +159,30 @@ struct State {
     skipped: Vec<(ShotId, Duration)>,
 }
 
-/// An eligible candidate and its score on this tick.
+/// An eligible candidate with its score and its claim on this tick.
 #[derive(Debug, Clone, Copy)]
 struct Scored<'a> {
     /// The candidate.
     cand: &'a ShotCandidate,
-    /// Its [`score`].
+    /// Its [`score`]: how good a picture it would be on air.
     score: f32,
+    /// Its [`Tier`]: subject shots have their turn before wides.
+    tier: Tier,
+    /// Its [`claim`]: how strongly it is its turn among its tier.
+    claim: f64,
+    /// For a shot that is in the pool on the quality it had before a
+    /// doubt (step 6 of the module docs): how much longer that doubt may
+    /// last. `None` for a shot that is good on this tick.
+    doubt: Option<Duration>,
+}
+
+impl Scored<'_> {
+    /// True when it is this shot's turn before `other`'s by `margin`: its
+    /// tier comes first, or it is of `other`'s tier and its claim [`leads`].
+    fn leads(&self, other: &Self, margin: f32) -> bool {
+        self.tier < other.tier
+            || (self.tier == other.tier && leads(self.claim, other.claim, margin))
+    }
 }
 
 /// Facts about this tick that the take decision needs.
@@ -202,20 +254,34 @@ impl Director {
         self.observe(input);
         self.expire_operator_windows(input.now);
         let candidates = first_occurrences(input.candidates);
+        let listed = candidates.iter().map(|c| &c.id);
+        self.state.seen.observe(listed, input.now);
+        let floor = self.config.fallback_quality;
+        let shots = candidates.iter().copied();
+        self.state.doubts.observe(shots, floor, input.now);
         let program = input
             .program
             .and_then(|id| candidates.iter().copied().find(|c| &c.id == id));
         let fallback = self.update_fallback(input, program);
+        let urgent = fallback || input.program.is_none();
+        // Step 6: the shots in doubt as they were before it, unless the
+        // picture cannot wait.
+        let grace = self.config.fallback_after;
+        let held: Vec<Option<(ShotCandidate, Duration)>> = candidates
+            .iter()
+            .map(|c| self.state.doubts.held(c, floor, input.now, grace))
+            .map(|held| held.filter(|_| !urgent))
+            .collect();
         let eligible: Vec<Scored<'_>> = candidates
             .iter()
-            .copied()
-            .filter(|c| self.is_eligible(c, input.program, program))
-            .map(|cand| Scored {
-                cand,
-                score: score(cand, input.now, &self.config.scoring),
+            .zip(&held)
+            .map(|(c, held)| match held {
+                Some((as_it_was, remaining)) => (as_it_was, Some(*remaining)),
+                None => (*c, None),
             })
+            .filter(|(c, _)| self.is_eligible(c, input.program, program))
+            .map(|(cand, doubt)| self.scored(cand, doubt, input.now))
             .collect();
-        let urgent = fallback || input.program.is_none();
         let pool = if urgent {
             prefer_wides(eligible)
         } else {
@@ -228,8 +294,9 @@ impl Director {
             .as_ref()
             .and_then(|id| find(&pool, id))
         else {
+            // The settling wait is not ended here: it belongs to the take
+            // that is due, which a tick without a suggestion only delays.
             self.state.beaten_since = None;
-            self.state.settling_since = None;
             return DirectorDecision {
                 suggestion: None,
                 take: None,
@@ -238,6 +305,15 @@ impl Director {
         };
         let beaten = self.update_beaten(current.score, program, input.now);
         let suggestion = current.cand.id.clone();
+        if let Some(remaining) = current.doubt {
+            // The settling wait is not ended here either: a doubt only
+            // delays the take that is due.
+            return DirectorDecision {
+                suggestion: Some(suggestion),
+                take: None,
+                reason: Reason::Doubted { remaining },
+            };
+        }
         let base_reason = if input.program.is_none() {
             Reason::NothingOnAir
         } else if fallback {
@@ -280,6 +356,8 @@ impl Director {
             s.beaten_since = None;
             s.low_since = None;
             s.settling_since = None;
+            s.seen.restart(input.now);
+            s.doubts.restart();
             s.restart_operator_windows(input.now);
         }
         s.last_now = Some(input.now);
@@ -310,7 +388,8 @@ impl Director {
         input.now.saturating_sub(since) >= self.config.fallback_after
     }
 
-    /// True when `c` may be suggested (step 3 of the module docs).
+    /// True when `c` may be suggested (step 3 of the module docs). A shot
+    /// in doubt is asked as it was before the doubt (step 6).
     fn is_eligible(
         &self,
         c: &ShotCandidate,
@@ -325,7 +404,29 @@ impl Director {
             && !self.is_skipped(&c.id)
     }
 
-    /// Applies hysteresis over `pool`, updating the incumbent suggestion.
+    /// `cand` with its score and its claim at `now`; `doubt` is how much
+    /// longer its doubt may last when `cand` is a shot as it was before
+    /// one.
+    fn scored<'a>(
+        &self,
+        cand: &'a ShotCandidate,
+        doubt: Option<Duration>,
+        now: Duration,
+    ) -> Scored<'a> {
+        let weights = &self.config.scoring;
+        let first_seen = self.state.seen.first(&cand.id, now);
+        let waited = waited(cand, first_seen, now, weights.variety_window);
+        Scored {
+            cand,
+            score: score(cand, now, weights),
+            tier: tier(cand, weights),
+            claim: claim(weight(cand, weights), waited),
+            doubt,
+        }
+    }
+
+    /// Step 5 of the module docs: keeps or replaces the incumbent
+    /// suggestion by the claims in `pool`.
     ///
     /// Returns the challenger while one leads but has not held the lead long
     /// enough.
@@ -341,7 +442,7 @@ impl Director {
             self.state.challenged_since = None;
             return None;
         };
-        if best.cand.id == incumbent.cand.id || best.score - incumbent.score < self.config.margin {
+        if best.cand.id == incumbent.cand.id || !best.leads(incumbent, self.config.margin) {
             self.state.challenged_since = None;
             return None;
         }
@@ -373,7 +474,7 @@ impl Director {
         now.saturating_sub(since) >= self.config.hold
     }
 
-    /// Steps 6 and 7 of the module docs: the Auto-mode take rules. The
+    /// Steps 7 and 8 of the module docs: the Auto-mode take rules. The
     /// caller ends the settling wait whenever the reason given is neither
     /// [`Reason::Settling`] nor [`Reason::AwaitingPreview`].
     fn take_decision(
@@ -427,7 +528,7 @@ impl Director {
         }
     }
 
-    /// Step 7 of the module docs, for a take that is due and staged: how
+    /// Step 8 of the module docs, for a take that is due and staged: how
     /// much longer it waits for a suggestion that is `settled` this much,
     /// or `None` when it goes now (the shot has settled, or the wait is
     /// over or switched off).
@@ -457,12 +558,11 @@ fn prefer_wides(eligible: Vec<Scored<'_>>) -> Vec<Scored<'_>> {
     if wides.is_empty() { eligible } else { wides }
 }
 
-/// The highest score. Among equal scores the shot longest off program wins
-/// ([`waited_longer`]), and among those the earliest entry.
+/// The shot whose turn it is: of the first tier in `pool`, the largest
+/// claim, and among equal claims the earliest entry.
 fn best_of<'p, 'a>(pool: &'p [Scored<'a>]) -> Option<&'p Scored<'a>> {
     pool.iter().fold(None, |best, s| match best {
-        Some(b) if b.score > s.score => Some(b),
-        Some(b) if b.score == s.score && !waited_longer(s.cand, b.cand) => Some(b),
+        Some(b) if b.tier < s.tier || (b.tier == s.tier && b.claim >= s.claim) => Some(b),
         _ => Some(s),
     })
 }

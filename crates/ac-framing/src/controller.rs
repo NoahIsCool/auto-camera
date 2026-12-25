@@ -374,11 +374,13 @@ impl ShotFramer {
     /// rest no edge of the ideal crop is further outside the crop than
     /// `dead_zone_x + dead_zone_zoom / 2` of its width or `dead_zone_y +
     /// dead_zone_zoom / 2` of its height (half the zoom's band falls on
-    /// either side), give or take the last quarter of a dead zone that a
-    /// spring which has just come to rest still travels. Whatever lies
-    /// within that margin of the crop is where the framer means it to be;
-    /// the engine counts a subject there as shown. Negative and NaN dead
-    /// zones count as none.
+    /// either side). An axis that has just come to rest is within a
+    /// quarter of its dead zone, and one held back by an edge of the
+    /// picture has the ideal crop inside the picture, so inside the crop,
+    /// on that side: the bound has no exception. The engine counts a shot
+    /// whose ideal crop is within this margin as showing all it is meant
+    /// to: its camera is where its framer means it to be. Negative and NaN
+    /// dead zones count as none.
     pub fn slack(&self) -> (f64, f64) {
         let c = &self.config;
         let zoom = c.dead_zone_zoom.max(0.0) / 2.0;

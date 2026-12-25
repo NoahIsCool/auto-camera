@@ -11,18 +11,26 @@
 //! The rules follow professional videographers' practice (Rui et al.) and
 //! the GAZED shot-selection energy, reduced to a greedy online decision:
 //!
-//! * **Score** every candidate with [`score`]: weighted quality (does the
-//!   picture show its subject?), plus a bonus for each level its prompt's
-//!   priority stands above the lowest, minus a recency penalty for a shot
-//!   that was on air lately. With one priority everywhere the bonus is zero
-//!   for every shot.
-//! * **Turns**: shots that score alike take turns, the one longest off air
-//!   first ([`waited_longer`]). Most shots on a stage do score alike (each
-//!   shows its subject), so this, not the size of a score, is what shares
-//!   the air among them, the person who walks and the guitar on its stand
-//!   alike.
-//! * **Hysteresis**: the proposal changes only when a challenger leads it by a
-//!   margin δ for a hold time, so near-equal shots do not flap.
+//! * **Turns** ([`turn`]): every shot waits its turn. A shot's claim is the
+//!   time it has been off program times a weight, and the largest claim is
+//!   suggested. The weight is the shot's quality (does the picture show its
+//!   subject?) times a ratio for each level its prompt's priority stands
+//!   above the lowest, and less for a wide. So shots of one priority go
+//!   round in order, the person who walks and the guitar on its stand
+//!   alike; a higher priority comes round more often, by the same ratio
+//!   however many shots there are; and no shot is left out.
+//! * **Hysteresis**: the proposal changes only when another shot's claim
+//!   leads its own by a margin δ for a hold time, so near-equal shots do not
+//!   flap.
+//! * **Doubt** ([`doubt`]): a shot whose quality drops is taken at its
+//!   word only when the drop has lasted half a second, the time a shot on
+//!   program is given before the fallback. Until then it counts as it was,
+//!   so a tracker that blinks costs a shot neither its place nor its turn;
+//!   only, nothing is taken on a tick the proposal is in doubt.
+//! * **Better** ([`candidate`]): a [`score`] says how good a picture a shot
+//!   is (quality, less for a wide, less for a shot only just on air). When
+//!   the proposal's leads program's by δ for the hold time, the director
+//!   does not wait for the maximum dwell.
 //! * **Dwell**: no ordinary take before a minimum dwell; a take is forced at a
 //!   maximum dwell (shorter for wides).
 //! * **Settling**: a take whose shot is still travelling to its subject
@@ -39,16 +47,19 @@
 //!
 //! # Invariants
 //!
-//! * The suggestion is never the program shot, never unavailable, never below
-//!   the fallback quality, never a jump cut from program, never a shot
-//!   skipped within its window.
+//! * The suggestion is never the program shot, never unavailable, never a
+//!   jump cut from program, never a shot skipped within its window, and
+//!   below the fallback quality only while its doubt is younger than
+//!   `fallback_after`.
 //! * There is no take outside Auto mode, and never during a transition or
 //!   while the operator's switching pauses auto-takes.
 //! * A due take is held back for its camera by at most `settle_wait`, and
 //!   the wait changes no suggestion.
-//! * Among the eligible shots of the best score, none that has waited
-//!   longer off air than the suggested one is passed over when a
-//!   suggestion is chosen afresh.
+//! * When a suggestion is chosen afresh, no eligible shot has a larger
+//!   claim than it; and every shot of positive weight that stays eligible
+//!   is suggested in the end.
+//! * A doubt younger than `fallback_after` changes no choice of
+//!   suggestion; a shot is never taken on a tick it is in doubt.
 //! * Off mode outputs nothing and keeps no state.
 //! * Everything is deterministic: time enters only as the tick's `now`.
 //!
@@ -58,10 +69,11 @@ pub mod candidate;
 pub mod config;
 pub mod decision;
 pub mod director;
+pub mod doubt;
+pub mod turn;
 
 pub use candidate::{
     CandidateKind, ScoreWeights, ShotCandidate, base_score, is_jump_cut, recency, score,
-    waited_longer,
 };
 pub use config::{ConfigError, ContentProfile, DirectorConfig, DirectorMode, Dwell, Takeover};
 pub use decision::{DirectorDecision, Handover, Reason, TakeRequest, TransitionHint};

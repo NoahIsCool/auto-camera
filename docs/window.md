@@ -227,12 +227,14 @@ the badge; with `"director"` it carries on and stages its shot over yours.
 A notice says which happened.
 
 The director suggests a shot that shows its subject, never the one on air
-or one too like it. Such shots take turns, the one longest off air first,
-and a higher-priority prompt's come round sooner; someone who walks gets
-their turn like someone who stands. In Auto mode it takes the suggestion
-when the shot on air has had its time, waits up to half a second if the
-suggested camera is still travelling to its subject, and cuts back to the
-wide when the shot on air has lost its subject for half a second.
+or one too like it. Such shots take turns, the one longest off air first;
+a higher-priority prompt's come round sooner, and none is left out.
+Someone who walks gets their turn like someone who stands, and a subject
+the tracker doubts for a moment keeps its place in the queue. In Auto mode
+the director takes the suggestion when the shot on air has had its time,
+waits up to half a second if the suggested camera is still travelling to
+its subject or its subject is in doubt, and cuts back to the wide when the
+shot on air has lost its subject for half a second.
 
 ## Settle before take
 

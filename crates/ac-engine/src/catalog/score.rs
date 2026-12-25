@@ -8,7 +8,8 @@
 //! quality = 0                                      the subject is not believed
 //!         = clamp((shown - 1/2) / (FULL - 1/2), 0, 1)                otherwise
 //!
-//!   shown = area(wanted within reach) / area(wanted)
+//!   shown = 1                                    the ideal crop is within reach
+//!         = area(wanted ∩ crop) / area(wanted)   otherwise
 //!   wanted = box ∩ ideal crop      what the shot is meant to show of the subject
 //!   reach  = the crop, grown on every side by the framer's slack
 //!
@@ -33,22 +34,34 @@
 //! *Shown.* The shot is meant to show the part of the subject's box that
 //! its ideal crop holds: all of the box for a loose shot, the head and
 //! shoulders of a person for a close one. `shown` is the share of that part
-//! within the crop's reach. The reach is the crop grown by the framer's
-//! slack ([`ShotFramer::slack`](ac_framing::ShotFramer::slack)): a framer at
-//! rest leaves its crop up to a dead zone off the ideal, by design, and
-//! what lies within that margin is where the framer means it to be. So a
-//! shot at rest is worth the same wherever in its dead zone it rests, and a
-//! camera that follows someone at a walk, trailing them by the lag of its
-//! springs, shows them in full for as long as they stay inside the crop.
+//! that is in the picture, with one thing forgiven. A framer at rest leaves
+//! its crop up to a dead zone off the ideal, by design, so a tight shot
+//! resting near the edge of its dead zone cuts a sliver off its subject
+//! and means to. While the ideal crop lies within the crop's reach (the
+//! crop grown by the framer's slack,
+//! [`ShotFramer::slack`](ac_framing::ShotFramer::slack)) the camera is
+//! where its framer means it to be, or is wider than it need be, and the
+//! shot shows all it is meant to: a shot at rest is worth the same
+//! wherever in its dead zone it rests. Once the ideal crop is out of reach
+//! the camera is travelling and its picture is measured as it is. A camera
+//! that follows someone at a walk, trailing them by the lag of its springs,
+//! shows them in full for as long as they are inside the crop, and by the
+//! part of them that still is once they are not.
 //!
-//! *The ramp.* A twentieth of the wanted part outside the reach still counts
-//! as all of it ([`FULL`]): boxes tremble by a percent or two, and quality
-//! must be exactly 1 for every shot that shows its subject properly, since
-//! the director lets shots of equal score take turns and passes over one
-//! that is a hair short for as long as others are level. Half of it outside
+//! The slack is not counted as picture for a camera that travels. It was
+//! once, and then a subject that is small against its crop (a person in a
+//! loose shot is an eighth of the crop wide, the slack a ninth on a side)
+//! could be almost wholly outside the picture and count as shown in full.
+//!
+//! *The ramp.* A twentieth of the wanted part outside the picture still
+//! counts as all of it ([`FULL`]): boxes tremble by a percent or two, and a
+//! shot that shows its subject properly should weigh the same in the
+//! director's turns whichever way its box trembles. Half of it outside
 //! counts as none ([`HALF`]): half a person is not a shot of that person.
-//! In between quality falls in a straight line, which puts the director's
-//! floor of 0.3 at a little under two thirds shown.
+//! In between quality falls in a straight line. The director counts a
+//! subject shot as good a picture as a wide from quality 0.75, which is
+//! five sixths shown, and does not use one under 0.3, a little under two
+//! thirds shown.
 //!
 //! # Settledness: is the camera at rest?
 //!
@@ -61,11 +74,13 @@
 //!
 //! * Both numbers are in `0..=1` for every input, finite or not; nothing
 //!   here returns NaN.
-//! * Quality is exactly 1 when all of the wanted part lies within reach,
-//!   and exactly 0 when the subject is not believed, when the box and the
-//!   ideal crop do not overlap, and when half or less is within reach.
-//! * Quality never falls as the slack grows, and never rises as the crop
-//!   moves away from a box inside it.
+//! * Quality is exactly 1 when all of the wanted part lies within the
+//!   crop and when the ideal crop lies within reach, and exactly 0 when
+//!   the subject is not believed, when the box and the ideal crop do not
+//!   overlap, and when the ideal crop is out of reach and half or less of
+//!   the wanted part is in the picture.
+//! * Quality never falls as the slack grows, and never rises as a crop
+//!   that was on its ideal moves away from it in a straight line.
 
 use ac_core::Rect;
 use ac_framing::Composition;
@@ -122,9 +137,11 @@ fn finite(r: &Rect) -> bool {
 }
 
 /// The share, in `0..=1`, of what a shot is meant to show of its subject
-/// (the part of `bbox` inside the `ideal` crop) that lies within the reach
-/// of `crop`; see the module docs. Zero when the shot is meant to show
-/// nothing of the box, or when a number of a rectangle is not finite.
+/// (the part of `bbox` inside the `ideal` crop) that `crop` shows: all of
+/// it while `ideal` lies within the reach of `crop`, and otherwise the part
+/// inside `crop` itself; see the module docs. Zero when the shot is meant
+/// to show nothing of the box, or when a number of a rectangle is not
+/// finite.
 pub fn shown(bbox: &Rect, ideal: &Rect, crop: &Rect, slack: (f64, f64)) -> f64 {
     if !(finite(bbox) && finite(ideal) && finite(crop)) {
         return 0.0;
@@ -136,11 +153,10 @@ pub fn shown(bbox: &Rect, ideal: &Rect, crop: &Rect, slack: (f64, f64)) -> f64 {
     if !(area.is_finite() && area > 0.0) {
         return 0.0;
     }
-    let reach = reach(crop, slack);
-    if reach.contains_rect(&wanted) {
+    if crop.contains_rect(&wanted) || reach(crop, slack).contains_rect(ideal) {
         return 1.0;
     }
-    let within = wanted.intersection(&reach).map_or(0.0, |r| r.area());
+    let within = wanted.intersection(crop).map_or(0.0, |r| r.area());
     let share = within / area;
     if share.is_finite() {
         share.clamp(0.0, 1.0)

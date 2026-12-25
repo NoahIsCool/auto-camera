@@ -15,25 +15,57 @@ A person who walks and turns fits their template 0.80 at the median
 against 0.97 to 0.99 for still things, and a camera that follows someone
 trails them and is never "settled". Neither says the shot is worse.
 
-- **Quality** (`ac-engine` `catalog/score.rs`) is now whether the picture
+A first cure (quality as below, equal scores taking turns) put the walker
+on air (21 % of program in eight turns) and lost the lower prompts: with
+every good shot at exactly 1, a prompt level with seven or more shots
+refilled the 60 s of the recency penalty by itself, and no lower prompt's
+shot ever led (a band's drummer had no turn; guitars went from 34 % to
+none). What is built now:
+
+- **Quality** (`ac-engine` `catalog/score.rs`) is whether the picture
   shows the subject: 0 unless the subject is believed
   (`SourceVision::is_sure`), else the share of what the shot is meant to
-  show that lies inside the crop, give or take the framer's dead zones
-  (`ShotFramer::slack`), ramped so that it is exactly 1 for every shot
-  that shows its subject.
-- **Turns** (`ac-director`): equal scores take turns, the shot longest
-  off program first, then the list order.
+  show that lies inside the crop, ramped so that it is exactly 1 for a
+  shot that shows its subject. A camera at rest (its ideal crop within
+  the framer's dead zones, `ShotFramer::slack`) counts as showing all it
+  is meant to; one that travels is measured by its bare crop.
+- **Turns** (`ac-director` `turn.rs`): whose turn it is goes by claim,
+  weight times time off program, the weight being quality times 1.5 per
+  priority level. Subject shots that show their subject come before the
+  wide, the wide before poor shots. The suggestion changes only when
+  another shot has led it by a tenth for 0.75 s. Proved in the module
+  docs and checked by property tests: no shot is left out (a bound on
+  the wait), and a heavier shot never has fewer turns than a lighter
+  one. A shot never on program counts as having waited a minute more.
+- **Doubt** (`ac-director` `doubt.rs`): a shot whose quality drops under
+  the fallback floor counts, for up to half a second, as it was before
+  the drop, wherever it stands in the queue; nothing is taken on a tick
+  the suggestion is in doubt. Without it a tracker that blinked on every
+  other frame cost its shot every turn.
 - **Settling** (`ac-director`): a due take waits up to 0.5 s while the
   suggested camera is short of settled (0.6). Settledness is in no score.
-- Tests: `ac-director` `director/turn_tests.rs` and the oracle in
-  `proptests.rs`; `ac-engine` `catalog/score/tests.rs`,
-  `vision/tests/sure.rs`, `core/tests/turns.rs` (a drawn stage with a
-  real tracker: a walker and a stander share the air) and the last tests
-  of `core/tests/settle.rs`.
+- Tests: `ac-director` `director/turn_tests.rs`, `doubt_tests.rs`,
+  `rotation_proptests.rs` and the oracle in `proptests.rs`; `ac-engine`
+  `catalog/score/tests.rs`, `vision/tests/sure.rs`, `core/tests/turns.rs`
+  (a drawn stage with a real tracker: a walker and a stander share the
+  air; in `turns/doubt.rs` the tracker blinks) and
+  `core/tests/settle/director.rs`. Faults planted by hand in each rule
+  fail a test (the pull request lists them).
+- Known limit, to do next: the suggestion is chosen a turn ahead, when
+  the shot before it goes on air, so a heavier shot's faster-growing
+  claim is read a turn early. On a small stage a priority level counts
+  for less than the arithmetic says (among five shots, two levels up give
+  every third or fourth turn where the weights say 32 %; among three, one
+  level gives nothing), and a take that falls a tick late can swap two
+  near-level claims. The cure to try: compare the claims as they will
+  stand when the take falls due, `weight x (waited + time left to the
+  longest dwell)`, which does not change during a dwell.
 - Not done: the framer's lead for a steady walk (spec C.4), so a camera
   that follows someone still counts as travelling and each take of it
   waits its half second; a term for activity (who moves or speaks); turns
-  by subject rather than by shot.
+  by subject rather than by shot; a subject that returns under a new
+  number is a newcomer each time (once per number; the cure is in the
+  tracker).
 
 ## Production pass, 2026-12-21 and 22
 

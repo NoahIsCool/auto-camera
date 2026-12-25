@@ -220,9 +220,10 @@ fn tracking_shots_follow_their_subject_and_settle() {
     // The subject jumped out of the picture: the shot shows too little of
     // it for the director (whose floor is 0.3) until the camera gets there.
     assert!(early.quality < 0.3, "{}", early.quality);
-    // The picture shows the subject well before the camera comes to rest,
-    // and from then on it counts in full: quality is about what is in the
-    // picture, settledness about the camera.
+    // The picture holds the subject well before the camera comes to rest
+    // (within two thirds of a second, against over a second more to
+    // settle), and from then on the shot counts in full: quality is about
+    // what is in the picture, settledness about the camera.
     let (mut shown_from, mut settled_from) = (None, None);
     for i in 0..300 {
         c.step(1.0 / 30.0, &[live(0)], facts, A);
@@ -237,7 +238,7 @@ fn tracking_shots_follow_their_subject_and_settle() {
         }
     }
     let (shown_from, settled_from) = (shown_from.unwrap(), settled_from.unwrap());
-    assert!(shown_from < 10, "{shown_from}");
+    assert!(shown_from < 20, "{shown_from}");
     assert!(
         settled_from > shown_from + 20,
         "{shown_from} {settled_from}"
@@ -281,21 +282,44 @@ fn a_subject_that_is_not_believed_is_framed_as_before_and_scores_nothing() {
     }
 }
 
+/// A catalog for one object at `bbox` with a close shot, `cam/1/close`.
+fn close_on(bbox: Rect) -> Catalog {
+    let source = SourceId("cam".into());
+    let close = [Preset::new("close", "Close", ShotSize::Close)];
+    let specs = desired_shots(&[SourceShots {
+        id: &source,
+        name: "Stage",
+        subjects: vec![SubjectShots {
+            id: SubjectId(1),
+            bbox,
+            extent: Extent::Object,
+            plans: plans(&close, Basis::Object),
+        }],
+    }]);
+    let mut c = Catalog::new();
+    c.sync(specs, &[A], A, &FramerConfig::default());
+    c
+}
+
 #[test]
 fn a_shot_at_rest_scores_in_full_wherever_in_its_dead_zone_it_rests() {
-    // The subject shifts by less than the pan's dead zone and grows by
-    // less than the zoom's: the camera stays where it is, off its ideal
-    // framing, which is what a dead zone is for. The shot shows its
-    // subject as well as before, and must score the same as its
-    // neighbours that happen to rest dead on target, or equal shots would
-    // not take turns.
-    let p = presets();
-    let mut c = Catalog::new();
-    c.sync(specs(&[1], &p), &[A], A, &FramerConfig::default());
-    let id = ShotId("cam/1/medium".into());
+    // A close shot of a thing as wide as it is high in the picture: it
+    // fills the crop to 92 % both ways. The thing shifts by a little less
+    // than the pan's and the tilt's dead zones and grows by less than the
+    // zoom's: the camera stays where it is, off its ideal framing, which
+    // is what a dead zone is for, and now cuts a strip off the thing on
+    // two sides.
+    let thing = Rect::new(0.3, 0.3, 0.3, 0.3);
+    let mut c = close_on(thing);
+    let id = ShotId("cam/1/close".into());
     let before = c.get(&id).unwrap().crop;
-    let b = person(0.3);
-    let nudged = Rect::new(b.x + 0.07 * before.w, b.y - 0.02, b.w * 1.05, b.h * 1.05);
+    assert!((thing.w / before.w - 0.92).abs() < 1e-9, "{before:?}");
+    let nudged = Rect::new(
+        thing.x + 0.07 * before.w - 0.03 * thing.w,
+        thing.y + 0.045 * before.h - 0.03 * thing.h,
+        thing.w * 1.06,
+        thing.h * 1.06,
+    );
     let facts = |_: usize, _: SubjectId| {
         Some(SubjectFacts {
             bbox: nudged,
@@ -304,15 +328,67 @@ fn a_shot_at_rest_scores_in_full_wherever_in_its_dead_zone_it_rests() {
             sure: true,
         })
     };
+    // The shot shows as much as its framer means it to, and scores the
+    // same as its neighbours that happen to rest dead on target.
     for _ in 0..90 {
         c.step(1.0 / 30.0, &[live(0)], facts, A);
-        let e = c.get(&id).unwrap();
-        assert_eq!(e.quality, 1.0);
+        assert_eq!(c.get(&id).unwrap().quality, 1.0);
     }
     let e = c.get(&id).unwrap();
     assert_eq!(e.crop, before, "the camera rested");
     assert!(e.settled < 0.8, "and it rests off its ideal: {}", e.settled);
     assert_ne!(e.ideal, Some(e.crop));
+    // That is the framer's slack at work: by the picture alone the shot
+    // is short of showing its subject in full.
+    let ideal = e.ideal.unwrap();
+    let bare = score::shown(&nudged, &ideal, &e.crop, (0.0, 0.0));
+    assert!(bare < score::FULL, "{bare}");
+    assert!(score::quality(true, bare) < 1.0);
+}
+
+#[test]
+fn a_close_shot_of_a_whole_person_is_scored_by_what_it_is_meant_to_show() {
+    // The close shot of a standing person holds their head and shoulders
+    // and leaves the rest of them out, as it should: it shows all it is
+    // meant to and scores in full, at rest and on the way.
+    let p = presets();
+    let mut c = person_catalog(&p, Basis::Person, 3.0);
+    let id = ShotId("cam/1/close".into());
+    let e = c.get(&id).unwrap().clone();
+    assert!(!e.crop.contains_rect(&person(0.4)), "{:?}", e.crop);
+    assert!(e.crop.bottom() < person(0.4).bottom());
+    assert_eq!((e.quality, e.settled), (1.0, 1.0));
+    // They are a fifth of the picture to the side at once. The camera
+    // travels; its picture has their head and shoulders again well before
+    // it is back within reach of its ideal framing, and from then on the
+    // shot scores in full, though the picture never holds the whole of
+    // them.
+    let moved = person(0.6);
+    let facts = |_: usize, _: SubjectId| {
+        Some(SubjectFacts {
+            bbox: moved,
+            extent: Extent::Person,
+            tracking: true,
+            sure: true,
+        })
+    };
+    c.step(1.0 / 30.0, &[live(0)], facts, A);
+    assert_eq!(c.get(&id).unwrap().quality, 0.0, "gone from the picture");
+    let mut in_full_from = None;
+    for i in 0..120 {
+        c.step(1.0 / 30.0, &[live(0)], facts, A);
+        let e = c.get(&id).unwrap();
+        assert!(!e.crop.contains_rect(&moved));
+        if e.quality == 1.0 && in_full_from.is_none() {
+            in_full_from = Some(i);
+            assert!(e.settled < 0.5, "tick {i}: {}", e.settled);
+        }
+        assert!(in_full_from.is_none() || e.quality == 1.0, "tick {i}");
+    }
+    assert!(
+        in_full_from.is_some_and(|i| (20..45).contains(&i)),
+        "{in_full_from:?}"
+    );
 }
 
 #[test]
