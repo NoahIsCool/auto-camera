@@ -129,6 +129,14 @@ requests, applied passes, misses and detector errors. The sidecar detector
 answers in real time and cannot run in the runner: record it with the app
 and replay it.
 
+The runner's trace says one thing more than the app's: the entry of each
+subject a fast tracker runs on ends with that tracker's `confidence`
+(`ac_eval::trace::confidence`), which `eval-score` counts. Readers that do
+not know the field pass over it. A trace written by a build from before the
+field has none, so the two differ by exactly those entries: take them out
+(`sed -E 's/,"confidence":[0-9.eE+-]+//g'`) before comparing such traces
+byte for byte.
+
 A file source can play part of its file as a clip of its own: `start_s`
 seconds in (default 0), for `duration_s` seconds (default: to the end).
 The first frame at or after `start_s` comes first, with PTS 0, and the
