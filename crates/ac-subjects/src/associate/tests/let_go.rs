@@ -281,6 +281,25 @@ fn what_a_look_bore_out_is_not_taken_back() {
 }
 
 #[test]
+fn a_tracker_that_does_not_run_has_no_word_about_a_silence() {
+    // The tracker takes back what it said since frame 12 and is then
+    // called failed. The subject is on its detections alone: a look
+    // about frame 24 measures as for any subject without a tracker, from
+    // its box and the 0.2 s since it was last seen (1 + 3 x 0.2 = 1.6
+    // widths), and not from the frame the tracker named.
+    let scene = |found: f64| {
+        let (mut s, id) = held_and_taken_back(12, None);
+        s.tracker_failed(id);
+        let looked: Rect = person(found, 0.5);
+        s.ingest_detections(frame(24), &[det("person", looked)]);
+        s.get(id).unwrap().bbox == looked
+    };
+    for (found, theirs) in [(0.65, true), (0.67, false)] {
+        assert_eq!(scene(found), theirs, "{found}");
+    }
+}
+
+#[test]
 fn a_take_back_costs_a_subject_that_is_found_where_it_is_nothing() {
     // The tracker thinks again about the last second, wrongly: the
     // person is in the box, and the next look finds them there.

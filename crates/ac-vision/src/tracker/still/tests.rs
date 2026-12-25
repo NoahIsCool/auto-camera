@@ -335,6 +335,68 @@ fn a_step_of_exactly_a_quarter_pixel_is_a_move() {
 }
 
 #[test]
+fn a_score_exactly_at_the_edge_of_the_band_is_the_same_picture() {
+    // Nought and the band's width are exact, and so is their difference.
+    let mut subject = walked();
+    let verdicts = subject.stand((21, 27), 40.0, 0.0);
+    assert_eq!(verdicts, [None; 7]);
+    assert_eq!(subject.step(28, 40.0, SAME_SCORE), Some(frame(20)));
+}
+
+#[test]
+fn a_step_up_or_down_is_a_move_like_one_sideways() {
+    // Seven steps of one picture, and on the eighth the box moves half
+    // a pixel up: that is no eighth step of standing.
+    let mut subject = walked();
+    assert_eq!(subject.stand((21, 27), 40.0, FAIR), [None; 7]);
+    let up = Seen {
+        from: at(40.0),
+        center: Point {
+            x: 40.0 / LEVEL.0,
+            y: 0.5 + 0.5 / LEVEL.1,
+        },
+        score: FAIR,
+        pts: frame(28),
+        level: LEVEL,
+        width: WIDTH,
+    };
+    assert_eq!(subject.still.judge(&config(), up), None);
+}
+
+#[test]
+fn a_whole_second_is_remembered_at_120_frames_a_second() {
+    // A box that trembles by 0.006 of its width 120 times a second has
+    // moved 0.72 widths in a second, and 0.38 in the 64 steps before a
+    // run: all of the second has to count.
+    let pts = |n: u64| Duration::from_nanos(n * 8_333_333);
+    let mut still = Still::starting(at(40.0), pts(0));
+    let tremble = 0.006 * WIDTH;
+    let mut x = 40.0;
+    let mut step = |n: u64, to: f64, score: f32| {
+        let seen = Seen {
+            from: at(x),
+            center: at(to),
+            score,
+            pts: pts(n),
+            level: LEVEL,
+            width: WIDTH,
+        };
+        x = to;
+        still.judge(&config(), seen)
+    };
+    for n in 1..=130u64 {
+        let (to, score) = if n % 2 == 0 {
+            (40.0, FAIR)
+        } else {
+            (40.0 + tremble, FAIR + 0.01)
+        };
+        assert_eq!(step(n, to, score), None, "step {n}: alive");
+    }
+    let verdicts: Vec<_> = (131..=140u64).map(|n| step(n, 40.0, FAIR)).collect();
+    assert!(verdicts.iter().any(Option::is_some), "{verdicts:?}");
+}
+
+#[test]
 fn the_window_is_measured_in_time_not_in_steps() {
     // The same walk and the same stand at 10 frames a second: the walk is
     // two seconds old when the picture freezes.

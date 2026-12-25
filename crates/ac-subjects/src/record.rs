@@ -458,9 +458,10 @@ impl SubjectRecord {
     /// and has let go of it now: the box it last held the subject in
     /// before that frame, and how many seconds before. `None` otherwise:
     /// for a tracker that held the subject on that frame, for one that
-    /// holds it now, and for a subject that is not tracking. A frame
-    /// whose box the tracker has taken back is one on which it had let
-    /// go ([`crate::trail`], "Taken back").
+    /// holds it now, for a subject that is not tracking, and for one
+    /// whose tracker does not run (it is on its detections alone, and is
+    /// measured as such). A frame whose box the tracker has taken back
+    /// is one on which it had let go ([`crate::trail`], "Taken back").
     ///
     /// Both silences are asked for because of what may lie between them.
     /// A tracker that was unsure on a frame and is sure now has found

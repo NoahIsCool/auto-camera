@@ -228,6 +228,126 @@ fn a_picture_that_changes_is_trusted_again() {
 }
 
 #[test]
+fn a_box_that_loses_the_look_alike_too_takes_nothing_back_for_that() {
+    // A second after the walk the look-alike is gone as well. Nothing
+    // fits any more: the steps are uncertain as they always were when
+    // nothing fits, and say nothing about the frames before.
+    const GONE: u64 = 50;
+    let scene = |seq: u64| {
+        if seq < GONE {
+            walks_on_and_is_gone(seq)
+        } else {
+            Vec::new()
+        }
+    };
+    let config = TemplateTrackerConfig::default();
+    let obs = follow(config.clone(), 70, scene);
+    assert!(of(&obs, GONE - 1).unsure_since.is_some());
+    for seq in GONE..70 {
+        let o = of(&obs, seq);
+        assert_eq!(o.unsure_since, None, "frame {seq}");
+        assert!(o.confidence < config.accept_score, "frame {seq}");
+    }
+}
+
+#[test]
+fn a_fit_too_weak_to_trust_is_not_called_scenery() {
+    // Five frames after the walk the look-alike fades further and fits
+    // at about 0.45 from then on, one picture in one place. A fit under
+    // `accept_score` is uncertain as it is; it is no evidence of
+    // scenery, and nothing is taken back for it.
+    const FADES: u64 = LAST + 6;
+    let scene = |seq: u64| {
+        if seq < FADES {
+            walks_on_and_is_gone(seq)
+        } else {
+            vec![look_alike(PLACE, 0.9)]
+        }
+    };
+    let config = TemplateTrackerConfig::default();
+    let obs = follow(config.clone(), 70, scene);
+    assert_eq!(first_unsure(&obs), None);
+    let weak = config.ambiguous_confidence + 0.1..config.accept_score;
+    for seq in FADES..70 {
+        let o = of(&obs, seq);
+        assert!(
+            weak.contains(&o.confidence),
+            "frame {seq}: {}",
+            o.confidence
+        );
+    }
+}
+
+#[test]
+fn a_weak_frame_in_between_is_no_evidence_either_way() {
+    // The stay on the look-alike, and on its fifth frame the look-alike
+    // shows for once too faintly to be trusted. That frame is uncertain
+    // by itself. It neither counts as one of the eight nor starts the
+    // count again, and what is taken back begins where it would have.
+    const FAINT: u64 = LAST + 5;
+    let scene = |seq: u64| {
+        if seq == FAINT {
+            vec![look_alike(PLACE, 0.9)]
+        } else {
+            walks_on_and_is_gone(seq)
+        }
+    };
+    let config = TemplateTrackerConfig::default();
+    let plain = follow(config.clone(), 60, walks_on_and_is_gone);
+    let obs = follow(config.clone(), 60, scene);
+    let faint = of(&obs, FAINT);
+    assert!(faint.confidence < config.accept_score);
+    assert!(faint.confidence > config.ambiguous_confidence);
+    assert_eq!(faint.unsure_since, None);
+    let told = first_unsure(&obs).expect("the picture never changed");
+    assert_eq!(Some(told), first_unsure(&plain).map(|at| at + 1));
+    assert_eq!(of(&obs, told).unsure_since, of(&plain, told).unsure_since);
+}
+
+#[test]
+fn how_far_a_tall_box_walked_is_measured_in_its_widths() {
+    // The box is the left half of the subject: twice as tall as wide. In
+    // its last second on screen the subject walks 24 pixels onto a
+    // look-alike, three quarters of the box's width and three eighths of
+    // its height, and is gone.
+    const END: u64 = 30;
+    let scene = |seq: u64| {
+        let mut scene = vec![look_alike(PLACE, 0.8)];
+        if seq <= END {
+            scene.push(square(PLACE - 0.8 * (END - seq) as f64, 180.0, 64.0));
+        }
+        scene
+    };
+    let told = |config: TemplateTrackerConfig| {
+        let mut tracker = TemplateTracker::new(config).unwrap();
+        let first = scene(0);
+        let whole = first.last().unwrap().rect();
+        let half = Rect::new(whole.x, whole.y, whole.w / 2.0, whole.h);
+        tracker
+            .start(&render(0, Background::Flat, &first), SubjectId(1), half)
+            .unwrap();
+        let obs: Vec<_> = (1..70)
+            .map(|seq| tracker.update(&render(seq, Background::Flat, &scene(seq)))[0])
+            .collect();
+        // What it stays on fits fairly, as scenery does.
+        let fair = tracker.config().accept_score..tracker.config().update_score;
+        let settled = of(&obs, END + 6).confidence;
+        assert!(fair.contains(&settled), "{settled}");
+        first_unsure(&obs)
+    };
+    // That is movement enough by half a width ...
+    let config = TemplateTrackerConfig::default();
+    let at = told(config.clone()).expect("three quarters of a width");
+    assert!((END + 8..=END + 14).contains(&at), "told on frame {at}");
+    // ... and too little by a whole one: the measure is the width.
+    let more = TemplateTrackerConfig {
+        still_travel: 1.0,
+        ..config
+    };
+    assert_eq!(told(more), None);
+}
+
+#[test]
 fn a_subject_started_again_starts_over() {
     let mut tracker = TemplateTracker::default();
     let scene = walks_on_and_is_gone;
