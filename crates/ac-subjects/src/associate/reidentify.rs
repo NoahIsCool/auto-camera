@@ -67,7 +67,9 @@
 //!   measured in that width instead of its own. A subject whose tracker
 //!   reports was seen a moment ago, so it gets the one width and no
 //!   walk, measured from where the tracker has it on the detection's
-//!   frame ("A tracker that stayed behind"). A subject that is on air
+//!   frame; one whose tracker had let go of it on that frame, and has
+//!   let go of it now, walks from where it was last held ("A tracker
+//!   that stayed behind"). A subject that is on air
 //!   or pinned gets the one width at once and no more: a wrong answer
 //!   there moves the program shot, or the operator's pin, onto another
 //!   person in front of the audience, so only a detection right beside
@@ -160,6 +162,37 @@
 //! from the wings, and whom the tracker never gets hold of, is taken
 //! along by the next look whether or not that second has passed.
 //!
+//! A silence can be over when the look about it arrives. On the stage
+//! above, at another moment, the tracker lost the speaker and said so
+//! for most of a second. Then it took a piece of the stage behind them
+//! for the speaker, was sure of it for a quarter of a second, saw that
+//! the picture there never changed, and fell silent again (the template
+//! tracker's rule for a picture that does not change). The look that
+//! arrived then was about a frame of the first silence. A tracker had
+//! reported since, so the look had its one width, from a place on the
+//! straight line between the two boxes, where the speaker had never
+//! been: 1.13 widths, refused, and the speaker was left over. But what a
+//! tracker reported between two silences it has taken back by falling
+//! silent again. So when the tracker had let go of the subject on the
+//! look's frame and has let go of it now
+//! ([`SubjectRecord::let_go_at`]), the look is given the time since the
+//! tracker last held the subject, from the box it held it in: 0.73 s
+//! there, 3.2 widths, with the speaker two thirds of a width from that
+//! box. A tracker that is sure when the look arrives keeps the one
+//! width: it has found something, and whether that is the subject is
+//! for a look to say.
+//!
+//! A tracker can also take boxes back in so many words. It never fell
+//! silent, stood by the piece of stage the speaker had left, and a
+//! quarter of a second later says since which frame it has
+//! ([`crate::TrackObservation::unsure_since`]). The store forgets the
+//! boxes from that frame on, except what a look has borne out, and the
+//! frames count as a silence ([`crate::trail`], "Taken back"). A look
+//! about one of them then reaches as far as the subject may have walked
+//! since the box before them. On that stage, behind a slower detector,
+//! such a look found the speaker 1.09 widths from the box that had
+//! stayed behind, and was refused for the 0.09.
+//!
 //! What it costs is the other reading of the same look. When the
 //! detector misses a subject that its tracker holds rightly, and on that
 //! very look finds something of its prompt, level and size within a
@@ -219,13 +252,21 @@
 //!   once a second. Behind a detector that needs three seconds or more
 //!   between passes, a brisk walker is out of reach and still leaves a
 //!   lost subject per pass.
-//! * A tracker that stays behind is caught up with only within a width.
-//!   Someone who walks on briskly is more than that from the box their
-//!   tracker kept by the next look, is left over, and has a second
-//!   subject a look later, as before; the first frames nothing until
-//!   the engine stops believing its tracker. On the simulated stage
-//!   above, at two widths a second, a quarter fewer subjects are
-//!   replaced than before, not all.
+//! * A tracker that stays behind and stands by its box is caught up
+//!   with only within a width. Someone who walks on briskly is more than
+//!   that from the box their tracker kept by the next look, is left
+//!   over, and has a second subject a look later, as before; the first
+//!   frames nothing until its tracker takes the box back or the engine
+//!   stops believing it. On the simulated stage above, at two widths a
+//!   second and with a tracker that never takes anything back, a quarter
+//!   fewer subjects are replaced than before, not all.
+//! * A tracker that takes boxes back wrongly, on a subject that is where
+//!   its box is, gives the next look the walk instead of the one width
+//!   for as long as it stays unsure. If that look misses the subject and
+//!   first finds something of its kind within the walk, the subject goes
+//!   there, as it does within a width ("A tracker that stayed behind").
+//!   A look that finds the subject matches it by overlap, as ever, and
+//!   the take-back has cost nothing.
 //! * A look that misses a subject whose tracker holds it rightly, and
 //!   first finds something of its kind within a width of it, moves the
 //!   subject there ("A tracker that stayed behind").
@@ -248,8 +289,11 @@
 //! * Only a subject adrift is re-identified: never one that the same
 //!   batch found, with a tracker or without, and never one whose box the
 //!   detector or the operator set on the batch's frame or a later one.
-//! * A subject whose tracker reports is taken along only by a detection
-//!   within one width of where the tracker has it.
+//! * A subject whose tracker stands by its box is taken along only by a
+//!   detection within one width of where the tracker has it on the
+//!   detection's frame. More reach than that needs the tracker's own
+//!   word, twice: that it did not hold the subject on that frame, and
+//!   that it does not hold it now.
 //! * A detection that continues a bystander which the detector had found
 //!   by the time it last found the subject never re-identifies it.
 //! * A detection re-identifies at most one subject and a subject is
@@ -395,24 +439,35 @@ impl SubjectStore {
 /// the module docs on what the boxes cover and where they are (extent,
 /// level, width, walk); `None` when it does not. It is measured from
 /// where the subject was on that frame, if a tracker has reported it
-/// since, and else from the last box it had.
+/// since, and else from the last box it had; for a tracker that had let
+/// go of the subject on that frame and has again, from the last box
+/// before that frame (module docs, "A tracker that stayed behind").
 fn travel(rec: &SubjectRecord, det: &Clean<'_>, pts: Duration) -> Option<f64> {
     if rec.subject.extent != det.extent {
         return None;
     }
+    let (was, silence) = match rec.let_go_at(pts) {
+        // What the tracker reported between its two silences it has
+        // taken back: the entity walked on from where it was last held.
+        Some(held) => held,
+        None => {
+            // A box newer than the detection's frame is a tracker's, and
+            // says where the subject was on that frame. From an older one
+            // the entity has walked on, which the credit covers: no guess
+            // at where to.
+            let was = if pts < rec.motion.box_pts {
+                rec.box_at(pts)
+            } else {
+                rec.subject.bbox
+            };
+            (was, pts.saturating_sub(rec.last_seen).as_secs_f64())
+        }
+    };
     // No walk for a subject on air or pinned (module docs, "Within a walk").
     let credit = if rec.protected || rec.subject.pinned {
         0.0
     } else {
-        pts.saturating_sub(rec.last_seen).as_secs_f64()
-    };
-    // A box newer than the detection's frame is a tracker's, and says
-    // where the subject was on that frame. From an older one the entity
-    // has walked on, which the credit covers: no guess at where to.
-    let was = if pts < rec.motion.box_pts {
-        rec.box_at(pts)
-    } else {
-        rec.subject.bbox
+        silence
     };
     walked(&was, &det.bbox, credit)
 }

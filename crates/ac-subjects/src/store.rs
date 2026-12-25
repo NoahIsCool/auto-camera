@@ -239,23 +239,30 @@ impl SubjectStore {
     /// An observation moves its subject's box when the subject is tracking,
     /// its tracker is running, the box is valid, the confidence reaches
     /// `track_min_confidence` and `pts` is not older than the subject's
-    /// current box. Anything else is ignored: tracks never create or revive a
-    /// subject. Emits one [`StoreEvent::Updated`] per moved subject.
+    /// current box. One that falls short in its box or its confidence
+    /// moves nothing, and is remembered as a frame on which the tracker
+    /// was unsure of the subject ([`crate::trail`], "Silence"); when it
+    /// says since which frame the tracker has been
+    /// ([`TrackObservation::unsure_since`]), the boxes the tracker gave
+    /// from that frame on are forgotten ("Taken back"). Anything else is
+    /// ignored: tracks never create or revive a subject. Emits one
+    /// [`StoreEvent::Updated`] per moved subject.
     pub fn ingest_tracks(&mut self, pts: Duration, obs: &[TrackObservation]) -> Vec<StoreEvent> {
         let mut events = Vec::new();
         let min = self.config.track_min_confidence;
         for ob in obs {
-            // `>=` is false for NaN, so a NaN confidence is rejected too.
-            let confident = ob.confidence >= min;
-            let (Some(bbox), true) = (sanitize(&ob.bbox), confident) else {
-                continue;
-            };
             let Some(rec) = self.subjects.get_mut(&ob.id) else {
                 continue;
             };
             if !rec.is_tracking() || !rec.tracker_running || pts < rec.motion.box_pts {
                 continue;
             }
+            // `>=` is false for NaN, so a NaN confidence is rejected too.
+            let confident = ob.confidence >= min;
+            let (Some(bbox), true) = (sanitize(&ob.bbox), confident) else {
+                rec.unsure_at(pts, ob.unsure_since);
+                continue;
+            };
             rec.move_to(bbox, pts);
             rec.last_seen = rec.last_seen.max(pts);
             let updated = StoreEvent::Updated { id: ob.id };

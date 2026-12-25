@@ -80,6 +80,16 @@ enum Op {
     RemoveQuery(usize),
     /// The engine could not start a subject's tracker.
     TrackerFailed(u32),
+    /// A subject's tracker is unsure at the current time, and takes back
+    /// what it reported in the last `back_ms`.
+    TakeBack {
+        /// Clock advance before the call.
+        advance_ms: u64,
+        /// The subject.
+        id: u32,
+        /// How far back the tracker takes its boxes.
+        back_ms: u64,
+    },
 }
 
 /// A box on a coarse grid so that random boxes often overlap.
@@ -154,6 +164,7 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
                     id: SubjectId(id),
                     bbox: cell(c, j),
                     confidence,
+                    unsure_since: None,
                 })
                 .collect();
             store.ingest_tracks(ms(model.now), &obs)
@@ -194,7 +205,35 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
             }
             Vec::new()
         }
+        Op::TakeBack {
+            advance_ms,
+            id,
+            back_ms,
+        } => {
+            model.now += advance_ms;
+            let ob = TrackObservation {
+                id: SubjectId(*id),
+                bbox: cell(0, 0),
+                confidence: 0.2,
+                unsure_since: Some(ms(model.now.saturating_sub(*back_ms))),
+            };
+            store.ingest_tracks(ms(model.now), &[ob])
+        }
     }
+}
+
+/// Strategy for one operation of a stage whose trackers also take boxes
+/// back: [`op`], and now and then a tracker that says since when it has
+/// been unsure. (A strategy of its own, so that the cases recorded for
+/// [`op`] in the regressions file stay the cases they were.)
+fn op_or_take_back() -> impl Strategy<Value = Op> {
+    let take_back =
+        (0u64..200, 1u32..12, 0u64..3_000).prop_map(|(advance_ms, id, back_ms)| Op::TakeBack {
+            advance_ms,
+            id,
+            back_ms,
+        });
+    prop_oneof![6 => op(), 1 => take_back]
 }
 
 /// Checks the `events` that `op` returned against the model and the store
@@ -360,6 +399,29 @@ proptest! {
             prop_assert_eq!(&apply(&mut replay, &mut replay_model, op), events);
         }
     }
+
+    /// The same invariants on a stage whose trackers take boxes back: a
+    /// tracker's second thoughts move nothing, emit nothing, and never
+    /// make, lose or revive a subject by themselves.
+    #[test]
+    fn identity_invariants_hold_when_trackers_take_boxes_back(
+        ops in prop::collection::vec(op_or_take_back(), 1..80),
+    ) {
+        let mut store = fresh();
+        let mut model = Model::default();
+        for op in &ops {
+            let before = store.clone();
+            let events = apply(&mut store, &mut model, op);
+            if let Op::TakeBack { .. } = op {
+                prop_assert!(events.is_empty(), "{:?}", events);
+                let boxes = |s: &SubjectStore| -> Vec<_> {
+                    s.records().map(|r| (r.subject.clone(), r.last_seen)).collect()
+                };
+                prop_assert_eq!(boxes(&store), boxes(&before));
+            }
+            check(&store, &mut model, &before, op, &events)?;
+        }
+    }
 }
 
 /// The entity every prompt boxes in the same-pass property.
@@ -428,7 +490,7 @@ proptest! {
         // after the PTS of the next pass, which sees the entity unchanged.
         for frame in 1..=30 + lag_frames {
             let pts = Duration::from_secs_f64(f64::from(frame) / 30.0);
-            let ob = TrackObservation { id, bbox: tracked, confidence: 0.9 };
+            let ob: TrackObservation = (id, tracked, 0.9).into();
             store.ingest_tracks(pts, &[ob]);
         }
         let ev = store.ingest_detections(Duration::from_secs(1), &boxes_of_the_entity(&pass));

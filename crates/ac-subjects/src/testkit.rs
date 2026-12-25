@@ -54,6 +54,7 @@ pub(crate) fn track(id: SubjectId, bbox: Rect) -> TrackObservation {
         id,
         bbox,
         confidence: 0.9,
+        unsure_since: None,
     }
 }
 
