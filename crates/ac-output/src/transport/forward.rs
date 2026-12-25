@@ -42,12 +42,17 @@ pub fn forward(line: &LogLine, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fmt::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
+    use std::thread;
+    use std::time::Duration;
 
+    use tracing::callsite::Identifier;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
+    use tracing::subscriber::Interest;
     use tracing::{Event, Metadata, Subscriber};
 
     use super::*;
@@ -56,11 +61,12 @@ mod tests {
     /// One captured event: its level, target and message.
     type Captured = (tracing::Level, String, String);
 
-    /// A subscriber that keeps every event, for the assertions below.
+    /// A subscriber that keeps every event with the call site it came
+    /// from, for the assertions below.
     #[derive(Default)]
     struct Capture {
-        /// The events, in order.
-        events: Arc<Mutex<Vec<Captured>>>,
+        /// The events and their call sites, in order.
+        events: Arc<Mutex<Vec<(Identifier, Captured)>>>,
         /// Next span id (spans are not used, but must get ids).
         spans: AtomicU64,
     }
@@ -90,31 +96,70 @@ mod tests {
             event.record(&mut Message(&mut text));
             let meta = event.metadata();
             let entry = (*meta.level(), meta.target().to_owned(), text);
-            self.events.lock().unwrap().push(entry);
+            self.events.lock().unwrap().push((meta.callsite(), entry));
         }
         fn enter(&self, _: &Id) {}
         fn exit(&self, _: &Id) {}
     }
 
-    /// The events `f` emits on this thread.
-    ///
-    /// `tracing` caches whether anyone listens to a call site for the whole
-    /// process, and another test's thread hitting a site for the first time
-    /// without a subscriber can cache "nobody" while this one listens. So
-    /// `f` runs twice: the first run makes sure every site it reaches is
-    /// registered, the cache is then rebuilt with this subscriber in it
-    /// (no later registration can undo that), and only the second run
-    /// counts.
+    /// How many runs [`heard`] gives a closure to emit the same events
+    /// twice running. Every run past the second needs another thread to
+    /// register one more of the closure's call sites at the wrong moment.
+    const RUNS: usize = 50;
+
+    /// Held by a test while it listens. `tracing` keeps its list of
+    /// subscribers for the whole process, and
+    /// [`a_site_another_thread_is_still_registering_loses_no_event`] must
+    /// be the only listener while it holds a registration open.
+    static LISTENING: Mutex<()> = Mutex::new(());
+
+    /// The events `f` emits on this thread; see [`heard`].
     fn captured(f: impl Fn()) -> Vec<Captured> {
+        let _alone = LISTENING.lock().unwrap_or_else(PoisonError::into_inner);
+        heard(f)
+    }
+
+    /// The events `f` emits on this thread, for a caller that holds
+    /// [`LISTENING`].
+    ///
+    /// `tracing` caches for the whole process whether anyone listens to a
+    /// call site, and the thread that reaches a site first works the
+    /// answer out from its own subscriber. Another test's thread has none,
+    /// so it caches "nobody" for a site this test listens to, and the
+    /// site's events are dropped before any subscriber sees them.
+    /// Rebuilding the cache on this thread puts every registered site
+    /// right, but not a site whose registration is still under way on the
+    /// other thread: that thread writes its "nobody" when it gets on,
+    /// after the rebuild.
+    ///
+    /// So `f` runs, with a rebuild before every run but the first, until
+    /// two runs in a row brought events from the same call sites in the
+    /// same order. Those two are whole. A site is registered once, so
+    /// another thread's answer is written to it at most once, and what is
+    /// lost are the site's events between that write and this thread's
+    /// next rebuild: all of them in one run. Of two runs in a row at most
+    /// one lost events of a given site, and the other then has more of
+    /// that site's events. `f` must emit the same events every time.
+    fn heard(f: impl Fn()) -> Vec<Captured> {
         let capture = Capture::default();
         let events = capture.events.clone();
-        tracing::subscriber::with_default(capture, || {
-            f();
-            tracing::callsite::rebuild_interest_cache();
+        let run = || {
             events.lock().unwrap().clear();
             f();
-        });
-        events.lock().unwrap().clone()
+            std::mem::take(&mut *events.lock().unwrap())
+        };
+        tracing::subscriber::with_default(capture, || {
+            let mut before = run();
+            for _ in 1..RUNS {
+                tracing::callsite::rebuild_interest_cache();
+                let now = run();
+                if now.iter().map(|e| &e.0).eq(before.iter().map(|e| &e.0)) {
+                    return now.into_iter().map(|(_, event)| event).collect();
+                }
+                before = now;
+            }
+            panic!("the closure does not emit the same events twice running");
+        })
     }
 
     #[test]
@@ -158,5 +203,97 @@ mod tests {
     fn without_a_subscriber_forwarding_is_a_no_op() {
         let line = LogLine::parse("[error] nobody listens");
         forward(&line, "nobody listens");
+    }
+
+    /// The target of [`line`]'s call site, which only the test below
+    /// reaches.
+    const HELD: &str = "ac_output::ffmpeg::tests::held";
+
+    /// How long the held registration waits to be let go, and the test
+    /// for the other thread: far longer than either takes.
+    const HELD_WAIT: Duration = Duration::from_secs(20);
+
+    /// Emits one event through a call site of the test below's own.
+    fn line() {
+        tracing::error!(target: HELD, "held");
+    }
+
+    /// A subscriber that listens to nothing and keeps the registration of
+    /// [`line`]'s call site waiting until it is let go: the place where
+    /// the scheduler put another test's thread to sleep in the run that
+    /// lost a line.
+    struct Holds {
+        /// Told when the registration has reached this subscriber.
+        reached: mpsc::Sender<()>,
+        /// Lets the registration go on.
+        go: Mutex<mpsc::Receiver<()>>,
+        /// Whether the registration has been held. Only the first
+        /// question about the site is its registration; later ones come
+        /// from other threads' rebuilds and are answered at once.
+        held: AtomicBool,
+    }
+
+    impl Subscriber for Holds {
+        fn register_callsite(&self, meta: &'static Metadata<'static>) -> Interest {
+            if meta.target() == HELD && !self.held.swap(true, Ordering::SeqCst) {
+                self.reached.send(()).unwrap();
+                // Bounded, so that a test that fails cannot keep a thread
+                // inside `tracing` for good.
+                let _ = self.go.lock().unwrap().recv_timeout(HELD_WAIT);
+            }
+            Interest::never()
+        }
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            false
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, _: &Event<'_>) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    #[test]
+    fn a_site_another_thread_is_still_registering_loses_no_event() {
+        let _alone = LISTENING.lock().unwrap_or_else(PoisonError::into_inner);
+        let (reached, is_held) = mpsc::channel();
+        let (go, let_go) = mpsc::channel();
+        // Reaches the site first, listens to nothing, and stays in the
+        // middle of registering it.
+        let other = thread::spawn(move || {
+            let holds = Holds {
+                reached,
+                go: Mutex::new(let_go),
+                held: AtomicBool::new(false),
+            };
+            tracing::subscriber::with_default(holds, line);
+        });
+        is_held
+            .recv_timeout(HELD_WAIT)
+            .expect("the other thread reaches the site");
+        let other = Cell::new(Some(other));
+        let runs = Cell::new(0);
+        let events = heard(|| {
+            line();
+            runs.set(runs.get() + 1);
+            if runs.get() == 2 {
+                // After a rebuild and between two events of one run, the
+                // other thread gets on and writes down that nobody
+                // listens to the site.
+                go.send(()).unwrap();
+                other.take().unwrap().join().unwrap();
+            }
+            line();
+        });
+        assert_eq!(events.len(), 2, "{events:?}");
+        // Whole, lacking the second event, whole, whole again.
+        assert_eq!(
+            runs.get(),
+            4,
+            "the registration was not held open: does a test listen without `LISTENING`?"
+        );
     }
 }
