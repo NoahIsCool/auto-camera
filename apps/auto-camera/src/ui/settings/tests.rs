@@ -77,6 +77,7 @@ fn failing() -> AudioDevices {
 fn stored() -> Settings {
     Settings {
         sound: Sound::Silent,
+        sound_delay_ms: 0,
         detector: Detector::Off,
         look_closer: true,
         output: Output {
@@ -768,4 +769,75 @@ fn the_form_is_edited_while_it_holds_something_the_studio_file_does_not() {
         .panel
         .fail("the studio did not start".into(), true);
     assert!(!h.state().panel.edited());
+}
+
+/// The delay's field: the one number field of the Sound tab.
+fn delay_field<'a>(h: &'a Harness<'_, Form>) -> egui_kittest::Node<'a> {
+    h.query_all_by(|node| node.role() == egui::accesskit::Role::SpinButton)
+        .next()
+        .expect("the Sound tab has the delay's field")
+}
+
+#[test]
+fn the_sound_delay_is_a_setting_of_its_own_on_the_sound_tab() {
+    let now = Settings {
+        sound: Sound::Video,
+        ..stored()
+    };
+    let mut h = harness(now.clone(), facts(), two);
+    h.get_by_label(delay::LABEL);
+    h.get_by_label(delay::HINT);
+    assert!(!delay_field(&h).accesskit_node().is_disabled());
+    assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+    // A delay is a change that Apply gives, and nothing else changes.
+    h.state_mut().panel.delay.ms = 120;
+    h.run_steps(2);
+    assert!(h.state().panel.edited());
+    h.get_by_label(APPLY).click();
+    h.run_steps(2);
+    let wanted = Settings {
+        sound_delay_ms: 120,
+        ..now.clone()
+    };
+    assert_eq!(h.state().action, Some(Action::Apply(wanted)));
+    // Below zero is the picture later, and as good a value.
+    h.state_mut().panel.delay.ms = -40;
+    h.run_steps(2);
+    assert_eq!(
+        h.state().panel.settings().map(|s| s.sound_delay_ms),
+        Ok(-40)
+    );
+    // Back at what the file reads, nothing has changed.
+    h.state_mut().panel.delay.ms = 0;
+    h.run_steps(2);
+    assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
+    assert!(!h.state().panel.edited());
+}
+
+#[test]
+fn the_sound_delay_is_greyed_while_the_studio_has_no_sound() {
+    let mut h = harness(stored(), facts(), two);
+    h.get_by_label(delay::NO_SOUND);
+    assert!(h.query_by_label(delay::HINT).is_none());
+    assert!(delay_field(&h).accesskit_node().is_disabled());
+    // Choosing a sound brings the field to life.
+    h.get_by_label(sound::Kind::Video.label()).click();
+    h.run_steps(2);
+    h.get_by_label(delay::HINT);
+    assert!(!delay_field(&h).accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_delay_from_a_file_written_by_hand_is_not_changed_by_being_shown() {
+    // Beyond what the engine takes: the engine says so when the studio
+    // loads, and the form must not quietly turn it into another number.
+    let now = Settings {
+        sound: Sound::Video,
+        sound_delay_ms: 5000,
+        ..stored()
+    };
+    let mut h = harness(now, facts(), two);
+    h.run_steps(4);
+    assert_eq!(h.state().panel.delay.value(), 5000);
+    assert_eq!(h.state().panel.settings(), Err(UNCHANGED.into()));
 }

@@ -215,7 +215,7 @@ impl EngineCore {
                 false
             }
             C::ExportShow => return Ok(CommandReply::Show(Box::new(self.export_show()))),
-            C::StartOutput { .. } | C::StopOutput | C::Shutdown => {
+            C::StartOutput { .. } | C::StopOutput | C::MuteProgram { .. } | C::Shutdown => {
                 return Err(CommandError::Invalid(format!(
                     "{} is handled by the engine runtime",
                     cmd.name()

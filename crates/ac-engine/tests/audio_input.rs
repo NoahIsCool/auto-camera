@@ -29,6 +29,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "audio_input/sound.rs"]
+mod sound;
 
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
@@ -70,10 +72,16 @@ fn folder(name: &str) -> PathBuf {
 /// arrives (input 1, raw `f32` stereo) to the returned capture file. A
 /// listing or probe (`-encoders`, `-h`, `-version`) runs ffmpeg as it is.
 fn capturing_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
+    capturing(dir, "")
+}
+
+/// [`capturing_ffmpeg`], with `more` output options after the capture's
+/// (another output of the same run).
+fn capturing(dir: &Path, more: &str) -> (PathBuf, PathBuf) {
     let (wrapper, capture) = (dir.join("ffmpeg"), dir.join("program.f32"));
     let script = format!(
         "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in -encoders|-h|-version) exec ffmpeg \"$@\" ;; esac\ndone\n\
-         exec ffmpeg \"$@\" -map 1:a:0 -c:a pcm_f32le -f f32le -y '{}'\n",
+         exec ffmpeg \"$@\" -map 1:a:0 -c:a pcm_f32le -f f32le -y '{}' {more}\n",
         capture.display()
     );
     std::fs::write(&wrapper, script).unwrap();

@@ -29,7 +29,10 @@
 //! The window's look (palette, type scale, spacing) is one module,
 //! [`theme`], installed as the window opens; the header bar ([`header`])
 //! carries the tally lamps (ON AIR, REC, the director's mode) and the
-//! studio clock, and [`controls`] the switcher's transition block.
+//! studio clock, and [`controls`] the switcher's transition block. The
+//! program's sound is [`sound`]: the header's Mute button, and on the
+//! output card the sound offset in words above the loudness meter
+//! ([`meter`]).
 //!
 //! The window opens on [`shell`], which shows the source picker
 //! ([`picker`]) when there is no studio file yet and over a running studio
@@ -92,6 +95,7 @@ mod query_form;
 mod save;
 mod settings;
 mod shell;
+mod sound;
 mod switching;
 mod text;
 mod textures;

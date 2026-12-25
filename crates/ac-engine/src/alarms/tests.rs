@@ -242,7 +242,7 @@ fn a_healthy_show_raises_nothing() {
 fn fixture_snapshots_raise_and_clear_each_alarm() {
     /// A way to bring a cause about on the show, and one to end it.
     type Edit = fn(&mut Show);
-    let cases: [(AlarmCause, Edit, Edit); 11] = [
+    let cases: [(AlarmCause, Edit, Edit); 12] = [
         (
             AlarmCause::ProgramBlack,
             |show| show.snap.program_black_since = Some(show.snap.media_time),
@@ -297,6 +297,11 @@ fn fixture_snapshots_raise_and_clear_each_alarm() {
             AlarmCause::ProgramAudioUnheard,
             |show| show.audio_mismatched = true,
             |show| show.audio_mismatched = false,
+        ),
+        (
+            AlarmCause::ProgramMuted,
+            |show| show.snap.output.muted = true,
+            |show| show.snap.output.muted = false,
         ),
     ];
     for (cause, start, end) in cases {
@@ -587,4 +592,5 @@ fn causes_name_their_kind() {
         AlarmCause::ProgramAudioUnheard.to_string(),
         "program audio unheard"
     );
+    assert_eq!(AlarmCause::ProgramMuted.to_string(), "program muted");
 }

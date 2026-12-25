@@ -12,6 +12,10 @@
 //! removed: the key's comments stay, and nothing is added to a file that
 //! never had the key.
 //!
+//! The sound delay (`audio_delay_ms`) is a key of the same table, read and
+//! written here by itself ([`sound_delay`], [`set_sound_delay`]): the
+//! panel shows it with the sound, not with the picture and the encoder.
+//!
 //! # Invariants
 //!
 //! * Reading a file and writing the value back changes nothing.
@@ -54,6 +58,22 @@ pub fn current(doc: &DocumentMut) -> Output {
         stream: text("rtmp_url"),
         recording: text("record_path"),
     }
+}
+
+/// The sound delay `doc` gives, in milliseconds: none where it gives
+/// none, or a number that is no count of milliseconds.
+pub fn sound_delay(doc: &DocumentMut) -> i32 {
+    doc.get("output")
+        .and_then(Item::as_table_like)
+        .and_then(|t| t.get("audio_delay_ms"))
+        .and_then(Item::as_integer)
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(OutputSettings::default().audio_delay_ms)
+}
+
+/// Writes the sound delay `ms` into `doc`.
+pub fn set_sound_delay(doc: &mut DocumentMut, ms: i32) {
+    set_value(table(doc), "audio_delay_ms", value(i64::from(ms)));
 }
 
 /// Writes into `doc` every setting of `wanted` that differs from `now`,

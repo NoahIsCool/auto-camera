@@ -157,6 +157,13 @@ pub enum EngineCommand {
     },
     /// Finish the program encoder (the recording is finalized).
     StopOutput,
+    /// Mute the program's sound, or bring it back (spec M12): while muted
+    /// the stream and the recording get silence in its place. It can be
+    /// set before the output starts, and holds until it is taken back.
+    MuteProgram {
+        /// Mute (`true`) or unmute.
+        muted: bool,
+    },
     /// Export the show: the sources, queries, director mode and profile,
     /// transition and default recording path as they stand, never the
     /// stream key ([`crate::show`]). Changes nothing; the reply is
@@ -188,6 +195,7 @@ impl EngineCommand {
             EngineCommand::ReleasePreview => "release_preview",
             EngineCommand::StartOutput { .. } => "start_output",
             EngineCommand::StopOutput => "stop_output",
+            EngineCommand::MuteProgram { .. } => "mute_program",
             EngineCommand::ExportShow => "export_show",
             EngineCommand::Shutdown => "shutdown",
         }
@@ -348,6 +356,7 @@ mod tests {
                 record_path: None,
             },
             EngineCommand::StopOutput,
+            EngineCommand::MuteProgram { muted: true },
             EngineCommand::ExportShow,
             EngineCommand::Shutdown,
         ];

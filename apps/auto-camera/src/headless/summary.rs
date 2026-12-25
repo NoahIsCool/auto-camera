@@ -327,6 +327,9 @@ pub struct OutputSummary {
     pub frames_dropped: u64,
     /// Program loudness and peaks, when the output carried audio.
     pub loudness: Option<LoudnessSummary>,
+    /// The sound delay the output ran with (`output.audio_delay_ms`): how
+    /// many milliseconds later than the picture the sound was put.
+    pub audio_delay_ms: i32,
     /// ffmpeg's encoder.
     pub encoder: Option<String>,
     /// ffmpeg's exit code.

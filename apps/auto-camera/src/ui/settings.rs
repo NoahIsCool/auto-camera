@@ -13,7 +13,8 @@
 //!
 //! It has three tabs, each a form of its own that knows the value it opened
 //! on: [`sound`] (the video's own sound, an audio device picked from the
-//! list macOS reports, an audio file, or none), [`detector`] (off, OWLv2 or
+//! list macOS reports, an audio file, or none; under it [`delay`], how
+//! much later than the picture the sound is put), [`detector`] (off, OWLv2 or
 //! SAM 3.1, each greyed with the reason when this machine cannot run it,
 //! and whether OWLv2 also looks closer for small or far-away subjects)
 //! and [`output`] (picture size, frame rate, bitrate, encoder, and the
@@ -36,6 +37,7 @@
 //! * The form is [`Panel::edited`] exactly while it holds something other
 //!   than what the studio file reads: what leaving it would lose.
 
+mod delay;
 mod detector;
 mod output;
 mod sound;
@@ -102,6 +104,8 @@ pub struct Panel {
     pub tab: Tab,
     /// The Sound tab.
     pub sound: sound::Form,
+    /// The Sound tab's delay.
+    pub delay: delay::Form,
     /// The Detector tab.
     pub detector: detector::Form,
     /// The Output tab.
@@ -133,6 +137,7 @@ impl Panel {
         Self {
             tab: Tab::Sound,
             sound: sound::Form::new(&now.sound, facts.video, lister),
+            delay: delay::Form::new(now.sound_delay_ms),
             detector: detector::Form::new(now.detector, now.look_closer, facts.detectors),
             output: output::Form::new(&now.output),
             stored: now,
@@ -162,6 +167,7 @@ impl Panel {
         };
         let settings = Settings {
             sound: self.sound.value().map_err(|e| named(Tab::Sound, e))?,
+            sound_delay_ms: self.delay.value(),
             detector: self.detector.value().map_err(|e| named(Tab::Detector, e))?,
             look_closer: self.detector.look_closer(),
             output: self.output.value().map_err(|e| named(Tab::Output, e))?,
@@ -225,7 +231,10 @@ impl Panel {
         });
         ui.add_space(8.0);
         match self.tab {
-            Tab::Sound => self.sound.show(ui),
+            Tab::Sound => {
+                self.sound.show(ui);
+                self.delay.show(ui, self.sound.kind != sound::Kind::Silent);
+            }
             Tab::Detector => self.detector.show(ui),
             Tab::Output => self.output.show(ui),
         }

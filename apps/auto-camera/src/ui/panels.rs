@@ -341,8 +341,9 @@ pub fn subjects(ui: &mut Ui, snap: &EngineSnapshot) -> Vec<EngineCommand> {
     commands
 }
 
-/// The output panel: destinations, start/stop and encoder statistics. Stop
-/// asks `guard` first while the output is live.
+/// The output panel: destinations, start/stop, encoder statistics and the
+/// program's sound (`super::sound`). Stop asks `guard` first while the
+/// output is live.
 pub fn output(
     ui: &mut Ui,
     snap: &EngineSnapshot,
@@ -454,9 +455,7 @@ pub fn output(
     if let Some(notice) = drift_notice(snap) {
         ui.label(RichText::new(notice).weak());
     }
-    if let Some(reading) = &out.loudness {
-        super::meter::show(ui, reading);
-    }
+    super::sound::show(ui, out);
     commands
 }
 

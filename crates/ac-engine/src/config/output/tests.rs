@@ -182,3 +182,67 @@ fn a_bad_url_and_bitrate_fail_at_load_and_the_recording_stays_as_written() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_sound_offset_is_checked_at_both_ends_of_its_range() {
+    assert_eq!(OutputSettings::default().audio_delay_ms, 0);
+    assert_eq!(AUDIO_DELAY_MS, -500..=2000);
+    for (ms, takes) in [
+        (0, true),
+        (-500, true),
+        (2000, true),
+        (-501, false),
+        (2001, false),
+        (i32::MIN, false),
+        (i32::MAX, false),
+    ] {
+        let o = OutputSettings {
+            audio_delay_ms: ms,
+            ..OutputSettings::default()
+        };
+        match o.validate() {
+            Ok(()) => assert!(takes, "{ms} ms: accepted"),
+            Err(msg) => {
+                assert!(!takes, "{ms} ms: {msg}");
+                assert_eq!(
+                    msg,
+                    format!("output: audio_delay_ms = {ms} is outside -500..=2000")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_sound_offset_is_listed_after_the_encoders_own_problems() {
+    let text = studio("audio_bitrate_kbps = 1\naudio_delay_ms = 5000");
+    let c = StudioConfig::parse(&text, false).unwrap();
+    assert_eq!(
+        c.problems(),
+        [
+            "output: audio_bitrate_kbps = 1 is outside 32..=512",
+            "output: audio_delay_ms = 5000 is outside -500..=2000",
+        ]
+    );
+}
+
+#[test]
+fn a_sound_offset_loads_from_the_table_either_way_round() {
+    let dir = temp_dir("delay");
+    let c = load(&dir, &studio("audio_delay_ms = 120")).unwrap();
+    assert_eq!(c.output.audio_delay_ms, 120);
+    let c = load(&dir, &studio("audio_delay_ms = -40")).unwrap();
+    assert_eq!(c.output.audio_delay_ms, -40);
+    // A table without the key has no offset.
+    let c = load(&dir, &studio("fps = 30")).unwrap();
+    assert_eq!(c.output.audio_delay_ms, 0);
+    match load(&dir, &studio("audio_delay_ms = 2500")) {
+        Err(ConfigError::Invalid(msg)) => {
+            assert_eq!(msg, "output: audio_delay_ms = 2500 is outside -500..=2000");
+        }
+        other => panic!("expected invalid, got {other:?}"),
+    }
+    // Milliseconds are whole: a fraction is not a value of the key.
+    assert!(load(&dir, &studio("audio_delay_ms = 1.5")).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

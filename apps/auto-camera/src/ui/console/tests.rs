@@ -663,3 +663,57 @@ fn stop_asks_before_stopping_a_live_output() {
     assert!(h.query_by_label(Question::Stop.title()).is_none());
     assert_eq!(sent(&mut h), []);
 }
+
+#[test]
+fn the_mute_button_is_a_click_and_no_key() {
+    use crate::ui::sound::{MUTE, MUTED, MUTED_KEY};
+    let mut snap = on_air();
+    snap.output.has_sound = true;
+    let staged = Some(snap.shots[0].id.clone());
+    snap.switcher.preview = staged.clone();
+    let mut h = window(snap);
+    // It is in the header: in reach without scrolling, whatever the side
+    // panel holds.
+    let header = h.get_by_label(header::SETTINGS).rect();
+    let button = h.get_by_label(MUTE).rect();
+    assert!(
+        button.top() >= header.top() - 4.0 && button.bottom() <= header.bottom() + 4.0,
+        "{button:?} beside {header:?}"
+    );
+    h.get_by_label(MUTE).click();
+    h.run();
+    assert_eq!(sent(&mut h), [EngineCommand::MuteProgram { muted: true }]);
+    // The click leaves no widget holding the keyboard: Space is still the
+    // cut, and does not press the button again.
+    assert!(!paused(&h));
+    press(&mut h, Key::Space);
+    assert_eq!(sent(&mut h), [EngineCommand::Cut { preview: staged }]);
+    // No key mutes or brings the sound back, whichever is pressed. (Tab
+    // is left out: it hands the keyboard to a widget, on purpose.)
+    for muted in [false, true] {
+        h.state_mut().snap.output.muted = muted;
+        h.run();
+        let lit = h.query_by_label(MUTED_KEY).is_some();
+        assert_eq!(lit, muted, "the button shows what the engine says");
+        assert_eq!(h.query_by_label(MUTE).is_some(), !muted);
+        assert_eq!(h.query_by_label(MUTED).is_some(), muted, "the card too");
+        for key in Key::ALL.iter().filter(|k| **k != Key::Tab) {
+            press(&mut h, *key);
+            let asked = sent(&mut h);
+            assert!(
+                !asked
+                    .iter()
+                    .any(|c| matches!(c, EngineCommand::MuteProgram { .. })),
+                "{key:?}: {asked:?}"
+            );
+        }
+    }
+    // Lit, the same button brings the sound back.
+    h.get_by_label(MUTED_KEY).click();
+    h.run();
+    assert_eq!(sent(&mut h), [EngineCommand::MuteProgram { muted: false }]);
+    // A studio without program sound has no such button.
+    let h = window(on_air());
+    assert!(h.query_by_label(MUTE).is_none());
+    assert!(h.query_by_label(MUTED_KEY).is_none());
+}

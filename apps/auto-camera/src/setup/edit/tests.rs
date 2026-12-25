@@ -8,7 +8,7 @@ use std::path::Path;
 use ac_engine::{DetectorSettings, EncoderSetting, StudioConfig};
 
 use super::*;
-use crate::setup::{Device, Output, SAM_EXAMPLE, Sound, TEMPLATE};
+use crate::setup::{Device, Output, SAM_EXAMPLE, SOUND_DELAYS, Sound, TEMPLATE};
 
 mod input_lists;
 mod look_closer;
@@ -695,4 +695,77 @@ fn destinations_are_stored_and_cleared_without_losing_their_comments() {
     let inline = format!("output = {{ fps = 30 }}\n{bare}");
     let out = write(&inline, |s| s.output.fps = 50);
     assert!(out.starts_with("output = { fps = 50 }\n"), "{out}");
+}
+
+#[test]
+fn the_sound_delay_is_one_key_of_the_output_table() {
+    // A file that does not name it has none, as the engine reads it.
+    assert_eq!(read(STUDIO).sound_delay_ms, 0);
+    assert_eq!(loaded(STUDIO).output.audio_delay_ms, 0);
+    assert_eq!(read("").sound_delay_ms, 0);
+
+    // Set, it is one new line of `[output]` and the engine runs with it.
+    let out = write(STUDIO, |s| s.sound_delay_ms = 120);
+    assert_diff(STUDIO, &out, &[], &["audio_delay_ms = 120"]);
+    assert_eq!(loaded(&out).output.audio_delay_ms, 120);
+    let output = out.split("[output]").nth(1).expect("the table");
+    assert!(output.contains("audio_delay_ms = 120"), "{out}");
+
+    // Changed, the line is rewritten where it stands and keeps its
+    // comment; below zero (the picture later) is as good a value.
+    let noted = out.replace(
+        "audio_delay_ms = 120",
+        "audio_delay_ms = 120 # clapped on Sunday",
+    );
+    assert_eq!(read(&noted).sound_delay_ms, 120);
+    let back = write(&noted, |s| s.sound_delay_ms = -40);
+    assert_diff(
+        &noted,
+        &back,
+        &["audio_delay_ms = 120 # clapped on Sunday"],
+        &["audio_delay_ms = -40 # clapped on Sunday"],
+    );
+    assert_eq!(loaded(&back).output.audio_delay_ms, -40);
+    // Written back as read, nothing changes; neither does another
+    // setting's change touch it.
+    let same = settings_text(&noted, &read(&noted), Path::new(DIR), Path::new(HOME)).unwrap();
+    assert_eq!(same, noted);
+    let other = write(&noted, |s| s.output.fps = 25);
+    assert_diff(&noted, &other, &["fps = 30"], &["fps = 25"]);
+
+    // A studio with no `[output]` table gets one for it.
+    let bare = "[[sources]]\nid = \"a\"\nkind = \"file\"\npath = \"a.mp4\"\n";
+    assert_eq!(
+        write(bare, |s| s.sound_delay_ms = 250),
+        format!("{bare}\n[output]\naudio_delay_ms = 250\n")
+    );
+    // The ends of what the engine takes are written and load.
+    for ms in [*SOUND_DELAYS.start(), *SOUND_DELAYS.end()] {
+        let out = write(STUDIO, |s| s.sound_delay_ms = ms);
+        assert_eq!(loaded(&out).output.audio_delay_ms, ms);
+    }
+}
+
+#[test]
+fn a_sound_delay_no_engine_takes_is_read_as_written_or_as_none() {
+    // Out of range: read as it stands, so the panel shows what the file
+    // says and the engine's own message names the trouble.
+    let far = STUDIO.replace("fps = 30\n#", "fps = 30\naudio_delay_ms = 5000\n#");
+    assert_ne!(far, STUDIO);
+    assert_eq!(read(&far).sound_delay_ms, 5000);
+    let config = StudioConfig::parse(&far, false).expect("it parses");
+    let refused = config.validate().expect_err("out of range").to_string();
+    assert!(
+        refused.contains("output: audio_delay_ms = 5000 is outside -500..=2000"),
+        "{refused}"
+    );
+    // No count of milliseconds at all: none, and the file does not load.
+    for value in ["12.5", "\"late\"", "99999999999"] {
+        let odd = far.replace(
+            "audio_delay_ms = 5000",
+            &format!("audio_delay_ms = {value}"),
+        );
+        assert_eq!(read(&odd).sound_delay_ms, 0, "{value}");
+        assert!(StudioConfig::parse(&odd, false).is_err(), "{value}");
+    }
 }

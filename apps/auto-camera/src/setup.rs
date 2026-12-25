@@ -67,8 +67,8 @@ use crate::show::disk::{SystemDisk, write_atomic};
 pub use edit::{current, current_settings, settings_text, studio_text};
 pub use machine::{detectors, list_audio_devices, list_cameras};
 pub use settings::{
-    AudioDevices, BITRATES, Detector, Detectors, Device, Output, RATES, SIZES, Settings, Sound,
-    Unlisted, hidden,
+    AudioDevices, BITRATES, Detector, Detectors, Device, Output, RATES, SIZES, SOUND_DELAYS,
+    Settings, Sound, Unlisted, hidden,
 };
 
 /// The example a new studio file starts from (see the module docs), which

@@ -84,7 +84,8 @@ loudness, integrated loudness over the session (gated at −70 LUFS and
 session's sample and 4× oversampled true peak. The output panel shows
 momentary and short-term as bars, integrated loudness and the true peak as
 numbers (amber above −1 dBTP), and "—" where there is no reading yet or
-the program is silent. A headless run reports the session's values in
+the program is silent. It reads what goes out, so a muted program (the
+header's Mute button) reads as silence. A headless run reports the session's values in
 `output.loudness` (`integrated_lufs`, `momentary_lufs`, `short_term_lufs`,
 `sample_peak_dbfs`, `true_peak_dbtp`, `null` without a reading, and the
 `seconds` of audio measured).
@@ -105,8 +106,8 @@ size and time at once, their SHA-256 from a background thread, so a
 start never waits for gigabytes of weights), which lines start every
 file again after a rotation, then what the studio did (sources and audio
 inputs starting, going offline and stopping, with the reason, detectors
-ready or failing, program changes, the output's lifecycle and the
-stream's connection), every line ffmpeg and the detector sidecar print on
+ready or failing, program changes, the output's lifecycle, a mute of
+the program's sound and the stream's connection), every line ffmpeg and the detector sidecar print on
 stderr (stream key redacted; a source decoder's repeats of one complaint
 are written at most once a minute, with a count), the sidecar's starts,
 losses and restarts, and the warnings and errors the app prints on stderr

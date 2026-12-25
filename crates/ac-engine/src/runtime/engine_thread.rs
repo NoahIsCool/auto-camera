@@ -158,6 +158,10 @@ impl Runtime {
                         .start(rtmp_url.clone(), record_path.clone(), audio)
                 }
                 EngineCommand::StopOutput => self.output.stop(),
+                EngineCommand::MuteProgram { muted } => {
+                    self.output.set_muted(*muted);
+                    Ok(CommandReply::Done)
+                }
                 other => self.core.apply(other),
             };
             if let Some(reply) = envelope.reply {

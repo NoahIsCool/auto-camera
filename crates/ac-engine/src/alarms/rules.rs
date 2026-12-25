@@ -98,6 +98,7 @@ pub(super) fn read(snap: &EngineSnapshot, session: &mut Option<Session>) -> Vec<
     recording(snap, &mut out);
     audio(snap, s, &mut out);
     unheard(snap, s, &mut out);
+    muted(snap, &mut out);
     out
 }
 
@@ -376,4 +377,21 @@ fn unheard(snap: &EngineSnapshot, s: &mut Session, out: &mut Vec<Read>) {
             )
         });
     push(out, AlarmCause::ProgramAudioUnheard, reading, message);
+}
+
+/// The operator's mute, for a session that carries sound: bad for as long
+/// as it lasts. A session without sound has nothing to mute and is not
+/// read.
+fn muted(snap: &EngineSnapshot, out: &mut Vec<Read>) {
+    if snap.output.audio.is_none() {
+        return;
+    }
+    let reading = if snap.output.muted {
+        Reading::Bad
+    } else {
+        Reading::Good
+    };
+    let message = "Program sound is muted: the stream and the recording get silence. \
+                   Press the red Muted button in the header to bring it back.";
+    push(out, AlarmCause::ProgramMuted, reading, message.into());
 }

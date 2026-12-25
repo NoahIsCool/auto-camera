@@ -9,7 +9,9 @@
 //! move and an operator learns where to look. Elapsed output time is the
 //! frames pushed at the output's frame rate, so it counts what went out,
 //! not wall time. The clock on the right is the studio's master media
-//! time, the clock the alarms are stamped with.
+//! time, the clock the alarms are stamped with. Beside the lamps sits the
+//! one control that is a lamp too, the Mute button of a studio with
+//! program sound (`super::sound`), red while the program is muted.
 //!
 //! Once the engine has stopped, a red banner across the central area
 //! says that nothing is going out ([`stopped_banner`]), so a dead engine
@@ -140,7 +142,8 @@ pub fn elapsed(frames: u64, fps: u32) -> Duration {
 /// What the header's buttons asked for on one frame.
 #[derive(Debug, Default)]
 pub struct Pressed {
-    /// Save show's command, if it was pressed.
+    /// The command of the button that was pressed, if one was: the Mute
+    /// button's or Save show's.
     pub command: Option<ac_engine::EngineCommand>,
     /// Sources was pressed: open the source picker.
     pub sources: bool,
@@ -158,8 +161,9 @@ pub const SOURCES_LIVE: &str = "Stop the output first: changing sources restarts
 pub const SETTINGS_LIVE: &str = "Stop the output first: changing settings restarts the studio";
 
 /// Draws the header for `snap`, under the window title `title`, for an
-/// output at `fps`, and returns what its buttons, Sources, Settings and
-/// Save show (at the left of the tally lamps), asked for. Sources and
+/// output at `fps`, and returns what its buttons, Sources, Settings, Save
+/// show and Mute (at the left of the tally lamps; Mute only in a studio
+/// with program sound, `super::sound`), asked for. Sources and
 /// Settings are off while the output is live, since applying either
 /// restarts the engine, and while the studio file cannot be changed from
 /// the window, which `locked` then gives the reason for (the demo studio);
@@ -191,7 +195,8 @@ pub fn show(
                 draw(ui, pill);
             }
             divider(ui);
-            pressed.command = super::save::button(ui);
+            let mute = super::sound::mute_button(ui, &snap.output);
+            pressed.command = mute.or(super::save::button(ui));
             let live = super::close_guard::output_live(snap);
             let restarting = |ui: &mut Ui, label: &str, does: &str, while_live: &str| {
                 ui.add_enabled(locked.is_none() && !live, egui::Button::new(label))

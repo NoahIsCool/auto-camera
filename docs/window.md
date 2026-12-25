@@ -33,7 +33,9 @@ mode, the transition) is back the next time the app starts.
   set of cameras.
 - **Settings…** sets where program sound comes from (the video's own
   sound, a soundboard or microphone picked from the audio inputs macOS
-  lists, an audio file, or none), the detector (none, OWLv2 or SAM 3.1; one
+  lists, an audio file, or none) and how much later than the picture it
+  is put ([Sound delay](configuration.md#sound-and-picture-in-step)), the
+  detector (none, OWLv2 or SAM 3.1; one
   this machine cannot run is greyed with the reason) and the output
   (picture size, frame rate, video bitrate, encoder, and the stream address
   and recording file, which are then remembered).
@@ -71,7 +73,10 @@ to make one and stops. Nothing ever falls back to the demo. The first run after 
 The window is always dark and set in Inter, laid out after broadcast
 switchers (vMix, ATEM Software Control, OBS) and sized for an operator
 sitting back from the screen. A header bar carries Sources…, Settings…,
-Save show and the tally lamps: the director's mode, ON AIR
+Save show, **Mute** (in a studio with program sound: one click fades the
+sound out of the stream and the recording, the button stays red and reads
+Muted until it is clicked again, and no key presses it) and the tally
+lamps: the director's mode, ON AIR
 (red while the stream is connected, amber while it connects, reconnects,
 stalls or is down) and REC, each with the time the output has run, and
 the studio clock; if the engine stops, a red banner says nothing is going
@@ -116,9 +121,10 @@ again by itself after 1 s, doubling to 30 s: the alarm then counts down
 and gives the attempt and the last error), the stream reconnecting,
 stalled (the ingest takes no packets) or down, a recording that stopped
 while the stream goes on (the disk is full, the drive is gone), a
-recording without audio (no audio track, or no source audio for 2 s), and
+recording without audio (no audio track, or no source audio for 2 s),
 program audio unheard (it connected, or came back, at another rate than
-the output was started with: restart the output). Most clear only once
+the output was started with: restart the output), and a muted program,
+for as long as the mute lasts. Most clear only once
 their cause has been gone for a while (a second for the picture and
 audio, five for drops and for a stream taking packets again),
 so they do not flicker; a failed output clears when the output starts

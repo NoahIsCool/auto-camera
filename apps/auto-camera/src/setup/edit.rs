@@ -16,7 +16,8 @@
 //! its own ([`sound`], [`detector`], [`output`]). [`current_settings`]
 //! reads all three and [`settings_text`] writes back only the sections
 //! whose value differs from what the file gives, so a panel that changed
-//! the frame rate rewrites one number and nothing else. The detector
+//! the frame rate rewrites one number and nothing else. The sound delay is
+//! one more number, a key of `[output]` written by itself. The detector
 //! section is two values: which detector, whose change replaces the
 //! `[detector]` table, and whether OWLv2 looks closer, whose change writes
 //! that table's `tiles` key and nothing else.
@@ -146,6 +147,7 @@ pub fn current_settings(text: &str, dir: &Path) -> Settings {
 fn settings_of(doc: &DocumentMut, dir: &Path) -> Settings {
     Settings {
         sound: sound::current(doc, dir),
+        sound_delay_ms: output::sound_delay(doc),
         detector: detector::current(doc),
         look_closer: detector::look_closer(doc),
         output: output::current(doc),
@@ -169,6 +171,9 @@ pub fn settings_text(
     }
     if settings.sound != now.sound {
         sound::write(&mut doc, &settings.sound, dir)?;
+    }
+    if settings.sound_delay_ms != now.sound_delay_ms {
+        output::set_sound_delay(&mut doc, settings.sound_delay_ms);
     }
     if settings.detector != now.detector {
         detector::write(&mut doc, settings.detector, dir, home)?;

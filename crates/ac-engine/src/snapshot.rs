@@ -432,6 +432,16 @@ pub struct OutputView {
     pub loudness: Option<LoudnessReading>,
     /// Program frames handed to the encoder this session.
     pub frames_pushed: u64,
+    /// Whether the program's sound is muted (spec M12): the encoder is
+    /// given silence in its place until the operator takes the mute back.
+    /// It is theirs, not a session's, so it holds across starts.
+    pub muted: bool,
+    /// The sound offset the output starts with (`output.audio_delay_ms`):
+    /// how many milliseconds later than the picture the sound is put.
+    pub audio_delay_ms: i32,
+    /// Whether the studio names a program sound (`output.audio_source`),
+    /// live session or not: without one there is nothing to mute or move.
+    pub has_sound: bool,
     /// Whether the machine is held awake for the session.
     pub keep_awake: KeepAwakeState,
 }

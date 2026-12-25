@@ -22,6 +22,15 @@
 //! `audio_source` is set. The check stays pure: the recording's folder is
 //! made and a free name for the file taken when the output starts (the
 //! readiness check, [`crate::readiness`], looks at both beforehand).
+//!
+//! # The sound offset
+//!
+//! `audio_delay_ms` (spec M12, the manual offset) is not the encoder's: the
+//! engine holds the sound or the picture back itself before either reaches
+//! the encoder ([`crate::output::delay`]). Its range, [`AUDIO_DELAY_MS`], is
+//! lopsided because the two sides cost differently: a second of held sound
+//! is a few hundred kilobytes, while every held picture is a whole program
+//! frame (8 MB at 1080p, so half a second at 30 fps is 124 MB).
 
 use std::path::PathBuf;
 
@@ -39,6 +48,12 @@ const STAND_IN_AUDIO: AudioFormat = AudioFormat {
     sample_rate: 48_000,
     channels: 2,
 };
+
+/// The sound offsets a studio may ask for, in milliseconds: the sound up
+/// to two seconds later than the picture (a camera that arrives over a
+/// network), or the picture up to half a second later than the sound; see
+/// the module docs.
+pub const AUDIO_DELAY_MS: std::ops::RangeInclusive<i32> = -500..=2000;
 
 /// Which H.264 encoder to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -101,6 +116,12 @@ pub struct OutputSettings {
     pub audio_source: Option<String>,
     /// AAC bitrate in kbit/s, `32..=512`.
     pub audio_bitrate_kbps: u32,
+    /// How much later than the picture the program's sound is put, in
+    /// milliseconds, within [`AUDIO_DELAY_MS`]; a negative value puts the
+    /// picture later instead. For a soundboard that is heard before the
+    /// cameras show the same moment, or the other way round. It takes
+    /// effect when the output starts ([`crate::output::delay`]).
+    pub audio_delay_ms: i32,
 }
 
 impl Default for OutputSettings {
@@ -117,6 +138,7 @@ impl Default for OutputSettings {
             record_path: None,
             audio_source: None,
             audio_bitrate_kbps: 160,
+            audio_delay_ms: 0,
         }
     }
 }
@@ -140,11 +162,21 @@ impl OutputSettings {
             (None, None) => Some(PathBuf::from(STAND_IN_RECORDING)),
             (_, path) => path,
         };
-        self.to_output_config(rtmp_url, record_path, Some(STAND_IN_AUDIO))
+        let mut problems: Vec<String> = self
+            .to_output_config(rtmp_url, record_path, Some(STAND_IN_AUDIO))
             .problems()
             .into_iter()
             .map(|p| format!("output: {p}"))
-            .collect()
+            .collect();
+        if !AUDIO_DELAY_MS.contains(&self.audio_delay_ms) {
+            problems.push(format!(
+                "output: audio_delay_ms = {} is outside {}..={}",
+                self.audio_delay_ms,
+                AUDIO_DELAY_MS.start(),
+                AUDIO_DELAY_MS.end()
+            ));
+        }
+        problems
     }
 
     /// The encoder config for one output session.
