@@ -149,11 +149,23 @@ fn a_person_who_walks_is_on_air_as_much_as_one_who_stands() {
     assert_eq!(walker + stander + wide, ticks);
     // The wide opens the show and is not needed again.
     assert!(wide < ticks / 10, "{on_air:?}");
-    // The two people share the rest evenly, to within one shot's length.
-    let shot = (8.5 * FPS) as usize;
-    assert!(walker.abs_diff(stander) <= shot, "{on_air:?}");
-    // All four of their shots were on air, several times each, taken in
-    // turn: no shot comes round again before the other three have.
+    // The two people share the rest turn about: wherever in a round the
+    // run ends, neither has had more than one turn more than the other,
+    // and the walker has at least two fifths of the time the two of them
+    // are on air (with the old score the walker had next to none).
+    let subject_takes: Vec<&ShotId> = takes.iter().filter(|s| subject_of(s).is_some()).collect();
+    let turns = |subject: u32| {
+        subject_takes
+            .iter()
+            .filter(|s| subject_of(s) == Some(subject))
+            .count()
+    };
+    assert!(turns(1).abs_diff(turns(2)) <= 1, "{takes:?}");
+    assert!(walker * 5 >= (walker + stander) * 2, "{on_air:?}");
+    // All four of their shots were on air, several times each (a shot
+    // stays eight seconds in the music profile), taken in turn: no shot
+    // comes round again before the other three have.
+    let shot = (8.0 * FPS) as usize;
     assert_eq!(on_air.len(), 5, "{on_air:?}");
     assert!(
         on_air
@@ -161,7 +173,6 @@ fn a_person_who_walks_is_on_air_as_much_as_one_who_stands() {
             .all(|(id, n)| subject_of(id).is_none() || *n > 2 * shot),
         "{on_air:?}"
     );
-    let subject_takes: Vec<&ShotId> = takes.iter().filter(|s| subject_of(s).is_some()).collect();
     assert!(subject_takes.len() >= 12, "{takes:?}");
     for round in subject_takes.windows(4) {
         let mut distinct = round.to_vec();
@@ -179,13 +190,10 @@ fn a_person_who_walks_is_on_air_as_much_as_one_who_stands() {
     );
     assert!(lagging * 2 > walker_on_air, "{lagging} of {walker_on_air}");
     // Takes of a camera on the move wait their half second, no more.
-    let walker_takes = subject_takes
-        .iter()
-        .filter(|s| subject_of(s) == Some(1))
-        .count();
     assert!(
-        waited > 0 && waited <= walker_takes * 15,
-        "{waited} for {walker_takes}"
+        waited > 0 && waited <= turns(1) * 15,
+        "{waited} for {}",
+        turns(1)
     );
 }
 
