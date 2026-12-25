@@ -1,9 +1,10 @@
-//! The per-tick trace record: what it says about a tick, that equal
+//! The per-tick trace record: what it says about a tick (the director's
+//! decision and the quality it saw of every shot included), that equal
 //! inputs give byte-identical traces, and that a studio starting on its
 //! wide scores no loss on program while its source starts.
 
 use ac_eval::TraceRecord;
-use ac_eval::trace::TransitionTrace;
+use ac_eval::trace::{DirectorTrace, TransitionTrace};
 use ac_switcher::{Transition, TransitionKind};
 
 use super::*;
@@ -119,8 +120,8 @@ fn a_record_describes_the_tick_just_run() {
     assert_eq!(ids, snap_ids);
     for (t, v) in r.shots.iter().zip(&snap.shots) {
         assert_eq!(
-            (&t.source, t.subject, t.crop),
-            (&v.source, v.subject, v.crop)
+            (&t.source, t.subject, t.crop, t.quality),
+            (&v.source, v.subject, v.crop, Some(v.quality))
         );
     }
     let wide = &r.shots[0];
@@ -141,6 +142,110 @@ fn a_record_describes_the_tick_just_run() {
     assert_eq!(r.switcher.program, Some(shot("cam/wide")));
     assert_eq!(r.switcher.preview, Some(shot("cam/1/medium")));
     assert_eq!(r.switcher.transition, None);
+    // This studio's director is off, and the record says so.
+    let off = DirectorTrace {
+        suggestion: None,
+        reason: "off".into(),
+        about: None,
+        take: None,
+    };
+    assert_eq!(r.director, Some(off));
+}
+
+/// The kinds of reason that come with a take.
+const TAKING: [&str; 4] = ["nothing_on_air", "fallback", "better", "max_dwell"];
+
+#[test]
+fn a_record_carries_the_directors_decision_of_its_tick() {
+    let mut c = config(2);
+    c.director.mode = DirectorMode::Auto;
+    c.director.profile = ContentProfile::Music;
+    let mut rig = Rig::new(c);
+    let mut records = Vec::new();
+    for _ in 0..900 {
+        rig.step();
+        let r = rig.core.trace_record();
+        let decision = rig.core.decision();
+        let d = r.director.as_ref().expect("the core records its decision");
+        assert_eq!(d.suggestion, decision.suggestion);
+        assert_eq!(d.reason, decision.reason.kind());
+        assert_eq!(d.about.as_ref(), decision.reason.about());
+        assert_eq!(d.take.as_ref(), decision.take.as_ref().map(|t| &t.shot));
+        // The qualities are the ones the director went by, which the
+        // snapshot shows too.
+        let snap = rig.snapshot();
+        let seen: Vec<Option<f32>> = r.shots.iter().map(|s| s.quality).collect();
+        let shown: Vec<Option<f32>> = snap.shots.iter().map(|s| Some(s.quality)).collect();
+        assert_eq!(seen, shown, "tick {}", r.tick);
+        // And the line reads back to the record and writes back the same.
+        let line = r.to_json_line();
+        let back = TraceRecord::from_json_line(&line).unwrap();
+        assert_eq!(back, r, "tick {}", r.tick);
+        assert_eq!(back.to_json_line(), line, "tick {}", r.tick);
+        records.push(r);
+    }
+    let decisions: Vec<&DirectorTrace> =
+        records.iter().filter_map(|r| r.director.as_ref()).collect();
+    // Every take the engine counted is in the trace, on its tick: a take
+    // is of the tick's suggestion, for a reason that takes, and in music
+    // it is a cut, so its shot is on program in the same record.
+    let takes = records
+        .iter()
+        .filter(|r| r.director.as_ref().unwrap().take.is_some());
+    assert_eq!(takes.clone().count() as u64, rig.snapshot().director.takes);
+    assert!(
+        takes.clone().count() >= 3,
+        "{} takes",
+        takes.clone().count()
+    );
+    for r in takes {
+        let d = r.director.as_ref().unwrap();
+        assert_eq!(d.take, d.suggestion, "tick {}", r.tick);
+        assert!(
+            TAKING.contains(&d.reason.as_str()),
+            "tick {}: {}",
+            r.tick,
+            d.reason
+        );
+        assert_eq!(r.switcher.program, d.take, "tick {}", r.tick);
+    }
+    // No one else switched: program changes on the ticks of takes only,
+    // and a reason that takes is given with a take only.
+    for w in records.windows(2) {
+        let d = w[1].director.as_ref().unwrap();
+        if w[0].switcher.program != w[1].switcher.program {
+            assert_eq!(d.take, w[1].switcher.program, "tick {}", w[1].tick);
+        }
+        assert_eq!(
+            TAKING.contains(&d.reason.as_str()),
+            d.take.is_some(),
+            "tick {}",
+            w[1].tick
+        );
+    }
+    // A reason names a shot only where it holds the suggestion against
+    // one, and then a listed shot other than the suggestion.
+    for (r, d) in records.iter().zip(&decisions) {
+        assert_eq!(d.about.is_some(), d.reason == "holding", "tick {}", r.tick);
+        if let Some(about) = &d.about {
+            assert!(r.shots.iter().any(|s| s.id == *about), "tick {}", r.tick);
+            assert_ne!(Some(about), d.suggestion.as_ref(), "tick {}", r.tick);
+        }
+    }
+    // The run is worth reading: the director waited, took at the longest
+    // dwell and judged shots of different quality.
+    let kinds: std::collections::BTreeSet<&str> =
+        decisions.iter().map(|d| d.reason.as_str()).collect();
+    for kind in ["nothing_on_air", "min_dwell", "max_dwell"] {
+        assert!(kinds.contains(kind), "{kind} is not among {kinds:?}");
+    }
+    let qualities: std::collections::BTreeSet<u32> = records
+        .iter()
+        .flat_map(|r| &r.shots)
+        .filter_map(|s| s.quality)
+        .map(f32::to_bits)
+        .collect();
+    assert!(qualities.len() > 2, "{} qualities", qualities.len());
 }
 
 #[test]
@@ -154,6 +259,12 @@ fn a_record_before_the_first_tick_is_tick_zero() {
     assert_eq!(ids, [&shot("cam/wide")]);
     assert_eq!(r.shots[0].target, Some(r.shots[0].crop));
     assert_eq!((&r.switcher.program, &r.switcher.preview), (&None, &None));
+    // The director has decided nothing yet.
+    let d = r.director.expect("the core records its decision");
+    assert_eq!(
+        (d.suggestion, d.reason.as_str(), d.take),
+        (None, "off", None)
+    );
 }
 
 /// The transition of every tick while `rig` runs `ticks` ticks.

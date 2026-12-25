@@ -24,9 +24,18 @@
 //!   used it) and its subjects in ascending id, with box and track state;
 //! * `shots`, in display order: each shot's source, subject, target and
 //!   crop. The target is `null` while the subject is lost, because the
-//!   framer then holds with nothing to aim at; a wide's target is its crop;
+//!   framer then holds with nothing to aim at; a wide's target is its crop.
+//!   `quality` is how good a picture the engine judged the shot to be on
+//!   the tick, the number its director went by;
 //! * `switcher`: the program and preview shots and, while a transition
-//!   runs, how far it has got, as program draws it.
+//!   runs, how far it has got, as program draws it;
+//! * `director`: what the auto-director decided on the tick: the shot it
+//!   suggests, the kind of its reason, the shot that reason is about
+//!   where it names one, and the shot it asked to take, if any. With it a
+//!   file says not only what went on air but why.
+//!
+//! `quality` and `director` were added after the first traces were
+//! written: a file without them reads back with `None` in their place.
 //!
 //! Boxes, targets and crops are in normalized source coordinates (`x`, `y`,
 //! `w`, `h`), as everywhere in the engine.
@@ -51,10 +60,11 @@
 //!     "subjects": [{ "id": 1, "query": "person", "bbox": { "x": 0.2, "y": 0.3, "w": 0.1, "h": 0.4 }, "state": "tracking" }]
 //!   }],
 //!   "shots": [
-//!     { "id": "stage/wide", "source": "stage", "subject": null, "target": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 }, "crop": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 } },
-//!     { "id": "stage/1/medium", "source": "stage", "subject": 1, "target": { "x": 0.1, "y": 0.25, "w": 0.4, "h": 0.4 }, "crop": { "x": 0.11, "y": 0.25, "w": 0.41, "h": 0.41 } }
+//!     { "id": "stage/wide", "source": "stage", "subject": null, "target": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 }, "crop": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 }, "quality": 1.0 },
+//!     { "id": "stage/1/medium", "source": "stage", "subject": 1, "target": { "x": 0.1, "y": 0.25, "w": 0.4, "h": 0.4 }, "crop": { "x": 0.11, "y": 0.25, "w": 0.41, "h": 0.41 }, "quality": 0.9 }
 //!   ],
-//!   "switcher": { "program": "stage/wide", "preview": "stage/1/medium", "transition": { "base": "stage/wide", "overlay": 0.25, "dip": 0.0 } }
+//!   "switcher": { "program": "stage/wide", "preview": "stage/1/medium", "transition": { "base": "stage/wide", "overlay": 0.25, "dip": 0.0 } },
+//!   "director": { "suggestion": "stage/1/medium", "reason": "transition_in_progress", "about": null, "take": null }
 //! }
 //! ```
 //!
@@ -73,7 +83,11 @@
 //!   so fields can be added within a version; removing, renaming or
 //!   changing the meaning of one needs a new version.
 //! * A non-finite number is written as `null` (serde_json's rule) and then
-//!   does not read back; the engine's boxes and crops are always finite.
+//!   does not read back as it was; the engine's boxes, crops and qualities
+//!   are always finite.
+//! * A field that is absent in older files (`quality`, `director`) is left
+//!   out when it is `None`, so such a file read and written again is
+//!   unchanged too.
 
 use std::fmt;
 use std::time::Duration;
@@ -111,6 +125,10 @@ pub struct TraceRecord {
     pub shots: Vec<ShotTrace>,
     /// Preview, program and the running transition.
     pub switcher: SwitcherTrace,
+    /// What the auto-director decided on this tick; `None` in a file
+    /// written before decisions were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub director: Option<DirectorTrace>,
 }
 
 /// One source on one tick.
@@ -162,6 +180,11 @@ pub struct ShotTrace {
     pub target: Option<Rect>,
     /// The crop actually drawn, after smoothing.
     pub crop: Rect,
+    /// How good a picture the shot is on this tick, in `0..=1`: the
+    /// quality the engine gave its director for the shot. `None` in a file
+    /// written before qualities were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<f32>,
 }
 
 /// The switcher on one tick.
@@ -173,6 +196,25 @@ pub struct SwitcherTrace {
     pub preview: Option<ShotId>,
     /// The running transition; `None` between transitions.
     pub transition: Option<TransitionTrace>,
+}
+
+/// The auto-director's decision on one tick.
+///
+/// The reason is recorded by its kind, a short name that stays the same
+/// from tick to tick (`best`, `holding`, `min_dwell`, `max_dwell`, ...),
+/// and not as the operator's sentence, which counts seconds down. The
+/// names are the engine's; this crate only carries them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorTrace {
+    /// The shot it suggests for preview; `None` when it has none.
+    pub suggestion: Option<ShotId>,
+    /// The kind of its reason.
+    pub reason: String,
+    /// The shot the reason is about, for a reason that names one (the
+    /// shot that is about to replace the suggestion, say).
+    pub about: Option<ShotId>,
+    /// The shot it asked the switcher to take on this tick.
+    pub take: Option<ShotId>,
 }
 
 /// How far a running transition has got, as program draws it.

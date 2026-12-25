@@ -38,6 +38,7 @@ fn record(tick: u64) -> TraceRecord {
             preview: None,
             transition: None,
         },
+        director: None,
     }
 }
 

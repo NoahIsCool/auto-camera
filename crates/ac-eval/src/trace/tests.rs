@@ -4,7 +4,9 @@
 use super::*;
 
 /// A record with every kind of value: a frame and none, a tracking and a
-/// lost subject, a wide, a framed and a held shot, and a running mix.
+/// lost subject, a wide, a framed and a held shot with their qualities,
+/// a running mix, and a decision of the director with a reason that names
+/// a shot.
 pub(super) fn record() -> TraceRecord {
     let cam = SourceId("cam".into());
     TraceRecord {
@@ -52,6 +54,7 @@ pub(super) fn record() -> TraceRecord {
                 subject: None,
                 target: Some(Rect::FULL),
                 crop: Rect::FULL,
+                quality: Some(1.0),
             },
             ShotTrace {
                 id: ShotId("cam/1/medium".into()),
@@ -59,6 +62,9 @@ pub(super) fn record() -> TraceRecord {
                 subject: Some(SubjectId(1)),
                 target: Some(Rect::new(0.05, 0.1, 0.4, 0.4)),
                 crop: Rect::new(0.050_000_000_000_000_01, 0.1, 0.41, 0.41),
+                // Not exactly representable either, and a third of the
+                // digits of a box's numbers.
+                quality: Some(0.9),
             },
             ShotTrace {
                 id: ShotId("cam/4/full".into()),
@@ -66,6 +72,7 @@ pub(super) fn record() -> TraceRecord {
                 subject: Some(SubjectId(4)),
                 target: None,
                 crop: Rect::new(0.5, 0.4, 0.4, 0.4),
+                quality: Some(1.0 / 3.0),
             },
         ],
         switcher: SwitcherTrace {
@@ -77,6 +84,12 @@ pub(super) fn record() -> TraceRecord {
                 dip: 0.0,
             }),
         },
+        director: Some(DirectorTrace {
+            suggestion: Some(ShotId("cam/1/medium".into())),
+            reason: "holding".into(),
+            about: Some(ShotId("cam/4/full".into())),
+            take: None,
+        }),
     }
 }
 
@@ -98,6 +111,83 @@ fn a_record_survives_a_json_round_trip() {
         ..r
     };
     assert_eq!(TraceRecord::from_json_line(&idle.to_json_line()), Ok(idle));
+}
+
+#[test]
+fn a_decision_and_the_qualities_survive_the_round_trip() {
+    let mut r = record();
+    // A take, a reason about no shot, and no suggestion at all.
+    for (suggestion, reason, about, take) in [
+        (
+            Some("cam/1/medium"),
+            "max_dwell",
+            None,
+            Some("cam/1/medium"),
+        ),
+        (Some("cam/wide"), "holding", Some("cam/1/medium"), None),
+        (None, "no_candidate", None, None),
+    ] {
+        let shot = |id: Option<&str>| id.map(|id| ShotId(id.into()));
+        r.director = Some(DirectorTrace {
+            suggestion: shot(suggestion),
+            reason: reason.into(),
+            about: shot(about),
+            take: shot(take),
+        });
+        let line = r.to_json_line();
+        assert_eq!(TraceRecord::from_json_line(&line), Ok(r.clone()));
+        assert_eq!(
+            TraceRecord::from_json_line(&line).unwrap().to_json_line(),
+            line
+        );
+    }
+    // Every quality a shot can have reads back as the very same number.
+    for quality in [
+        0.0,
+        0.3,
+        0.75,
+        0.999_999_94,
+        1.0,
+        f32::MIN_POSITIVE,
+        1.0 / 7.0,
+    ] {
+        r.shots[1].quality = Some(quality);
+        let back = TraceRecord::from_json_line(&r.to_json_line()).unwrap();
+        assert_eq!(back.shots[1].quality, Some(quality));
+    }
+    // The decision is the record's last field and the quality a shot's.
+    let line = record().to_json_line();
+    assert!(line.contains(r#""crop":{"x":0.5,"y":0.4,"w":0.4,"h":0.4},"quality":0.33333334}"#));
+    let decision = concat!(
+        r#","director":{"suggestion":"cam/1/medium","reason":"holding","#,
+        r#""about":"cam/4/full","take":null}}"#,
+        "\n"
+    );
+    assert!(line.ends_with(decision), "{line}");
+}
+
+#[test]
+fn a_file_from_before_decisions_and_qualities_reads_and_writes_back_unchanged() {
+    // What the engine wrote before: no `quality` in a shot's entry and no
+    // `director` in the record.
+    let mut old = record();
+    old.director = None;
+    for shot in &mut old.shots {
+        shot.quality = None;
+    }
+    let line = old.to_json_line();
+    assert!(
+        !line.contains("quality") && !line.contains("director"),
+        "{line}"
+    );
+    let back = TraceRecord::from_json_line(&line).unwrap();
+    assert_eq!(back, old);
+    assert_eq!(back.to_json_line(), line);
+    // A record may have the one without the other.
+    old.shots[0].quality = Some(1.0);
+    let mixed = old.to_json_line();
+    assert_eq!(mixed.matches("\"quality\"").count(), 1, "{mixed}");
+    assert_eq!(TraceRecord::from_json_line(&mixed), Ok(old));
 }
 
 #[test]

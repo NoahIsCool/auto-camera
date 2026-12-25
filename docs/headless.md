@@ -74,8 +74,11 @@ Each line has the tick number and its PTS (`tick`, `pts_ns`), whether it
 started late and how many ticks were skipped before it (`late`,
 `skipped`), each source's newest frame and its subjects with box and track
 state, each shot's `target` (the ideal crop for its subject's box, `null`
-while the subject is lost) and its `crop` (where the smoothing actually
-drew it), and the program, preview and running transition. The schema is
+while the subject is lost), its `crop` (where the smoothing actually
+drew it) and its `quality` (how good a picture the director took it for),
+the program, preview and running transition, and the director's decision
+(`director`: its suggestion, the kind of its reason such as `min_dwell` or
+`max_dwell`, and the shot it took, if any). The schema is
 `ac_eval::TraceRecord`; its docs show a full record. The line count equals
 the summary's `ticks`, which the summary's `trace` repeats (`records`, with
 `missing` for ticks a writer that fell over half a minute behind had to

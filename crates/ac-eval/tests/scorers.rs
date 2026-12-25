@@ -80,6 +80,7 @@ fn segment_text(labels: &LabelFile, frames: Range<u64>, rebased: bool) -> String
                 subject,
                 target: Some(crop),
                 crop,
+                quality: None,
             };
             let program = if frame < 15 {
                 "stage/wide"
@@ -106,6 +107,7 @@ fn segment_text(labels: &LabelFile, frames: Range<u64>, rebased: bool) -> String
                     preview: None,
                     transition: None,
                 },
+                director: None,
             }
             .to_json_line()
         })

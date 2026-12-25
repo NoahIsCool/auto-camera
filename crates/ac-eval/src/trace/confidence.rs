@@ -52,7 +52,9 @@ use std::time::Duration;
 use ac_core::{SourceId, SubjectId};
 use serde::{Deserialize, Serialize};
 
-use super::{FrameTag, ShotTrace, SubjectTrace, SwitcherTrace, TraceError, TraceRecord, nanos};
+use super::{
+    DirectorTrace, FrameTag, ShotTrace, SubjectTrace, SwitcherTrace, TraceError, TraceRecord, nanos,
+};
 
 /// The fast tracker's confidence in the subjects of a trace, by tick,
 /// source and subject; see the module docs. Empty for a trace that does
@@ -129,6 +131,9 @@ struct RecordOut<'a> {
     shots: &'a [ShotTrace],
     /// [`TraceRecord::switcher`].
     switcher: &'a SwitcherTrace,
+    /// [`TraceRecord::director`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    director: Option<&'a DirectorTrace>,
 }
 
 /// A [`SourceTrace`](super::SourceTrace) as it is written with
@@ -186,6 +191,7 @@ impl TraceRecord {
             sources,
             shots: &self.shots,
             switcher: &self.switcher,
+            director: self.director.as_ref(),
         };
         // The record's own fields, which always serialize, and finite
         // numbers.

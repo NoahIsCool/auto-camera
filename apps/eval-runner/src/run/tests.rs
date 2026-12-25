@@ -4,6 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use ac_core::TrackState;
+use ac_director::ContentProfile;
 use ac_engine::config::{DetectorSettings, QuerySettings};
 use ac_eval::trace::{TraceRecord, parse_confidences, parse_trace};
 use ac_sources::SourceConfig;
@@ -110,6 +111,65 @@ fn a_live_run_traces_every_tick_on_simulated_time() {
     let passes = parse_pass_log(&out.log).unwrap();
     assert_eq!(passes.len() as u64, s.applied);
     assert_eq!(out.report.logged, s.applied);
+}
+
+#[test]
+fn with_the_director_on_auto_the_trace_says_why_each_shot_went_on_air() {
+    let mut config = studio(30.0);
+    config.director.mode = DirectorMode::Auto;
+    config.director.profile = ContentProfile::Music;
+    let out = run(&config, &Detections::Live, &seconds(20.0));
+    let records = parse_trace(&out.trace).unwrap();
+    assert_eq!(records.len(), 600);
+    // No operator took a wide here: the first shot on program is the
+    // director's, taken because nothing was on air.
+    let first = records
+        .iter()
+        .find(|r| r.switcher.program.is_some())
+        .expect("something went on air");
+    let d = first.director.as_ref().expect("the trace has the decision");
+    assert_eq!(d.reason, "nothing_on_air");
+    assert_eq!(d.take, first.switcher.program);
+    // Every change of program after it is a take in the same line, with
+    // the director's reason for it (music cuts).
+    let mut reasons = Vec::new();
+    for w in records.windows(2) {
+        if w[0].switcher.program == w[1].switcher.program || w[0].switcher.program.is_none() {
+            continue;
+        }
+        let d = w[1].director.as_ref().expect("the trace has the decision");
+        assert_eq!(d.take, w[1].switcher.program, "tick {}", w[1].tick);
+        assert_eq!(d.take, d.suggestion, "tick {}", w[1].tick);
+        if d.reason == "fallback" {
+            // The line shows the cause too: the shot that was on air is
+            // a poor picture on this tick, or no longer listed.
+            let was = w[0].switcher.program.as_ref();
+            let now = w[1].shots.iter().find(|s| Some(&s.id) == was);
+            let quality = now.and_then(|s| s.quality);
+            assert!(quality.is_none_or(|q| q < 0.3), "tick {}", w[1].tick);
+        }
+        reasons.push(d.reason.as_str());
+    }
+    assert!(reasons.len() >= 2, "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .all(|r| ["better", "max_dwell", "fallback"].contains(r)),
+        "{reasons:?}"
+    );
+    // Between takes it says what it waits for, and every shot has the
+    // quality the director went by.
+    assert!(records.iter().any(|r| {
+        let d = r.director.as_ref().unwrap();
+        d.reason == "min_dwell" && d.take.is_none()
+    }));
+    let shots = records.iter().flat_map(|r| &r.shots);
+    assert!(
+        shots
+            .clone()
+            .all(|s| s.quality.is_some_and(|q| (0.0..=1.0).contains(&q)))
+    );
+    assert!(shots.clone().any(|s| s.quality == Some(1.0)));
 }
 
 #[test]
