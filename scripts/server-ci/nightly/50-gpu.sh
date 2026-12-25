@@ -12,7 +12,11 @@ grep -q '^cuda = ' crates/ac-vision/Cargo.toml || { echo "no cuda feature here; 
 # tier is skipped (pass) and says so. A card that cannot be asked counts as
 # busy.
 command -v nvidia-smi > /dev/null 2>&1 || { echo "no nvidia-smi here; skipped"; exit 0; }
-busy=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2> /dev/null | grep -c '[0-9]')
+# A desktop's own clients (a terminal, a browser's GPU process) are always
+# listed with a hundred MiB or so each; only a process holding
+# AC_GPU_BUSY_MB (default 1000) or more counts as other work.
+busy=$(nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits 2> /dev/null \
+  | awk -v min="${AC_GPU_BUSY_MB:-1000}" '$1 + 0 >= min { n++ } END { print n + 0 }')
 free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2> /dev/null | head -n 1 | tr -dc '0-9')
 if [ "$busy" -gt 0 ] || [ "${free:-0}" -lt "${AC_GPU_MIN_FREE_MB:-6000}" ]; then
   echo "the GPU is in use ($busy compute processes, ${free:-unknown} MiB free); skipped"

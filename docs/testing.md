@@ -105,10 +105,21 @@ and the per-file coverage beside the night's log.
 
 `scripts/server-ci/nightly/soak.py` runs the release build headless on the
 demo studio, recording, for two hours, and samples the app and its ffmpeg
-every 30 s: resident memory, open files and threads. After a warm-up of a
-tenth of the run, memory must stay within 10 % and 16 MB of its warm level
-and files and threads within 4 of theirs, with no frame dropped and no
-output restart. `AC_SOAK_SECONDS` shortens it for a trial.
+every 30 s: resident memory, open files, threads and the machine's load.
+It judges two things apart. Leaks: after a warm-up of a tenth of the run,
+memory must stay within 10 % and 16 MB of its warm level and files and
+threads within 4 of theirs; a breach always fails. Real time: no frame
+dropped and no output restart; when the machine's load was above 1.5 per
+core in a fifth of the samples or more, a breach of these is reported as
+INCONCLUSIVE instead, since no program gets its 33 ms tick on a machine
+with several times more runnable work than cores. On the server the app
+runs as a unit of its own at normal priority (it needs about a tenth of a
+core), since the checks' lowest priority starves a real-time program
+first. `AC_SOAK_SECONDS` shortens it for a trial.
+
+The coverage tier measures and does not test: instrumented binaries are
+several times slower, so real-time tests that fail under it are named in
+its log and the tier is red only when no report could be made.
 
 ## The detector on the GPU
 

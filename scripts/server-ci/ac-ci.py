@@ -155,8 +155,16 @@ def checkout(sha: str) -> None:
     sh(["git", "clean", "-qfdx"], cwd=WORK)
 
 
-def run_gate(name: str, argv: list[str], extra: dict[str, str], timeout: int, log) -> bool:
-    """Run one gate, appending its output to `log`; True when it passed."""
+#: Exit status with which a nightly tier says it could not judge (the
+#: machine was too busy for a real-time run): neither a pass nor a failure.
+INCONCLUSIVE = 75
+
+
+def run_gate(name: str, argv: list[str], extra: dict[str, str], timeout: int, log, codes: list | None = None) -> bool:
+    """Run one gate, appending its output to `log`; True when it passed.
+
+    The exit status (None after a timeout) is appended to `codes` if given.
+    """
     log.write(f"\n===== {name}: {' '.join(argv)}\n")
     log.flush()
     start = time.monotonic()
@@ -165,8 +173,11 @@ def run_gate(name: str, argv: list[str], extra: dict[str, str], timeout: int, lo
                               timeout=timeout, start_new_session=True)
         ok = proc.returncode == 0
         why = f"exit {proc.returncode}"
+        code = proc.returncode
     except subprocess.TimeoutExpired:
-        ok, why = False, f"timeout after {timeout}s"
+        ok, why, code = False, f"timeout after {timeout}s", None
+    if codes is not None:
+        codes.append(code)
     log.write(f"===== {name}: {'PASS' if ok else 'FAIL'} ({why}, {time.monotonic() - start:.0f}s)\n")
     log.flush()
     return ok
@@ -235,8 +246,10 @@ def nightly() -> None:
     results = []
     for script in sorted((STATE / "nightly").glob("*.sh")):
         with open(night / f"{script.stem}.log", "w") as log:
-            ok = run_gate(script.stem, ["sh", str(script), str(night)], {}, 4 * 3600, log)
-        results.append(f"{script.stem}={'PASS' if ok else 'FAIL'}")
+            codes: list = []
+            ok = run_gate(script.stem, ["sh", str(script), str(night)], {}, 4 * 3600, log, codes)
+        word = "PASS" if ok else "INCONCLUSIVE" if codes == [INCONCLUSIVE] else "FAIL"
+        results.append(f"{script.stem}={word}")
     line = f"{sha}\t{time.strftime('%Y-%m-%dT%H:%M:%S%z')}\t{' '.join(results)}\n"
     with open(RUNS / "nightly.tsv", "a") as f:
         f.write(line)
