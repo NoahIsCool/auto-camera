@@ -701,13 +701,35 @@ fn destinations_are_stored_and_cleared_without_losing_their_comments() {
     });
     let line = "output = { fps = 30, width = 1280, record_path = \"show.mp4\" }\n";
     assert!(out.starts_with(line), "{out}");
-    // Written as closely as the operator wrote it, it stays so.
-    let close = format!("output = {{fps = 30}}\n{bare}");
-    let out = write(&close, |s| s.output.width = 1280);
-    assert!(
-        out.starts_with("output = {fps = 30, width = 1280 }\n"),
-        "{out}"
+    // Written as closely as the operator wrote it, it stays so: what
+    // stood before the closing brace stands there still, and a key that
+    // was not written keeps its spacing.
+    for (was, is) in [
+        ("{fps = 30}", "{fps = 30, width = 1280}"),
+        ("{ fps = 30  }", "{ fps = 30, width = 1280  }"),
+        (
+            "{ height = 720 , fps = 30 }",
+            "{ height = 720 , fps = 30, width = 1280 }",
+        ),
+        ("{}", "{ width = 1280 }"),
+    ] {
+        let out = write(&format!("output = {was}\n{bare}"), |s| {
+            s.output.width = 1280
+        });
+        assert_eq!(out, format!("output = {is}\n{bare}"), "{was}");
+    }
+    // A key that is there is changed where it stands, also the last one.
+    let spaced = format!("output = {{ height = 720 , fps = 30  }}\n{bare}");
+    let out = write(&spaced, |s| s.output.fps = 50);
+    assert_eq!(
+        out,
+        format!("output = {{ height = 720 , fps = 50  }}\n{bare}")
     );
+    // Braces around several lines keep their lines, the last brace its own.
+    let lines = format!("output = {{\n  fps = 30,\n  height = 720\n}}\n{bare}");
+    let out = write(&lines, |s| s.output.width = 1280);
+    let after = "output = {\n  fps = 30,\n  height = 720, width = 1280\n}\n";
+    assert_eq!(out, format!("{after}{bare}"));
 }
 
 #[test]

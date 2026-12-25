@@ -26,7 +26,9 @@
 //!
 //! * An untouched form gives back the delay it opened on, even one outside
 //!   the range (a studio file written by hand): showing the form does not
-//!   change it, and it is the engine's to refuse.
+//!   change it, and it is the engine's to refuse. Putting the cursor in
+//!   the field is touching it: the field reads its text again when the
+//!   cursor leaves and holds that number to the range, in plain sight.
 //! * A delay the operator set is within [`SOUND_DELAYS`].
 //! * No label tells the operator to edit a file.
 

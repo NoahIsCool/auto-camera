@@ -9,7 +9,7 @@ use ac_core::{Rect, ShotId, SourceId};
 use ac_media::VideoFrame;
 use ac_switcher::Output;
 
-use super::{Compositor, TILE_GENERATIONS};
+use super::{Compositor, PROGRAM_POOL, TILE_GENERATIONS};
 use crate::{CompositorConfig, CompositorError, Layer, LayerIssue, Layers};
 
 /// A shot id.
@@ -404,6 +404,62 @@ fn released_program_buffers_are_reused() {
     let third = c.render(&program("a"), &layers, Duration::ZERO).frame;
     assert_eq!(third.data.as_ptr(), ptr);
     assert_eq!(&*held.data, &*third.data);
+}
+
+/// Renders `renders` program frames of `c` while the newest `held` are
+/// held back, as a picture delay holds them, and returns how many buffers
+/// were allocated for the last `counted` of them.
+fn allocated_while_holding(c: &mut Compositor, held: usize, renders: usize, counted: usize) -> u64 {
+    let src = pattern(16, 9);
+    let layers = Layers::from([(id("a"), Layer::new(&src, Rect::FULL))]);
+    let mut line = std::collections::VecDeque::new();
+    let mut before = 0;
+    for n in 0..renders {
+        if n + counted == renders {
+            before = c.program_allocations();
+        }
+        let frame = c.render(&program("a"), &layers, Duration::ZERO).frame;
+        line.push_back(frame);
+        if line.len() > held {
+            line.pop_front();
+        }
+    }
+    c.program_allocations() - before
+}
+
+#[test]
+fn program_frames_a_picture_delay_holds_back_are_recycled() {
+    // Up to three frames held, the pool of four always has one free.
+    for held in 0..PROGRAM_POOL {
+        let mut c = compositor(16, 9);
+        let fresh = allocated_while_holding(&mut c, held, 60, 40);
+        assert_eq!(fresh, 0, "{held} held");
+        assert!(c.program_allocations() <= PROGRAM_POOL as u64);
+    }
+    // Four and more: every render allocates, unless the consumer says so
+    // and the pool keeps that many more. (-200 ms at 30 frames a second
+    // holds 6 frames, -500 ms at 60 holds 30.)
+    for held in [PROGRAM_POOL, 6, 30] {
+        let mut c = compositor(16, 9);
+        let fresh = allocated_while_holding(&mut c, held, held + 60, 40);
+        assert_eq!(fresh, 40, "{held} held, nothing reserved");
+        let mut c = compositor(16, 9);
+        c.reserve_program(held);
+        let fresh = allocated_while_holding(&mut c, held, held + 60, 40);
+        assert_eq!(fresh, 0, "{held} held and reserved");
+        // One more than the held ones is all the pool ever needed.
+        assert_eq!(c.program_allocations(), held as u64 + 1, "{held} held");
+    }
+    // Reserving less again lets the oldest buffers go.
+    let mut c = compositor(16, 9);
+    c.reserve_program(6);
+    assert_eq!(allocated_while_holding(&mut c, 6, 66, 40), 0);
+    c.reserve_program(0);
+    assert_eq!(c.program.len(), PROGRAM_POOL);
+    assert_eq!(c.program.capacity(), PROGRAM_POOL);
+    // A figure beyond any pool does not overflow.
+    c.reserve_program(usize::MAX);
+    assert_eq!(c.program.capacity(), usize::MAX);
 }
 
 #[test]

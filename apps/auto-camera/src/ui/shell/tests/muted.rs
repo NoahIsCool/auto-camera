@@ -74,8 +74,8 @@ fn a_muted_program_is_still_muted_after_settings_are_applied() {
     shows(&mut h, true);
     let before = app(&mut h).handle();
     apply_fps(&mut h, 30);
-    // Another engine, and it is muted: the button is red from its first
-    // snapshot on that the window draws.
+    // Another engine, and it is muted once it has run its first tick
+    // (the command is the first thing it is sent).
     assert!(!before.snapshot().running, "the old engine was stopped");
     shows(&mut h, true);
     h.get_by_label(MUTED_KEY);

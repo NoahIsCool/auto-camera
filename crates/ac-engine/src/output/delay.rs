@@ -231,7 +231,9 @@ impl PictureDelay {
     /// Takes one tick's program frame and gives the frame to encode in its
     /// place: the one taken `frames` calls ago, or the first one there was
     /// until that many have come. A frame is its pixels behind a shared
-    /// pointer, so nothing is copied.
+    /// pointer, so nothing is copied; the frames held are the
+    /// compositor's own buffers, which is why the core has its pool keep
+    /// that many more (`Compositor::reserve_program`).
     pub fn pass(&mut self, frame: &VideoFrame) -> VideoFrame {
         if self.frames == 0 {
             return frame.clone();

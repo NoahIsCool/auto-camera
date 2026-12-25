@@ -20,9 +20,9 @@
 //! in the bar is ever drawn over anything else. (Laid out in reading
 //! order, the names came first and in a narrow window the buttons ran
 //! over them.) The window is never narrower than the controls at their
-//! widest ([`super::MIN_SIZE`]), so no button or lamp is cut off either;
-//! in a window that narrow a live show leaves the names little room or
-//! none.
+//! widest ([`super::MIN_SIZE`], which also says what zooming in does to
+//! that), so no button or lamp is cut off either; in a window that narrow
+//! a live show leaves the names little room or none.
 //!
 //! Once the engine has stopped, a red banner across the central area
 //! says that nothing is going out ([`stopped_banner`]), so a dead engine

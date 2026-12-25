@@ -4,7 +4,11 @@
 //! filter tables (base and overlay), one scratch row set per rayon band, and
 //! three buffer pools: program frames, monitors and multiview tiles. They
 //! are kept apart so a multiview refresh can evict neither the program nor
-//! the monitor buffers. The tile pool grows with the multiview
+//! the monitor buffers. The program pool grows by the frames a consumer
+//! says it holds back ([`Compositor::reserve_program`]): a picture delay
+//! that holds the newest frames of a pool no larger than itself would make
+//! every render allocate and copy a whole picture. The tile pool grows
+//! with the multiview
 //! ([`Compositor::reserve_tiles`]): every tile is held by up to
 //! [`TILE_GENERATIONS`] parties at once (the engine's newest set, the
 //! published snapshot, the operator window's uploaded textures) while the
@@ -34,9 +38,10 @@ use crate::{
     check_crop, check_frame, check_size,
 };
 
-/// Program buffers kept for reuse: one being encoded, one being displayed,
-/// one being rendered, and one spare.
-const PROGRAM_POOL: usize = 4;
+/// Program buffers kept for reuse beyond those a consumer holds back
+/// ([`Compositor::reserve_program`]): one being encoded, one being
+/// displayed, one being rendered, and one spare.
+pub const PROGRAM_POOL: usize = 4;
 
 /// Monitor buffers kept for reuse: program and preview, each held by the
 /// engine, a snapshot and the window while the next one is rendered.
@@ -91,6 +96,24 @@ impl Compositor {
     /// Number of program frames rendered so far (the next frame's `seq`).
     pub fn frames_rendered(&self) -> u64 {
         self.next_seq
+    }
+
+    /// Keeps program buffers for a consumer that holds the newest `held`
+    /// program frames back, as the picture delay of a sound offset does:
+    /// the pool keeps that many beyond its own [`PROGRAM_POOL`], so a
+    /// render still finds a buffer nobody holds. Without it, a consumer
+    /// holding as many frames as the pool keeps makes every render
+    /// allocate a picture and copy it.
+    pub fn reserve_program(&mut self, held: usize) {
+        self.program.set_capacity(PROGRAM_POOL.saturating_add(held));
+    }
+
+    /// Program buffers allocated afresh since the compositor was made. It
+    /// stops growing once the pool is warm; a figure that climbs with
+    /// every render says the consumers hold more program frames than the
+    /// pool keeps ([`Self::reserve_program`]).
+    pub fn program_allocations(&self) -> u64 {
+        self.program.allocated()
     }
 
     /// Renders the program picture described by `output` for time `pts`.

@@ -34,7 +34,11 @@
 //! command before it, and mutes the engine it starts in its place, or the
 //! old one started again: a restart must not put a microphone back on the
 //! stream that the operator took off it. A studio whose change left it
-//! without program sound has nothing to mute.
+//! without program sound has nothing to mute. When neither the changed
+//! studio nor the old one starts, no engine is left to mute: the mute
+//! goes with the rest of what the window held, and the studio opened from
+//! the trouble card starts unmuted, as one does after a relaunch, with a
+//! button that says so.
 //!
 //! What the change itself rewrote wins over what was carried: a stream
 //! address or a recording file just stored in Settings shows in the Output

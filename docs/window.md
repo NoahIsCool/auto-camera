@@ -125,7 +125,7 @@ while the stream goes on (the disk is full, the drive is gone), a
 recording without audio (no audio track, or no source audio for 2 s),
 program audio unheard (it connected, or came back, at another rate than
 the output was started with: restart the output), and a muted program,
-for as long as the mute lasts. Most clear only once
+for as long as the output runs muted. Most clear only once
 their cause has been gone for a while (a second for the picture and
 audio, five for drops and for a stream taking packets again),
 so they do not flicker; a failed output clears when the output starts

@@ -26,7 +26,7 @@
 //! [`crate::presentation`]).
 //!
 //! Commands are applied in order at tick start, and only on this thread:
-//! `StartOutput` and `StopOutput` go to the
+//! `StartOutput`, `StopOutput` and `MuteProgram` go to the
 //! [`OutputController`](crate::output::OutputController) and every other
 //! command but `Shutdown` to the core, so no other thread touches either.
 //! `Shutdown`, or every sender gone, ends the loop, and

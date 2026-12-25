@@ -15,6 +15,14 @@
 //! one instead of waiting, so a slow consumer can cost memory but never stalls
 //! the program output. The oldest buffer is forgotten (left to its holders)
 //! when the pool is full.
+//!
+//! That fallback costs an allocation and a copy of a whole picture, so a
+//! pool must keep at least one buffer more than its consumers hold at
+//! once: a consumer that holds the newest `n` buffers of a pool of `n`
+//! makes every fill allocate. The pool counts its fresh buffers
+//! ([`FramePool::allocated`]) so that this can be seen, and a consumer
+//! that holds frames back says how many
+//! ([`Compositor::reserve_program`](crate::Compositor::reserve_program)).
 
 use std::sync::Arc;
 
@@ -25,6 +33,8 @@ pub(crate) struct FramePool {
     buffers: Vec<Arc<[u8]>>,
     /// Largest number of buffers kept for reuse.
     capacity: usize,
+    /// Buffers allocated afresh since the pool was made.
+    allocated: u64,
 }
 
 impl FramePool {
@@ -33,6 +43,7 @@ impl FramePool {
         Self {
             buffers: Vec::new(),
             capacity: capacity.max(1),
+            allocated: 0,
         }
     }
 
@@ -51,6 +62,7 @@ impl FramePool {
         let mut bytes = vec![0u8; len];
         fill(&mut bytes);
         let buffer: Arc<[u8]> = bytes.into();
+        self.allocated += 1;
         if self.buffers.len() >= self.capacity {
             // Prefer forgetting a buffer of the wrong size (left over from a
             // different tile size); otherwise forget the oldest.
@@ -71,6 +83,13 @@ impl FramePool {
         self.capacity = capacity.max(1);
         let excess = self.buffers.len().saturating_sub(self.capacity);
         self.buffers.drain(..excess);
+    }
+
+    /// Buffers allocated afresh since the pool was made: every fill that
+    /// found no buffer of its size free. It stops growing once the pool is
+    /// warm, unless the consumers hold more than the pool keeps.
+    pub(crate) fn allocated(&self) -> u64 {
+        self.allocated
     }
 
     /// The buffers kept, oldest first.
@@ -133,6 +152,26 @@ mod tests {
         let _b = pool.fill_with(4, |b| b.fill(0));
         assert_eq!(pool.len(), 2);
         assert!(pool.buffers.iter().all(|b| b.len() == 4));
+    }
+
+    #[test]
+    fn fresh_buffers_are_counted_and_recycled_ones_are_not() {
+        let mut pool = FramePool::new(2);
+        assert_eq!(pool.allocated(), 0);
+        let a = pool.fill_with(4, |b| b.fill(1));
+        let b = pool.fill_with(4, |b| b.fill(2));
+        assert_eq!(pool.allocated(), 2);
+        drop(a);
+        let a = pool.fill_with(4, |b| b.fill(3));
+        assert_eq!(pool.allocated(), 2, "a released buffer was filled again");
+        // Both held: the pool allocates rather than wait, every time.
+        let c = pool.fill_with(4, |b| b.fill(4));
+        let d = pool.fill_with(4, |b| b.fill(5));
+        assert_eq!(pool.allocated(), 4);
+        // A buffer of another size is a fresh one too.
+        drop((a, b, c, d));
+        let _e = pool.fill_with(8, |b| b.fill(6));
+        assert_eq!(pool.allocated(), 5);
     }
 
     #[test]

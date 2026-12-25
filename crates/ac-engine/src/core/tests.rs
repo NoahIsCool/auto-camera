@@ -565,6 +565,34 @@ fn monitors_and_tiles_refresh_at_their_rates() {
 }
 
 #[test]
+fn the_pictures_a_sound_offset_holds_back_cost_no_allocation() {
+    use crate::output::delay::PictureDelay;
+    // -200 ms at 30 frames a second holds six pictures back, more than
+    // the compositor's own four buffers; -40 ms holds two, within them.
+    for (delay_ms, held) in [(-200, 6), (-40, 2), (0, 0), (250, 0)] {
+        let mut c = config(1);
+        c.output.audio_delay_ms = delay_ms;
+        assert_eq!(c.output.held_pictures(), held, "{delay_ms} ms");
+        let mut rig = Rig::new(c);
+        let mut line = PictureDelay::new(held);
+        // What the output does with a tick's program: the line takes it
+        // and the encoder copies the one it gives.
+        let mut tick = |rig: &mut Rig| drop(line.pass(&rig.step().program));
+        for _ in 0..30 {
+            tick(&mut rig);
+        }
+        let warm = rig.core.compositor.program_allocations();
+        let most = (ac_compositor::PROGRAM_POOL as u64).max(u64::from(held) + 1);
+        assert!(warm <= most, "{delay_ms} ms: {warm} buffers");
+        for _ in 0..60 {
+            tick(&mut rig);
+        }
+        let now = rig.core.compositor.program_allocations();
+        assert_eq!(now, warm, "{delay_ms} ms: a picture allocated on a tick");
+    }
+}
+
+#[test]
 fn the_core_is_deterministic() {
     let run = || {
         let mut c = config(3);

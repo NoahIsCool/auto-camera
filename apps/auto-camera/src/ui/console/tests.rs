@@ -912,7 +912,9 @@ fn streaming(stream: Option<ac_output::StreamHealth>) -> ac_output::EncoderStats
 /// one that restarts too) with and without a stream and a recording, the
 /// recording failed or not, each state of the stream, a studio without
 /// program sound, with it and muted, a show just begun and one of 111
-/// hours, whose clocks are the longest a week of running shows.
+/// hours, whose clocks are the longest a week of running shows. Some of
+/// them the engine never publishes (a stopped engine beside a live
+/// output): the bar is to hold whatever a snapshot can describe.
 fn header_states() -> Vec<EngineSnapshot> {
     use ac_output::StreamState;
     let states = [

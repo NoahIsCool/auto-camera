@@ -395,7 +395,10 @@ fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file(
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Later by 240 ms is all sound held back. Earlier by 120 ms is the
     // picture held for four frames (133.3 ms) and the sound for the
-    // 13.3 ms that is too much, so both delay lines are in that show.
+    // 13.3 ms that is too much. This test sees that each figure moves the
+    // sound the right way by about that much, in the stream and in the
+    // file; its window is too wide for the 13.3 ms, which the engine's
+    // own tests count to the sample.
     for (name, delay_ms) in [("sound-later", 240_i32), ("picture-later", -120)] {
         let more = format!("audio_delay_ms = {delay_ms}\n");
         let Some(show) = show_with(name, &more) else {
