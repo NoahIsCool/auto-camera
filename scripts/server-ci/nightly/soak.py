@@ -26,6 +26,8 @@ to the folder given."""
 import json, os, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
+import soak_verdict  # beside this script
+
 out = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp")
 app = Path(sys.argv[2])
 seconds = int(os.environ.get("AC_SOAK_SECONDS", "7200"))
@@ -101,48 +103,13 @@ with open(out / "soak.tsv", "w") as f:
         f.write("\t".join(map(str, row)) + "\n")
         f.flush()
 code = p.wait()
-problems = []  # leaks, and a run that could not be read: always failures
-late = []  # real time: failures only on a machine that had room
-summary = {}
+summary, unreadable = {}, None
 try:
     summary = json.load(open(out / "soak-summary.json"))
 except Exception as e:
-    problems.append(f"no summary: {e}")
-o = summary.get("output") or {}
-if summary and not summary.get("ok"):
-    late.append(f"not ok: {summary.get('error')}")
-elif code != 0:
-    late.append(f"exit {code}")
-if summary and (o.get("frames_dropped", 1) != 0 or o.get("restarts", 1) != 0):
-    late.append(f"dropped {o.get('frames_dropped')} restarts {o.get('restarts')}")
-warm = [r for r in rows if r[0] >= seconds / 10]
-if len(warm) >= 4:
-    base = warm[: max(1, len(warm) // 10)]
-    b_rss = max(r[1] for r in base); b_fd = max(r[2] for r in base); b_th = max(r[3] for r in base)
-    for t, rss, fds, th, _ in warm:
-        if rss > b_rss * 1.10 + 16:
-            problems.append(f"memory {rss} MB at {t}s (warm {b_rss} MB)"); break
-    for t, rss, fds, th, _ in warm:
-        if abs(fds - b_fd) > 4:
-            problems.append(f"files {fds} at {t}s (warm {b_fd})"); break
-    for t, rss, fds, th, _ in warm:
-        if abs(th - b_th) > 4:
-            problems.append(f"threads {th} at {t}s (warm {b_th})"); break
-    print(f"warm rss {b_rss} MB -> {warm[-1][1]} MB, fds {b_fd} -> {warm[-1][2]}, threads {b_th} -> {warm[-1][3]}")
-else:
-    problems.append("too few samples")
+    unreadable = str(e)
 print(json.dumps({k: summary.get(k) for k in ("ok", "ticks", "timing")}))
 subprocess.run(["rm", "-rf", str(work)])
-cores = os.cpu_count() or 1
-busy = sum(1 for r in rows if r[4] > 1.5 * cores)
-loads = sorted(r[4] for r in rows) or [0.0]
-print(f"load: median {loads[len(loads) // 2]:.0f}, highest {loads[-1]:.0f} on {cores} cores; "
-      f"{busy} of {len(rows)} samples above {1.5 * cores:.0f}")
-if problems:
-    print("FAIL: " + "; ".join(problems + late))
-    sys.exit(1)
-if late and busy * 5 >= max(1, len(rows)):
-    print("INCONCLUSIVE (no leak; the machine was too busy for real time): " + "; ".join(late))
-    sys.exit(75)
-print("PASS" if not late else "FAIL: " + "; ".join(late))
-sys.exit(1 if late else 0)
+status, lines = soak_verdict.verdict(rows, summary, code, seconds, os.cpu_count() or 1, unreadable)
+print("\n".join(lines))
+sys.exit(status)

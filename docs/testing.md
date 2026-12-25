@@ -115,7 +115,9 @@ INCONCLUSIVE instead, since no program gets its 33 ms tick on a machine
 with several times more runnable work than cores. On the server the app
 runs as a unit of its own at normal priority (it needs about a tenth of a
 core), since the checks' lowest priority starves a real-time program
-first. `AC_SOAK_SECONDS` shortens it for a trial.
+first. `AC_SOAK_SECONDS` shortens it for a trial. The verdict itself is
+`soak_verdict.py` beside it, tested over made-up runs by
+`scripts/test_soak_verdict.py`.
 
 The coverage tier measures and does not test: instrumented binaries are
 several times slower, so real-time tests that fail under it are named in
