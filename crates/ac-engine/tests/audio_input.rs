@@ -78,6 +78,23 @@ fn capturing_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
     );
     std::fs::write(&wrapper, script).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A file just written can still be open for writing in a process that
+    // another test's thread forked meanwhile, and running it then fails
+    // with "Text file busy": wait until it runs. Nobody can open it for
+    // writing again, so from then on the engine can run it.
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        match Command::new(&wrapper).arg("-version").output() {
+            Ok(out) if out.status.success() => break,
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
+            other => panic!("the capturing ffmpeg does not run: {other:?}"),
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the capturing ffmpeg stays busy"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     (wrapper, capture)
 }
 

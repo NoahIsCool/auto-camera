@@ -54,7 +54,14 @@
 //! * **Log.** Starts, hellos, losses (with the reason and the restart
 //!   backoff) and shutdowns go to the stderr ring as `[host]` notes and to
 //!   the app's log as `tracing` events; the child's own stderr lines go
-//!   there too (`logs` module).
+//!   there too (`logs` module). The ring is read in order: the lines after
+//!   the newest `[host] started` note are the running process's, and the
+//!   last of them is the one a failure's reason quotes. A child writes as
+//!   soon as it runs, and one that fails at once (a missing module, a bad
+//!   argument) writes its reason within milliseconds, so the start is
+//!   noted before the child's stderr is read (the `child` module's "Log
+//!   order"), not after the spawn returned: a note that came second would
+//!   hide those lines from the reason.
 //! * **Shutdown.** [`SamHost::shutdown`] and `Drop` close stdin (the
 //!   child's signal to exit), wait up to [`HostConfig::exit_grace`] (2 s by
 //!   default), then kill the process group and reap. [`StopHandle::stop`]
@@ -77,6 +84,8 @@
 //!   while an overdue one is unanswered, so replies cannot fall out of
 //!   step with requests.
 //! * Every child exit or kill is followed by a wait: no zombies.
+//! * In the log ring, a process's `[host] started` note comes before
+//!   every stderr line of that process.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -356,17 +365,21 @@ impl SamHost {
         self.await_result(&detect, sent, timeout)
     }
 
-    /// Starts a process; a failure counts like a lost process.
+    /// Starts a process; a failure counts like a lost process. The start
+    /// is noted from inside [`Process::spawn`], before the child's stderr
+    /// is read: noted after it returned, the note could land behind the
+    /// first lines of a child that was quick to fail (see "Log" in the
+    /// module docs).
     fn spawn(&mut self) -> Result<(), HostError> {
         let dir = self.config.current_dir.as_deref();
-        match Process::spawn(&self.config.command, dir, &self.logs, &self.wake) {
+        let command = self.config.command.join(" ");
+        let started = |pid: u32| {
+            self.logs
+                .push(format!("{HOST_LINE} started pid {pid}: {command}"));
+            tracing::info!(pid, "sidecar started: {command}");
+        };
+        match Process::spawn(&self.config.command, dir, &self.logs, &self.wake, started) {
             Ok(process) => {
-                let command = self.config.command.join(" ");
-                self.logs.push(format!(
-                    "{HOST_LINE} started pid {}: {command}",
-                    process.pid()
-                ));
-                tracing::info!(pid = process.pid(), "sidecar started: {command}");
                 self.stats.spawns += 1;
                 self.started = Instant::now();
                 self.hello = None;
@@ -523,7 +536,9 @@ impl Drop for SamHost {
 }
 
 /// The newest line the current process wrote to stderr: lines after the
-/// last `[host] started` note, skipping the host's own notes.
+/// last `[host] started` note, skipping the host's own notes. That note
+/// is in the ring before the process's first line (see [`SamHost::spawn`]),
+/// so no line of the process is missed for coming early.
 fn last_child_line(lines: &[String]) -> Option<&String> {
     lines
         .iter()

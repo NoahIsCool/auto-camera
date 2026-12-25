@@ -1,8 +1,8 @@
 //! [`SamHost`] against the fake sidecar in every mode: answers, deadlines
 //! (a slow pass fails its request and is waited for, a hung one ends the
 //! process at the hang limit), stale and late replies, protocol errors,
-//! crashes, restarts with backoff, stop and shutdown. Every test checks
-//! that its children were reaped.
+//! crashes (and the log read in order after one), restarts with backoff,
+//! stop and shutdown. Every test checks that its children were reaped.
 
 #![cfg(unix)]
 
@@ -499,6 +499,64 @@ fn a_crash_before_hello_fails_the_startup() {
     assert!(text.contains("fake: crashing before hello"), "{text}");
     assert_reaped(pid);
     assert!(matches!(host.status().state, HostState::Unavailable { .. }));
+}
+
+#[test]
+fn the_log_reads_in_order_across_a_failed_start_and_its_restart() {
+    // A load that fails at once, then one that works. The fake writes its
+    // first lines as soon as it runs, which can be before the host's
+    // thread runs again after the spawn: they still follow that process's
+    // start note, so the reason quotes the failed process's last line and
+    // no line reads as another process's.
+    let marker = common::temp_path("log-order");
+    let _ = std::fs::remove_file(&marker);
+    let mut host = host("fail-load-once", &["--marker", marker.to_str().unwrap()]);
+    host.start().unwrap();
+    let first = host.pid().unwrap();
+    let err = host.ready().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("last log line: \"fake: crashing before hello\""),
+        "{err}"
+    );
+    assert_reaped(first);
+    // Past the 50 ms backoff, a new process, which loads.
+    thread::sleep(Duration::from_millis(80));
+    let second = ready_pid(&mut host);
+    // The second process's lines are drained by another thread: they may
+    // land after its hello, whose note is left out of the comparison.
+    assert!(
+        eventually(PROMPT, || host.logs().iter().any(|l| l == "fake: ready")),
+        "{:?}",
+        host.logs()
+    );
+    let logs = host.logs();
+    let lines: Vec<&str> = logs
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with("[host] hello"))
+        .collect();
+    let started = |pid: u32| format!("[host] started pid {pid}: ");
+    assert_eq!(lines.len(), 7, "{logs:?}");
+    assert!(lines[0].starts_with(&started(first)), "{logs:?}");
+    assert_eq!(
+        lines[1..3],
+        ["fake: mode FailLoadOnce", "fake: crashing before hello"],
+        "{logs:?}"
+    );
+    assert!(
+        lines[3].starts_with("[host] lost: the sidecar exited before hello"),
+        "{logs:?}"
+    );
+    assert!(lines[4].starts_with(&started(second)), "{logs:?}");
+    assert_eq!(
+        lines[5..],
+        ["fake: mode FailLoadOnce", "fake: ready"],
+        "{logs:?}"
+    );
+    drop(host);
+    assert_reaped(second);
+    let _ = std::fs::remove_file(&marker);
 }
 
 #[test]

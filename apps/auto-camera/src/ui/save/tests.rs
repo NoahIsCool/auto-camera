@@ -165,11 +165,12 @@ fn closing_the_window_finishes_the_saves_it_started() {
 /// One captured event: its level, target and message.
 type Captured = (tracing::Level, String, String);
 
-/// A subscriber that keeps every event, for the assertions below.
+/// A subscriber that keeps every event with the call site it came from,
+/// for the assertions below.
 #[derive(Default)]
 struct Capture {
-    /// The events, in order.
-    events: Arc<Mutex<Vec<Captured>>>,
+    /// The events and their call sites, in order.
+    events: Arc<Mutex<Vec<(tracing::callsite::Identifier, Captured)>>>,
     /// Next span id (spans are not used, but must get ids).
     spans: AtomicU64,
 }
@@ -199,33 +200,61 @@ impl tracing::Subscriber for Capture {
         event.record(&mut Message(&mut text));
         let meta = event.metadata();
         let entry = (*meta.level(), meta.target().to_owned(), text);
-        self.events.lock().unwrap().push(entry);
+        self.events.lock().unwrap().push((meta.callsite(), entry));
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// How many runs [`captured`] gives a closure to emit the same events
+/// twice running. Every run past the second needs another thread to
+/// register one more of the closure's call sites at the wrong moment.
+const RUNS: usize = 50;
+
 /// The events `f` emits on this thread from this module.
 ///
-/// `tracing` caches whether anyone listens to a call site for the whole
-/// process, and another test's thread hitting a site for the first time
-/// without a subscriber can cache "nobody" while this one listens. So `f`
-/// runs twice: the first run registers every site it reaches, the cache is
-/// then rebuilt with this subscriber in it, and only the second run counts.
+/// `tracing` caches for the whole process whether anyone listens to a call
+/// site, and the thread that reaches a site first works the answer out
+/// from its own subscriber. Another test's thread has none, so it caches
+/// "nobody" for a site this test listens to, and the site's events are
+/// dropped before any subscriber sees them. Rebuilding the cache on this
+/// thread puts every registered site right, but not a site whose
+/// registration is still under way on the other thread: that thread
+/// writes its "nobody" when it gets on, after the rebuild.
+///
+/// So `f` runs, with a rebuild before every run but the first, until two
+/// runs in a row brought this module's events from the same call sites in
+/// the same order. Those two are whole. A site is registered once, so
+/// another thread's answer is written to it at most once, and what is lost
+/// are the site's events between that write and this thread's next
+/// rebuild: all of them in one run. Of two runs in a row at most one lost
+/// events of a given site, and the other then has more of that site's
+/// events. `f` must emit events from the same sites every time. (The
+/// output crate's log forwarding has the same helper, and a test there
+/// holds a registration open to show the loss and the cure.)
 fn captured(f: impl Fn()) -> Vec<Captured> {
     let capture = Capture::default();
     let events = capture.events.clone();
-    tracing::subscriber::with_default(capture, || {
-        f();
-        tracing::callsite::rebuild_interest_cache();
+    let module = module_path!().trim_end_matches("::tests");
+    let run = || {
         events.lock().unwrap().clear();
         f();
-    });
-    let mine = events.lock().unwrap();
-    mine.iter()
-        .filter(|(_, target, _)| target == module_path!().trim_end_matches("::tests"))
-        .cloned()
-        .collect()
+        let mut mine = std::mem::take(&mut *events.lock().unwrap());
+        mine.retain(|(_, (_, target, _))| target == module);
+        mine
+    };
+    tracing::subscriber::with_default(capture, || {
+        let mut before = run();
+        for _ in 1..RUNS {
+            tracing::callsite::rebuild_interest_cache();
+            let now = run();
+            if now.iter().map(|e| &e.0).eq(before.iter().map(|e| &e.0)) {
+                return now.into_iter().map(|(_, event)| event).collect();
+            }
+            before = now;
+        }
+        panic!("the closure does not emit the same events twice running");
+    })
 }
 
 #[test]

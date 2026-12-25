@@ -95,10 +95,13 @@ The process is ended, and the host becomes unavailable, after any of these:
 * a fatal `error`.
 
 The reason it reports names the exit status and the child's last stderr
-line. An `error` reply with the request's id fails only that request; the
-child stays up. A result or an error reply, in time or late, resets the
-backoff. A `hello` does not, so a sidecar that loads and then dies on every
-request still backs off.
+line: the newest line after that process's `[host] started` note. The host
+writes that note before it reads the child's stderr, so the line is found
+even when the child failed within milliseconds of starting. An `error`
+reply with the request's id fails only that request; the child stays up. A
+result or an error reply, in time or late, resets the backoff. A `hello`
+does not, so a sidecar that loads and then dies on every request still
+backs off.
 
 **A slow pass does not cost the process.** A pass takes longer with more
 phrases or a busy GPU. Killing the process for one that missed its request
@@ -236,7 +239,8 @@ every job:
 * the last pass latency and round trip.
 
 `logs()` returns the recent stderr lines, with the host's own `[host]` notes
-on starts, `hello`s and exits. Each stderr line also goes out as a
+on starts, `hello`s and exits; a process's lines always follow its
+`[host] started` note. Each stderr line also goes out as a
 `tracing` event (target `ac_sidecar::stderr`, at the level Python's logging
 printed), and so does each start, `hello`, loss (with the retry wait) and
 shutdown (target `ac_sidecar::host`); the app writes them to its log, and
@@ -275,6 +279,8 @@ hello names (the image sent keeps its shorter side at it) and
 once its parent is gone.
 
 * Every test checks that its child was reaped.
+* `src/child/tests.rs` runs small `sh` commands to check that a start is
+  noted before the child's stderr is read, however early the child wrote.
 * `tests/leftovers.rs`, a single-test binary, then checks that this process
   has no child process left and, on Linux, no `ac-sam-*` thread.
 * The codec tests decode the headers above verbatim, cut a stream at every
