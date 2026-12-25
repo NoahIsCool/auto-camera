@@ -1,0 +1,98 @@
+# Fuzz targets for everything that parses outside input (docs/testing.md).
+# Not a member of the workspace: cargo-fuzz needs nightly and sanitizers.
+#
+#   cargo +nightly fuzz run studio_config -- -max_total_time=60
+#
+# Each target must never panic, hang or overflow on any input; where a
+# parser has a writer, what it writes must read back as the same value.
+# `python3 -B fuzz/seeds.py` gives every target seeds from the repository's
+# own examples and fixtures, so a run starts behind the parsers.
+[package]
+name = "auto-camera-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ac-core = { path = "../crates/ac-core" }
+ac-engine = { path = "../crates/ac-engine" }
+ac-eval = { path = "../crates/ac-eval" }
+ac-output = { path = "../crates/ac-output" }
+ac-sidecar = { path = "../crates/ac-sidecar" }
+ac-sources = { path = "../crates/ac-sources" }
+ac-vision = { path = "../crates/ac-vision" }
+eval-runner = { path = "../apps/eval-runner" }
+
+# Its own workspace, so the repository's does not take it in.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "studio_config"
+path = "fuzz_targets/studio_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "show"
+path = "fuzz_targets/show.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sidecar_protocol"
+path = "fuzz_targets/sidecar_protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "detection_log"
+path = "fuzz_targets/detection_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eval_files"
+path = "fuzz_targets/eval_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ffmpeg_lines"
+path = "fuzz_targets/ffmpeg_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "probe_json"
+path = "fuzz_targets/probe_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prompt"
+path = "fuzz_targets/prompt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "score"
+path = "fuzz_targets/score.rs"
+test = false
+doc = false
+bench = false

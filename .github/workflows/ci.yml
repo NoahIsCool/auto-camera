@@ -54,9 +54,11 @@ jobs:
           # For the CoreAudio lint below; a Mac's own target already.
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install ffmpeg (Linux)
+      # Xvfb, xdotool and Mesa's software OpenGL for the window's tests on
+      # a real X server (apps/auto-camera/tests/x11_window.rs).
+      - name: Install ffmpeg and an X server (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg
@@ -73,6 +75,8 @@ jobs:
       # Includes ac-sidecar's tests against sidecars/sam3-mlx/server.py on
       # its fake backend, which need the runner's python3.
       - run: cargo test --locked
+        env:
+          AC_REQUIRE_X11: ${{ runner.os == 'Linux' && '1' || '' }}
       # The SAM sidecar's own tests: standard library only; the MLX tests
       # skip themselves without MLX.
       - run: python3 -B -m unittest
@@ -115,6 +119,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: python3 -B scripts/module_size.py
       - run: python3 -B -m unittest discover -s scripts -p test_module_size.py
+
+  # The fuzz targets (fuzz/, docs/testing.md) are a workspace of their own,
+  # run with cargo-fuzz on nightly, so no other job builds them. This one
+  # keeps them formatted and compiling as the parsers they call change; the
+  # fuzzing itself runs nightly on the project's server.
+  fuzz-targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.97.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml -- -D warnings
 
   # The workspace promises rust-version 1.92; build everything with it.
   msrv:

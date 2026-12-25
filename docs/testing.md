@@ -1,0 +1,118 @@
+# Testing
+
+What checks the code, where it runs, and how to run each layer by hand.
+The manual gates every change must pass are in HANDOFF.md ("Manual
+gates"); this page lists the layers beyond them.
+
+## Where tests run
+
+| Where | When | What |
+| --- | --- | --- |
+| GitHub Actions (`.github/workflows/ci.yml`) | every pull request and push to `main` | fmt, clippy (also for the Mac target), the workspace tests with ffmpeg and the window on an X server, the ONNX build, MSRV, module size, licences and advisories, Ruff, the release demo |
+| The project's server (Linux, an NVIDIA GPU) | every new head of `main` and of each open pull request whose branch is in this repository, polled every 10 minutes | the manual gates of HANDOFF.md, plus the release demo, Ruff and cargo-deny |
+| The server, nightly at 02:00 its time | the head of `main` | the heavy tiers below: fuzzing, coverage, mutation runs, the soak, the detector on the GPU |
+| The development Mac | by hand | the window, CoreAudio, VideoToolbox, the footage measurements |
+
+The server pulls; it never takes jobs from GitHub. The repository is
+public, so a self-hosted Actions runner would run the code of any fork's
+pull request there. `scripts/server-ci/` holds the poller and its
+systemd units (see its README); a pull request from a fork is never run.
+
+To ask the server about a commit before merging, run on it:
+
+```sh
+python3 -B ~/repos/ac-ci/ac-ci.py verdict <sha>
+```
+
+It prints one line per run: PASS or FAIL, when, which gates failed, and
+which load-sensitive gates needed their one retry.
+
+## End to end
+
+`apps/auto-camera/tests/end_to_end.rs` runs the built app headless on a
+sync clip (a white flash and a 1 kHz beep together every two seconds)
+streaming to an ffmpeg RTMP receiver on 127.0.0.1 and recording to MP4.
+It measures both outputs with ffprobe: H.264 at the configured size and
+30 fps, AAC, a frame for every 1/30 s, a clean decode, and every beep
+within EBU R37's window of its flash (sound at most 40 ms early, 60 ms
+late) with less than a frame of drift. Two more runs kill the encoder
+mid-show and send `SIGTERM`. Never a real ingest.
+
+## The window
+
+Most window tests drive egui's AccessKit tree with no display, on every
+platform. `apps/auto-camera/tests/x11_window.rs` is the one that opens the
+built app on a display: the demo studio in an X server of the test's own
+(Xvfb with Mesa's software OpenGL), with real key presses from xdotool, so
+winit, the X11 event loop and the GL renderer are in the path. Digits
+stage tiles, Enter takes, Space cuts, a digit with Ctrl does nothing and
+Ctrl-Q quits; what the switcher did is read from `--trace`, never from the
+picture. Linux only. It skips itself without the tools unless
+`AC_REQUIRE_X11=1` is set, as CI sets it:
+
+```sh
+sudo apt-get install -y xvfb xdotool libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0
+AC_REQUIRE_X11=1 cargo test -p auto-camera --test x11_window
+```
+
+## Fuzzing
+
+`fuzz/` holds cargo-fuzz targets for everything that parses outside
+input: studio and show files (TOML and JSON; a studio that parses is
+validated, a show is laid over a studio and must come back from a save as
+the same config), the sidecar's wire protocol (with a decode, encode,
+decode round trip), detection logs and tick traces, the replay scorer from
+its two files to its report (which must read back as itself and pass
+against itself), the evaluation's label, threshold, report and MOT files,
+every reader of ffmpeg's output (log lines, progress, recording and stream
+failures, frame rates, device listings), ffprobe's JSON and the camera
+report, and prompts. None may panic, hang or use more than 2 GB on any
+input.
+
+```sh
+cargo install cargo-fuzz
+python3 -B fuzz/seeds.py --run     # seeds from the examples and a short run
+cd fuzz
+cargo +nightly fuzz list
+cargo +nightly fuzz run studio_config -- -max_total_time=60
+```
+
+`seeds.py` fills `fuzz/corpus/<target>/` (ignored by git) from the example
+studios, the evaluation's fixtures, the recorded ffmpeg logs and, with
+`--run`, a real trace and detection log, so a run starts behind the
+parsers instead of guessing key names. The fuzz crate is a workspace of its
+own (nightly and sanitizers): the repository's gates do not run it, and CI
+only keeps it formatted and compiling (the `fuzz-targets` job). The server
+keeps a corpus per target between nights; a crash's input is kept beside
+that night's log, and a crash found once becomes a unit test in the crate
+that panicked.
+
+## Coverage and mutation runs
+
+```sh
+cargo install cargo-llvm-cov cargo-mutants
+cargo llvm-cov --workspace --summary-only
+cargo mutants -p ac-framing --in-place --timeout-multiplier 3
+```
+
+A mutant that survives is a behaviour no test pins down: write the test.
+The server runs coverage nightly and mutation runs over the pure crates in
+turn (`ac-core`, `ac-framing`, `ac-switcher`, `ac-director`,
+`ac-compositor`, `ac-audio`, `ac-media`), and keeps the surviving mutants
+and the per-file coverage beside the night's log.
+
+## Soak
+
+`scripts/server-ci/nightly/soak.py` runs the release build headless on the
+demo studio, recording, for two hours, and samples the app and its ffmpeg
+every 30 s: resident memory, open files and threads. After a warm-up of a
+tenth of the run, memory must stay within 10 % and 16 MB of its warm level
+and files and threads within 4 of theirs, with no frame dropped and no
+output restart. `AC_SOAK_SECONDS` shortens it for a trial.
+
+## The detector on the GPU
+
+On a checkout with ac-vision's `cuda` feature, the nightly GPU tier runs
+ac-vision's tests on a CUDA build and 30 s headless with the real OWLv2
+split export on the server's GPU, which must apply detector passes with no
+timeout (crates/ac-vision/README.md says how to get the libraries).

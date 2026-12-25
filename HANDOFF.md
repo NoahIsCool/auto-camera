@@ -1549,6 +1549,10 @@ python3 -B -m unittest discover -s scripts -p "test_*.py"
 cargo test --locked -p ac-vision --features onnx
 ```
 
+On Linux with Xvfb and xdotool installed, add `AC_REQUIRE_X11=1` to the
+test line, so that the window's test on a real X server cannot skip
+(docs/testing.md).
+
 The last line links ONNX Runtime, which the build downloads. Where it
 cannot, point it at a library on the machine, such as the one in Python's
 `onnxruntime` package: `ORT_LIB_LOCATION=<folder with libonnxruntime.so>

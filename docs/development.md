@@ -48,6 +48,10 @@ own tests need only the standard library:
 (cd sidecars/sam3-mlx && python3 -m unittest)
 ```
 
+[`testing.md`](testing.md) lists every layer beyond these and how to run
+it: the window on a real X server, the end-to-end stream test, fuzzing,
+coverage and mutation runs, the soak, and where each runs.
+
 No Rust module may be over 600 lines unless it is a test module (a
 `tests.rs`, a file under a `tests` directory, or a module declared with
 `#[cfg(test)]`); CI checks it with a standard-library script and its tests:
