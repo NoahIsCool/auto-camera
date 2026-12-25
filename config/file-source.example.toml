@@ -135,6 +135,8 @@ tokenizer = "../models/owlv2-split-onnx/tokenizer.json"
 score_threshold = 0.3
 # CoreML on Apple Silicon (the default): about 0.2 s per look at the picture
 # after a compile of a few minutes on first use, cached next to the model.
+# On a Linux build with the `cuda` feature the same switch asks for CUDA.
+# false runs on the CPU, seconds a look.
 use_coreml = true
 # Look closer. The model sees the whole picture squeezed into a square, where
 # someone far from the camera or a small object is only a few dots. With

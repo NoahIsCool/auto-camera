@@ -11,6 +11,9 @@ repository.workspace = true
 default = []
 # Enables the OWLv2 ONNX detector (see crates/ac-vision/README.md).
 onnx = ["ac-engine/onnx"]
+# The OWLv2 detector on an NVIDIA GPU through CUDA (Linux; see
+# crates/ac-vision/README.md).
+cuda = ["onnx", "ac-engine/cuda"]
 # Opens audio inputs of `kind = "device"` (the board's USB interface, any
 # CoreAudio device) and lists them with `--list-audio-devices`; macOS only,
 # and opt-in like onnx (see "Program audio" in docs/configuration.md).

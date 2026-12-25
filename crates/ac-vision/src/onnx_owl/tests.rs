@@ -369,6 +369,107 @@ fn people_first_settings_are_validated() {
     assert!(people_config().validate().is_ok());
 }
 
+/// A CUDA provider that cannot be registered says what it needs and how to
+/// run on the CPU instead, whatever the error says; other providers'
+/// errors are passed on as they are.
+#[test]
+fn a_cuda_provider_that_cannot_start_says_what_it_needs() {
+    let failed = "libcublasLt.so.13: cannot open shared object file".to_owned();
+    let hinted = coreml::provider_hint("CUDA", true, failed.clone());
+    assert!(hinted.starts_with(&failed), "{hinted}");
+    assert!(hinted.contains("CUDA 13 and cuDNN 9"), "{hinted}");
+    assert!(hinted.contains("use_coreml = false"), "{hinted}");
+    let plain = "no such thing".to_owned();
+    assert_ne!(coreml::provider_hint("CUDA", true, plain.clone()), plain);
+    for other in ["CPU", "CoreML"] {
+        assert_eq!(coreml::provider_hint(other, true, failed.clone()), failed);
+        assert_eq!(coreml::provider_hint(other, false, failed.clone()), failed);
+    }
+}
+
+/// An error of making the session gets the same advice only when it is
+/// CUDA's own, in whatever case it spells the name: a missing device or a
+/// cuDNN that does not fit, but not a graph that cannot be read.
+#[test]
+fn a_session_error_gets_the_cuda_advice_only_when_it_names_cuda() {
+    for cudas in [
+        "CUDA failure 100: no CUDA-capable device is detected",
+        "CUDNN failure 4: CUDNN_STATUS_INTERNAL_ERROR",
+        "Failed to load libonnxruntime_providers_cuda.so",
+    ] {
+        let hinted = coreml::provider_hint("CUDA", false, cudas.to_owned());
+        assert!(hinted.starts_with(cudas), "{hinted}");
+        assert!(hinted.contains("use_coreml = false"), "{hinted}");
+    }
+    let broken = "Load model failed: Protobuf parsing failed".to_owned();
+    assert_eq!(coreml::provider_hint("CUDA", false, broken.clone()), broken);
+}
+
+/// On a `cuda` build with the accelerator asked for, a detector that would
+/// run on the CPU does not start, and the reason says how to run there on
+/// purpose. Every other combination may start.
+#[test]
+fn a_cuda_build_never_starts_on_the_cpu_unasked() {
+    let why = coreml::no_accelerator(true, true, "CPU").expect("must not start");
+    assert!(why.contains("no CUDA provider"), "{why}");
+    assert!(why.contains("use_coreml = false"), "{why}");
+    assert_eq!(
+        coreml::no_accelerator(true, false, "CPU"),
+        None,
+        "asked for the CPU"
+    );
+    assert_eq!(coreml::no_accelerator(true, true, "CUDA"), None);
+    assert_eq!(coreml::no_accelerator(true, true, "CoreML"), None);
+    assert_eq!(
+        coreml::no_accelerator(false, true, "CPU"),
+        None,
+        "not a cuda build"
+    );
+    assert_eq!(coreml::no_accelerator(false, false, "CPU"), None);
+}
+
+/// Without the `cuda` feature nothing but CoreML (on the Mac) or the CPU is
+/// ever chosen, so the default build is unchanged.
+#[cfg(not(feature = "cuda"))]
+#[test]
+fn only_a_cuda_build_chooses_cuda() {
+    assert_ne!(coreml::provider_name(true), "CUDA");
+    assert_eq!(coreml::provider_name(false), "CPU");
+}
+
+/// The fixtures on a `cuda` build with the accelerator asked for: they run
+/// on CUDA and answer as they do on the CPU, or the detector does not start
+/// and says why. Which of the two depends on the machine (a GPU with its
+/// libraries, or none), so both are checked; what never happens is a
+/// detector on the CPU. Asked for the CPU, the same build runs there.
+#[cfg(feature = "cuda")]
+#[test]
+fn a_cuda_build_runs_the_fixtures_on_cuda_or_says_why_not() {
+    let Some(dir) = fixtures() else { return };
+    let tokenizer = dir.join("tokenizer.json");
+    let asked = OwlConfig {
+        use_coreml: true,
+        ..config()
+    };
+    for model in [combined(&dir), split(&dir)] {
+        match OnnxOwlDetector::load(model.clone(), &tokenizer, asked.clone()) {
+            Ok(mut det) => {
+                assert_ne!(det.provider(), "CPU", "on the CPU unasked");
+                assert_expected(&det.detect(&frame(255), &queries()).unwrap(), true);
+                assert_expected(&det.detect(&frame(0), &queries()).unwrap(), false);
+            }
+            Err(e) => {
+                let said = e.to_string();
+                eprintln!("no accelerator here: {said}");
+                assert!(said.contains("CUDA"), "{said}");
+                assert!(said.contains("use_coreml = false"), "{said}");
+            }
+        }
+        let det = OnnxOwlDetector::load(model, &tokenizer, config()).unwrap();
+        assert_eq!(det.provider(), "CPU");
+    }
+}
+
 /// A failed CoreML compile names the cache folder to delete; other errors,
 /// and sessions without a CoreML cache, are passed on as they are.
 #[test]

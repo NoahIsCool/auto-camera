@@ -120,7 +120,11 @@ on Apple Silicon with the CoreML execution provider), checks it against
 the SHA-256 in `ort-sys`'s `build/download/dist.tsv`, and links it with
 `rustc-link-lib=static=onnxruntime`. `ORT_LIB_LOCATION` links a local build
 instead (see `crates/ac-vision/README.md`). The default build has no ONNX
-Runtime.
+Runtime. With `--features cuda` (Linux) the download is pyke's build of
+the same release with NVIDIA's providers (`cuda13,tensorrt,nvrtx` in
+`dist.tsv`), under the same licence. The CUDA and cuDNN libraries that
+build loads at run time are NVIDIA's: whoever runs it installs them, under
+NVIDIA's licences, and the app neither includes nor downloads them.
 
 **Licence.** ONNX Runtime is MIT (Copyright (c) Microsoft Corporation).
 `ThirdPartyNotices.txt` at the same tag lists the code it includes or

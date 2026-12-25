@@ -12,6 +12,10 @@ default = []
 # OWLv2 / OWL-ViT through ONNX Runtime. Off by default: building it downloads
 # ONNX Runtime binaries unless ORT_LIB_LOCATION points at a local build.
 onnx = ["dep:ort", "dep:tokenizers"]
+# The OWLv2 detector on an NVIDIA GPU through ONNX Runtime's CUDA provider
+# (Linux; the build downloads ONNX Runtime's CUDA 13 build). Off by default
+# and never on the Mac, whose accelerator is CoreML.
+cuda = ["onnx", "ort/cuda"]
 
 [dependencies]
 ac-core.workspace = true

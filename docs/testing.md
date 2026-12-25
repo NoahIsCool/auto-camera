@@ -112,7 +112,10 @@ output restart. `AC_SOAK_SECONDS` shortens it for a trial.
 
 ## The detector on the GPU
 
-On a checkout with ac-vision's `cuda` feature, the nightly GPU tier runs
-ac-vision's tests on a CUDA build and 30 s headless with the real OWLv2
+The nightly GPU tier runs ac-vision's tests on a build with the `cuda`
+feature, where one of them runs the fixture graphs on the GPU and checks
+what they answer, and then 30 s headless with the real OWLv2
 split export on the server's GPU, which must apply detector passes with no
-timeout (crates/ac-vision/README.md says how to get the libraries).
+timeout (crates/ac-vision/README.md says how to get the libraries). A
+`cuda` build never runs the detector on the CPU unasked, so a tier that
+passes ran on the GPU. GitHub's `onnx` job only lints the feature.

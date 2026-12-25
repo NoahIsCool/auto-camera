@@ -17,6 +17,8 @@ The `ort` crate downloads ONNX Runtime at build time, or links a local one
 (`ORT_LIB_LOCATION`, with `ORT_PREFER_DYNAMIC_LINK=1` for a shared
 library). Exporting the model, the expected files and CoreML on
 Apple Silicon are described in [`crates/ac-vision/README.md`](../crates/ac-vision/README.md).
+On Linux with an NVIDIA GPU, `--features cuda` runs it on CUDA (same README,
+"On an NVIDIA GPU").
 Without the feature, a config with `kind = "owl"` fails at start with a
 message saying so. A prompt about people picks the people holding the object
 it names, so "a person playing guitar" frames guitarists, not guitars; a
