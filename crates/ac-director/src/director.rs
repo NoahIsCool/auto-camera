@@ -56,6 +56,10 @@
 //!    due when program reaches its maximum dwell (wide or shot) or when the
 //!    suggestion's [`score`] has beaten program's [`base_score`] by `margin`
 //!    for `hold`: the shot that is waiting is the better picture.
+//!    A due take does not go to a suggestion that a shot of a better tier
+//!    leads (step 5): that shot is the suggestion within `hold`, and the
+//!    take waits for it that long at most ([`Reason::Holding`] meanwhile;
+//!    [`take`] has the reasoning).
 //!    A due take waits until the engine has staged the suggestion on preview,
 //!    so what is taken is what the operator saw, and then until the
 //!    suggested shot's camera has settled (step 8).
@@ -82,11 +86,13 @@ use ac_core::ShotId;
 
 use crate::candidate::{CandidateKind, ShotCandidate, base_score, is_jump_cut, score};
 use crate::config::{ConfigError, DirectorConfig, DirectorMode};
-use crate::decision::{DirectorDecision, Reason, TakeRequest, TransitionHint};
+use crate::decision::{DirectorDecision, Reason};
 use crate::doubt::Doubts;
 use crate::turn::{Seen, Tier, claim, leads, tier, waited, weight};
+use take::TickFacts;
 
 mod operator;
+mod take;
 
 #[cfg(test)]
 mod doubt_tests;
@@ -151,6 +157,9 @@ struct State {
     /// Since when a due, staged take has been waiting for its shot to
     /// settle (the *Settling* step of the module docs).
     settling_since: Option<Duration>,
+    /// Since when a due take has been waiting for a shot of a better tier
+    /// that leads the suggestion ([`take`]).
+    yielding_since: Option<Duration>,
     /// Since when the operator's own switching has paused auto-takes
     /// ([`operator`]); kept only in Auto mode.
     paused_since: Option<Duration>,
@@ -183,19 +192,6 @@ impl Scored<'_> {
         self.tier < other.tier
             || (self.tier == other.tier && leads(self.claim, other.claim, margin))
     }
-}
-
-/// Facts about this tick that the take decision needs.
-#[derive(Debug, Clone, Copy)]
-struct TickFacts<'a> {
-    /// The program shot's candidate entry, if listed.
-    program: Option<&'a ShotCandidate>,
-    /// True when the fallback timer has expired.
-    fallback: bool,
-    /// True when the suggestion has beaten program for the hold time.
-    beaten: bool,
-    /// How settled the suggestion is ([`ShotCandidate::settled`]).
-    settled: f32,
 }
 
 /// The auto-director.
@@ -294,8 +290,8 @@ impl Director {
             .as_ref()
             .and_then(|id| find(&pool, id))
         else {
-            // The settling wait is not ended here: it belongs to the take
-            // that is due, which a tick without a suggestion only delays.
+            // The waits of a due take are not ended here: they belong to
+            // the take, which a tick without a suggestion only delays.
             self.state.beaten_since = None;
             return DirectorDecision {
                 suggestion: None,
@@ -306,14 +302,16 @@ impl Director {
         let beaten = self.update_beaten(current.score, program, input.now);
         let suggestion = current.cand.id.clone();
         if let Some(remaining) = current.doubt {
-            // The settling wait is not ended here either: a doubt only
-            // delays the take that is due.
+            // The waits of a due take are not ended here either: a doubt
+            // only delays the take that is due.
             return DirectorDecision {
                 suggestion: Some(suggestion),
                 take: None,
                 reason: Reason::Doubted { remaining },
             };
         }
+        let leader = challenger.as_ref().and_then(|id| find(&pool, id));
+        let outranked = leader.is_some_and(|leader| leader.tier < current.tier);
         let base_reason = if input.program.is_none() {
             Reason::NothingOnAir
         } else if fallback {
@@ -329,16 +327,11 @@ impl Director {
                 fallback,
                 beaten,
                 settled: current.cand.settled(),
+                outranked,
             };
-            let (take, reason) = self.take_decision(input, &suggestion, facts, base_reason);
-            // The wait belongs to the due take: it outlasts a change of
-            // suggestion (which is staged first) and nothing else.
-            if !matches!(reason, Reason::Settling { .. } | Reason::AwaitingPreview) {
-                self.state.settling_since = None;
-            }
-            (take, reason)
+            self.take_decision(input, &suggestion, facts, base_reason)
         } else {
-            self.state.settling_since = None;
+            self.state.end_waits();
             (None, base_reason)
         };
         DirectorDecision {
@@ -355,7 +348,7 @@ impl Director {
             s.challenged_since = None;
             s.beaten_since = None;
             s.low_since = None;
-            s.settling_since = None;
+            s.end_waits();
             s.seen.restart(input.now);
             s.doubts.restart();
             s.restart_operator_windows(input.now);
@@ -365,7 +358,7 @@ impl Director {
             s.program = input.program.cloned();
             s.low_since = None;
             s.beaten_since = None;
-            s.settling_since = None;
+            s.end_waits();
         }
     }
 
@@ -472,73 +465,6 @@ impl Director {
         }
         let since = *self.state.beaten_since.get_or_insert(now);
         now.saturating_sub(since) >= self.config.hold
-    }
-
-    /// Steps 7 and 8 of the module docs: the Auto-mode take rules. The
-    /// caller ends the settling wait whenever the reason given is neither
-    /// [`Reason::Settling`] nor [`Reason::AwaitingPreview`].
-    fn take_decision(
-        &mut self,
-        input: &DirectorInput<'_>,
-        suggestion: &ShotId,
-        facts: TickFacts<'_>,
-        base_reason: Reason,
-    ) -> (Option<TakeRequest>, Reason) {
-        if let Some(remaining) = self.paused(input.now) {
-            return (None, Reason::Paused { remaining });
-        }
-        if input.in_transition {
-            return (None, Reason::TransitionInProgress);
-        }
-        let take = |transition| {
-            Some(TakeRequest {
-                shot: suggestion.clone(),
-                transition,
-            })
-        };
-        if input.program.is_none() {
-            return (take(self.config.transition), Reason::NothingOnAir);
-        }
-        if facts.fallback {
-            return (take(TransitionHint::Cut), Reason::Fallback);
-        }
-        let dwell = &self.config.dwell;
-        let on_air = input.program_on_air;
-        if on_air < dwell.min {
-            let remaining = dwell.min - on_air;
-            return (None, Reason::MinDwell { remaining });
-        }
-        let max = match facts.program.map(|p| p.kind) {
-            Some(CandidateKind::Wide) => dwell.max_wide,
-            _ => dwell.max_shot,
-        };
-        let due = if on_air >= max {
-            Reason::MaxDwell
-        } else if facts.beaten {
-            Reason::Better
-        } else {
-            return (None, base_reason);
-        };
-        if input.preview != Some(suggestion) {
-            return (None, Reason::AwaitingPreview);
-        }
-        match self.settling(facts.settled, input.now) {
-            Some(remaining) => (None, Reason::Settling { remaining }),
-            None => (take(self.config.transition), due),
-        }
-    }
-
-    /// Step 8 of the module docs, for a take that is due and staged: how
-    /// much longer it waits for a suggestion that is `settled` this much,
-    /// or `None` when it goes now (the shot has settled, or the wait is
-    /// over or switched off).
-    fn settling(&mut self, settled: f32, now: Duration) -> Option<Duration> {
-        if settled >= self.config.settled_at {
-            return None;
-        }
-        let since = *self.state.settling_since.get_or_insert(now);
-        let waited = now.saturating_sub(since);
-        (waited < self.config.settle_wait).then(|| self.config.settle_wait - waited)
     }
 }
 

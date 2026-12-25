@@ -70,6 +70,8 @@ pub enum Reason {
     Best,
     /// The suggestion is kept by hysteresis: `challenger`'s claim leads its
     /// own by the margin but has not held the lead for the hold time yet.
+    /// In Auto mode this is also the reason while a take that is due waits
+    /// for a challenger of a better tier.
     Holding {
         /// The shot that may replace the suggestion.
         challenger: ShotId,

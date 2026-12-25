@@ -64,6 +64,28 @@ fn max_wide_dwell_forces_a_take() {
     assert_eq!(reason, Reason::MaxDwell);
 }
 
+#[test]
+fn a_program_shot_that_left_the_list_is_timed_as_a_subject_shot() {
+    // `a` is on program and leaves the list just before 8 s (its subject
+    // retired). What kind of shot it was is not known any more, so it has
+    // the longest dwell of a subject shot, for music the shorter of the
+    // two: the take that falls due at 8 s goes by the dwell and does not
+    // wait for the fallback's cut 0.4 s later.
+    let mut sim = Sim::new(
+        director(DirectorMode::Auto, ContentProfile::Music),
+        Some("a"),
+    );
+    sim.run(Duration::from_secs(9), |now| {
+        let mut list = vec![wide("wide", "cam0")];
+        if now < Duration::from_millis(7_900) {
+            list.push(subject("a", "cam1", 0.9));
+        }
+        list
+    });
+    let at = Duration::from_secs(8);
+    assert_eq!(sim.takes, [(at, id("wide"), Reason::MaxDwell)]);
+}
+
 /// Program `wide` plus subjects `a` and `b` with the given qualities.
 fn pair(qa: f32, qb: f32) -> Vec<ShotCandidate> {
     vec![
@@ -274,6 +296,32 @@ fn clock_step_backwards_restarts_timers() {
     assert_eq!(tick(1200, &after), Some(id("a")));
     assert_eq!(tick(1800, &after), Some(id("a")));
     assert_eq!(tick(2000, &after), Some(id("b")));
+}
+
+#[test]
+fn a_clock_step_backwards_restarts_the_wait_of_a_better_shot() {
+    // The wide has been on air long enough to be left, and a is a better
+    // picture by more than the margin: the take falls due once a has
+    // been that for the hold (0.75 s). Half a second in, the clock steps
+    // back by fifty seconds. The wait is counted from the step: the take
+    // comes a hold after it, neither sooner (on the half second already
+    // waited) nor only when the clock has caught up with the old count.
+    let mut d = director(DirectorMode::Auto, ContentProfile::Talk);
+    let (program, a) = (id("wide"), id("a"));
+    let cands = [wide("wide", "cam1"), subject("a", "cam2", 1.0)];
+    let on_air = Duration::from_secs(5);
+    let mut tick = |ms| {
+        let now = Duration::from_millis(ms);
+        let decision = d.tick(&input(now, Some(&program), Some(&a), on_air, &cands));
+        assert_eq!(decision.suggestion, Some(a.clone()), "at {ms} ms");
+        decision.take.map(|take| (take.shot, decision.reason))
+    };
+    assert_eq!(tick(100_000), None);
+    assert_eq!(tick(100_500), None);
+    assert_eq!(tick(50_000), None);
+    assert_eq!(tick(50_500), None);
+    assert_eq!(tick(50_700), None);
+    assert_eq!(tick(50_750), Some((a.clone(), Reason::Better)));
 }
 
 #[test]

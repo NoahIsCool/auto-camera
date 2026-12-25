@@ -206,3 +206,18 @@ fn a_pause_holds_even_an_establishing_take() {
     assert_eq!(decision.reason, Reason::NothingOnAir);
     assert!(decision.take.is_some());
 }
+
+#[test]
+fn a_pause_is_the_reason_given_while_the_operators_own_mix_runs() {
+    // The operator mixes to the wide by hand. What holds the director back
+    // is the pause that take began, during the mix as after it, and the
+    // reason says how long it lasts.
+    let mut d = operated(DirectorMode::Auto, Takeover::Pause);
+    let cands = [wide("wide", "cam"), subject("s", "cam2", 1.0)];
+    let w = id("wide");
+    d.take_over(Duration::ZERO);
+    let mut mixing = input(tick_time(1), Some(&w), None, Duration::ZERO, &cands);
+    mixing.in_transition = true;
+    let remaining = Duration::from_millis(2_900);
+    assert_eq!(d.tick(&mixing).reason, Reason::Paused { remaining });
+}

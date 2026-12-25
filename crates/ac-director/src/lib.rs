@@ -33,6 +33,10 @@
 //!   does not wait for the maximum dwell.
 //! * **Dwell**: no ordinary take before a minimum dwell; a take is forced at a
 //!   maximum dwell (shorter for wides).
+//! * **Yielding**: a take that is due does not go to a proposal that a
+//!   shot of a better tier leads and is about to replace: it waits for
+//!   that shot, one hold time at most. A cut to the wide that a subject
+//!   shot would end a moment later is one cut too many.
 //! * **Settling**: a take whose shot is still travelling to its subject
 //!   waits for the camera, half a second at most. How settled a camera is
 //!   times the cut and never chooses the shot.
@@ -54,7 +58,8 @@
 //! * There is no take outside Auto mode, and never during a transition or
 //!   while the operator's switching pauses auto-takes.
 //! * A due take is held back for its camera by at most `settle_wait`, and
-//!   the wait changes no suggestion.
+//!   for a shot of a better tier that leads its suggestion by at most
+//!   `hold`. Neither wait changes a suggestion.
 //! * When a suggestion is chosen afresh, no eligible shot has a larger
 //!   claim than it; and every shot of positive weight that stays eligible
 //!   is suggested in the end.
