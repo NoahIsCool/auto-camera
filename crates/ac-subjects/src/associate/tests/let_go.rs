@@ -318,14 +318,19 @@ fn a_take_back_costs_a_subject_that_is_found_where_it_is_nothing() {
 
 #[test]
 fn only_an_observation_the_store_does_not_act_on_takes_anything_back() {
-    // A confident box that names a frame is a confident box.
+    // A confident box that names a frame is a confident box: the whole
+    // record is what it is after the same box without a frame named.
+    let records = |s: &SubjectStore| s.records().cloned().collect::<Vec<_>>();
     let (mut s, id) = held_and_taken_back(12, None);
+    let (mut plain, _) = held_and_taken_back(12, None);
     let sure = TrackObservation {
         unsure_since: Some(frame(3)),
         ..track(id, person(0.52, 0.5))
     };
     let ev = run(&mut s, 26..=26, |_| vec![sure]);
     assert_eq!(ev, vec![StoreEvent::Updated { id }]);
+    run(&mut plain, 26..=26, |_| vec![track(id, person(0.52, 0.5))]);
+    assert_eq!(records(&s), records(&plain));
     let rec = s.record(id).unwrap();
     assert_eq!(rec.subject.bbox, person(0.52, 0.5));
     assert_eq!(rec.last_seen, frame(26));
@@ -333,7 +338,6 @@ fn only_an_observation_the_store_does_not_act_on_takes_anything_back() {
     let (mut s, id) = held_and_taken_back(12, None);
     run(&mut s, 26..=40, |_| Vec::new());
     assert!(!s.record(id).unwrap().is_tracking());
-    let records = |s: &SubjectStore| s.records().cloned().collect::<Vec<_>>();
     let before = records(&s);
     let unsure = |id: u32| TrackObservation {
         unsure_since: Some(frame(1)),

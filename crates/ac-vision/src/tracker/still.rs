@@ -91,10 +91,10 @@
 //!
 //! * Lengths add up, so the test for movement tells the living from the
 //!   still, not the walker from the stander. A box that trembles by a
-//!   seventh of a pixel a step on a thing nine pixels wide has moved half
-//!   a width within a second. A person who stands, and whose picture then
-//!   freezes at a mediocre score for `still_steps` frames, is called
-//!   scenery until their score moves.
+//!   sixth of a pixel a step on a thing nine pixels wide has moved half
+//!   a width within a second of thirty frames. A person who stands, and
+//!   whose picture then freezes at a mediocre score for `still_steps`
+//!   frames, is called scenery until their score moves.
 //! * A subject that leaves a box which had been still for longer than
 //!   [`TRAVEL_WINDOW`] is not covered: the picture left behind is taken
 //!   for the subject as before, until whoever started it gives it up.
@@ -105,6 +105,12 @@
 //!   scenery, and the rule does nothing there.
 //! * Scenery that fits at `update_score` or more is believed. The
 //!   template learns from such a fit and fits it better still.
+//! * A source that stalls or repeats a frame shows one picture too (a
+//!   file of variable frame rate is decoded to a constant one by
+//!   repeating frames). A subject that walked and fits fairly is
+//!   uncertain from the eighth repeat until the picture moves again, and
+//!   takes back the frames of the stall. Whoever listens loses it if the
+//!   stall outlasts their patience with a tracker that is unsure.
 //!
 //! # Invariants
 //!
@@ -117,6 +123,11 @@
 //!   for, and never earlier than the subject's start.
 //! * What is remembered of the box's steps is bounded in time
 //!   ([`TRAVEL_WINDOW`]) and in number ([`MAX_STEPS`]).
+//! * The two before this hold for steps whose PTS rise, which is how the
+//!   tracker gives them (a frame it is already on is not stepped, and
+//!   the engine keeps media time rising over a loop and a reconnect). A
+//!   step from before its predecessor is not refused: the window then
+//!   keeps steps for longer than its second, bounded in number alone.
 
 use std::collections::VecDeque;
 use std::time::Duration;

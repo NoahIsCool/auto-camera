@@ -58,7 +58,8 @@
 //! of them, as if the tracker had been unsure from then on. A late answer
 //! about one of those frames then finds what it would have found had the
 //! tracker known at once: the last box it held the subject in, and how
-//! long before.
+//! long before. (For as long as the subject is tracking, that is:
+//! re-identification's limits say what is left of it once it is lost.)
 //!
 //! What a detection has borne out is not the tracker's to take back: no
 //! box of the anchor's frame or before it goes, whatever the tracker

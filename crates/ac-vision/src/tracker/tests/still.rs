@@ -376,6 +376,49 @@ fn a_subject_started_again_starts_over() {
 }
 
 #[test]
+fn a_subject_started_again_has_not_moved_whatever_its_box_did_before() {
+    // The walk onto the look-alike, and the verdict. Then the subject is
+    // started again where the box is, and from the next frame on what
+    // stands there fits the new picture only fairly (the square itself,
+    // where the picture was taken of its half-faded look-alike). One
+    // fair picture in one place: but this subject was started here and
+    // has not moved, so it is left alone.
+    const AGAIN: u64 = LAST + 11;
+    let mut tracker = TemplateTracker::default();
+    let scene = |seq: u64| {
+        if seq <= AGAIN {
+            walks_on_and_is_gone(seq)
+        } else {
+            vec![square(PLACE, 180.0, 64.0)]
+        }
+    };
+    let first = scene(0);
+    let start = first.last().unwrap().rect();
+    tracker
+        .start(&render(0, Background::Flat, &first), SubjectId(1), start)
+        .unwrap();
+    let mut last = None;
+    for seq in 1..AGAIN {
+        last = Some(tracker.update(&render(seq, Background::Flat, &scene(seq)))[0]);
+    }
+    let last = last.unwrap();
+    assert!(last.unsure_since.is_some());
+    let frame = render(AGAIN, Background::Flat, &scene(AGAIN));
+    tracker.start(&frame, SubjectId(1), last.bbox).unwrap();
+    let config = tracker.config().clone();
+    let fair = config.accept_score..config.update_score;
+    for seq in AGAIN + 1..AGAIN + 90 {
+        let o = tracker.update(&render(seq, Background::Flat, &scene(seq)))[0];
+        assert_eq!(o.unsure_since, None, "frame {seq}");
+        assert!(
+            fair.contains(&o.confidence),
+            "frame {seq}: {}",
+            o.confidence
+        );
+    }
+}
+
+#[test]
 fn a_stale_frame_leaves_the_estimate_as_it_is_with_what_it_takes_back() {
     // A frame the subject is already on leaves the estimate as it is,
     // what it takes back included.

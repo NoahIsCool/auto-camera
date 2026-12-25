@@ -267,6 +267,25 @@
 //!   there, as it does within a width ("A tracker that stayed behind").
 //!   A look that finds the subject matches it by overlap, as ever, and
 //!   the take-back has cost nothing.
+//! * The walk for a take-back is a tracking subject's. Once the subject
+//!   is lost it is measured as any lost subject is, from its box and the
+//!   time it was last seen, and both are what the tracker took back: the
+//!   reach is short by the length of the stay (0.8 widths for the quarter
+//!   second a stay lasts). An answer that takes longer than a stay and
+//!   `lost_after` together, about 1.2 s, finds the subject lost every
+//!   time, and has nothing of the take-back.
+//! * What a look bore out stops a take-back only when its answer came
+//!   first. A look about a frame already taken back, which finds the
+//!   subject in its box, sets the anchor and leaves the trail as it is,
+//!   so a later look still measures from the box held before that frame
+//!   and reaches further than it should.
+//! * Matching reads where a subject was on a frame inside a silence off
+//!   the line between the boxes around it
+//!   ([`SubjectRecord::box_at`]), as before. After a take-back that line
+//!   can lie on a detection that the boxes taken back did not overlap,
+//!   and a look that would have restarted the tracker only moves the
+//!   anchor. On the sermon it left the box sitting badly on the speaker
+//!   for one second, once in five minutes of three timings.
 //! * A look that misses a subject whose tracker holds it rightly, and
 //!   first finds something of its kind within a width of it, moves the
 //!   subject there ("A tracker that stayed behind").

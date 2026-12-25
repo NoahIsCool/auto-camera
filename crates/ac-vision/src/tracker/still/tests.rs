@@ -502,6 +502,42 @@ fn the_frame_a_verdict_names_is_between_the_start_and_the_step() {
 }
 
 #[test]
+fn a_box_that_never_left_its_start_is_scenery_since_its_start() {
+    // Started four seconds into the stream. For a second the box
+    // trembles by a fifth of a pixel about where it was started, its
+    // score never the same twice running; then one fair picture. It has
+    // moved, and it never came from anywhere: what the verdict names is
+    // the start, not the beginning of the stream.
+    let start = frame(120);
+    let mut still = Still::starting(at(40.0), start);
+    let mut x = 40.0;
+    let mut step = |n: u32, to: f64, score: f32| {
+        let seen = Seen {
+            from: at(x),
+            center: at(to),
+            score,
+            pts: frame(n),
+            level: LEVEL,
+            width: WIDTH,
+        };
+        x = to;
+        still.judge(&config(), seen)
+    };
+    for n in 121..=150 {
+        let (to, score) = if n % 2 == 0 {
+            (40.0, FAIR + 0.05)
+        } else {
+            (40.2, FAIR)
+        };
+        assert_eq!(step(n, to, score), None, "frame {n}");
+    }
+    let verdicts: Vec<_> = (151..=160).map(|n| step(n, 40.0, FAIR)).collect();
+    let named: Vec<_> = verdicts.iter().flatten().collect();
+    assert!(!named.is_empty(), "{verdicts:?}");
+    assert!(named.iter().all(|&&since| since == start), "{verdicts:?}");
+}
+
+#[test]
 fn a_run_goes_on_over_steps_the_rule_is_not_given() {
     // Frames 25 to 29 were uncertain for another reason and coasted: the
     // rule does not see them, and the same picture after them is the
