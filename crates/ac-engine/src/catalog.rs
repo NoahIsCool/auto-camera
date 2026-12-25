@@ -7,16 +7,19 @@
 //! * one wide shot per source, then
 //! * for every subject of that source (ascending id) that is visible or on
 //!   air, one shot per [`ShotPlan`] the engine core gives it: the presets of
-//!   every query the subject answers (its primary query first, then its
-//!   aliases, de-duplicated by preset id), and for an on-air subject also
-//!   those of the shots it already has (kept until it leaves the air).
+//!   the queries that make its shots (its primary query first, then the
+//!   aliases that the detector's looks have borne out, de-duplicated by
+//!   preset id), and for an on-air subject also those of the shots it
+//!   already has (kept as they are until it leaves the air).
 //!
 //! Shot ids are derived from what they frame, `"<source>/wide"` and
 //! `"<source>/<subject>/<preset>"`, so they are stable for the life of a
 //! subject, and an entry that survives a sync keeps its framing state. A
 //! subject id is never reused within a source, so an id never silently
 //! changes meaning. A subject shot is named after the query whose preset
-//! made it: "Speaker 1 Close".
+//! made it, "Speaker 1 Close", and every entry remembers that query
+//! ([`ShotEntry::query`]): it is how the engine core knows, while the shot
+//! is on air, whose shot it is, and keeps it that query's.
 //!
 //! Each subject shot owns a [`ShotFramer`] and has a [`Basis`], that of the
 //! query its plan came from (the engine core keeps the basis of an on-air
@@ -57,7 +60,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ac_core::{Basis, Extent, Point, Preset, Rect, Shot, ShotId, ShotTarget, SourceId, SubjectId};
+use ac_core::{
+    Basis, Extent, Point, Preset, QueryId, Rect, Shot, ShotId, ShotTarget, SourceId, SubjectId,
+};
 use ac_framing::{Composition, FramerConfig, ShotFramer, SubjectGeometry, compose_subject};
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +106,8 @@ pub struct ShotSpec {
     pub shot: Shot,
     /// Index of the source in the engine's source list.
     pub source: usize,
+    /// The query a subject shot is named after; `None` for wides.
+    pub query: Option<QueryId>,
     /// The preset of a subject shot.
     pub preset: Option<Preset>,
     /// How the shot measures sizes; [`Basis::Object`] for wides.
@@ -120,6 +127,9 @@ pub struct ShotPlan {
     /// detector marked a whole person is cut at body lines, on
     /// [`Basis::Object`] every box keeps the fill rule.
     pub basis: Basis,
+    /// The query the shot is named after: the one that asks for it, or
+    /// the one that did when the shot went on air.
+    pub query: QueryId,
     /// The query's operator-facing name (the query id for the kept shot of
     /// an on-air orphan).
     pub query_name: String,
@@ -169,6 +179,7 @@ pub fn desired_shots(sources: &[SourceShots<'_>]) -> Vec<ShotSpec> {
                 },
             },
             source: index,
+            query: None,
             preset: None,
             basis: Basis::Object,
             initial: Rect::FULL,
@@ -194,6 +205,7 @@ pub fn desired_shots(sources: &[SourceShots<'_>]) -> Vec<ShotSpec> {
                         },
                     },
                     source: index,
+                    query: Some(plan.query.clone()),
                     preset: Some(preset.clone()),
                     basis: plan.basis,
                     initial: subject.bbox,
@@ -237,6 +249,9 @@ pub struct ShotEntry {
     pub source: usize,
     /// The framed subject, for subject shots.
     pub subject: Option<SubjectId>,
+    /// The query the shot is named after, for subject shots: the one whose
+    /// preset made it. See the module docs.
+    pub query: Option<QueryId>,
     /// The preset, for subject shots.
     pub preset: Option<Preset>,
     /// How the shot measures sizes, from the query that asked for it;
@@ -355,8 +370,8 @@ impl Catalog {
     }
 
     /// Reconciles the entries with `specs`: existing ids keep their framing
-    /// state and take the spec's name, preset and basis, new ids start
-    /// framed on their subject, missing ids are dropped.
+    /// state and take the spec's name, query, preset and basis, new ids
+    /// start framed on their subject, missing ids are dropped.
     /// Returns the ids added and removed.
     pub fn sync(
         &mut self,
@@ -379,6 +394,7 @@ impl Catalog {
                     // same id); the framer keeps its state and eases to the
                     // new framing.
                     e.shot = spec.shot;
+                    e.query = spec.query;
                     e.preset = spec.preset;
                     e.basis = spec.basis;
                     e
@@ -502,6 +518,7 @@ fn new_entry(
         shot: spec.shot,
         source: spec.source,
         subject,
+        query: spec.query,
         preset: spec.preset,
         basis: spec.basis,
         framer,

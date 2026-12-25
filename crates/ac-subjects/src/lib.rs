@@ -15,7 +15,10 @@
 //!   detection becoming a new subject;
 //! * track observations move subjects between detections but never create
 //!   or revive one;
-//! * prompts that find the same entity become aliases of one subject;
+//! * prompts that find the same entity become aliases of one subject, and
+//!   an alias makes shots only once two looks have found the subject
+//!   under it, and then until 120 running have found it without
+//!   ([`shot_queries`]);
 //! * admission is fair across prompts and bounded by a configured number
 //!   of slots (at most [`HARD_CAP`]); subjects the operator hid hold none,
 //!   and are bounded separately;
@@ -62,6 +65,7 @@ pub mod event;
 pub mod observation;
 pub mod record;
 pub mod scores;
+pub mod shot_queries;
 pub mod store;
 mod trail;
 

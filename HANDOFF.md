@@ -1321,14 +1321,21 @@ Not done in this pass:
   `person::assumed`; ADR 0003's update of that day): a person the bottom
   of the picture cuts and nobody saw whole is cut from the crown on an
   assumed head, where the fill rule framed their whole visible body.
-  Two of its fixes were not brought over, and both faults still reproduce
-  on `main` with synthetic pictures: its alias evidence (one stray
-  detector pass gives a subject another prompt's shots until that prompt
-  is removed, and a prompt that starts to match a subject can rename one
-  of their shots while it is on air) and its tracker contrast check (the
-  light-drop jump above). Its tests are the reference for both:
-  `core/tests/shot_labels.rs` in ac-engine and `tracker/tests/contrast.rs`
-  in ac-vision, on `origin/round2-fixes`.
+  Its alias evidence was built anew on 2026-12-25
+  (`ac_subjects::shot_queries` and the engine core's shot planning; ADR
+  0003's update under Presets): one stray detector pass no longer gives a
+  subject another prompt's shots, and a prompt that starts to match a
+  subject no longer renames one of their shots while it is on air. A
+  second prompt's shots come with the second pass that finds the subject
+  under it, within eight passes of the first, and go after 120 passes
+  running that find the subject without it. The numbers were read against
+  the detection logs of three recorded stage clips; a prompt that boxes a
+  subject wrongly but regularly still gets its shots there, as before.
+  One of the draft's fixes is left, its tracker contrast check (the
+  light-drop jump above), whose fault still reproduced on `main` with
+  synthetic pictures when the draft was gone through. Its tests are the
+  reference: `tracker/tests/contrast.rs` in ac-vision, on
+  `origin/round2-fixes`.
 - Detector workers that hang are still stopped one after the other, five
   seconds each. The recording is finished first, so only the quit is slow.
 
@@ -1462,11 +1469,11 @@ decisions waiting on Noah remain listed below.
    alignment, reconnect and sample-rate-change checks.
 3. Keep the local roadmap record above current. Leave the external Claude
    update deferred until Noah resumes it.
-4. Close draft PR #6 once its remaining findings are fixed or judged not
-   worth fixing: the light-drop jump (the footage run decides) and the
-   alias shots a single detector pass adds; see "Not done in this pass"
-   above. Its bottom-cut framing is ported. Its checklist remains
-   `git show origin/notes/mac-checks:mac-checks.md`.
+4. Close draft PR #6 once its last finding is fixed or judged not worth
+   fixing: the light-drop jump, which its tracker contrast check
+   addressed (the footage run decides); see "Not done in this pass" above.
+   Its bottom-cut framing is ported, and its alias evidence is built anew.
+   Its checklist remains `git show origin/notes/mac-checks:mac-checks.md`.
 
 ## Known follow-ups
 

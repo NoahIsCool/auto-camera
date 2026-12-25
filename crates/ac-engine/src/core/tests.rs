@@ -19,6 +19,7 @@ use crate::config::{DetectorSettings, MonitorSettings, PresetSpec, QuerySettings
 use crate::discovery::synthetic_detector;
 use crate::snapshot::{EngineSnapshot, OutputView, TimingView};
 
+mod alias_shots;
 mod feedback;
 mod framing;
 mod on_air;

@@ -2,8 +2,9 @@
 //!
 //! [`ac_core::Subject`] is the part every other crate needs (id, query, box,
 //! extent, state, pin). [`SubjectRecord`] wraps it with what only identity
-//! management needs: the alias queries, operator flags, observation times and
-//! a small motion model.
+//! management needs: the alias queries (and what the looks said of each,
+//! which decides whether it makes shots: [`crate::shot_queries`]), operator
+//! flags, observation times and a small motion model.
 //!
 //! The subject's [`Extent`] is that of the newest detection applied to it
 //! (the one that created it, matched it, aliased onto it or recovered it).
@@ -139,6 +140,7 @@ use ac_core::{Extent, Point, QueryId, Rect, SourceId, Subject, SubjectId, TrackS
 
 use crate::associate::given_up::PROOF_LOOKS;
 use crate::scores::OwnScores;
+use crate::shot_queries::AliasLooks;
 use crate::trail::Trail;
 
 /// Time constant of the velocity filter, in seconds.
@@ -188,7 +190,8 @@ pub struct SubjectRecord {
     pub subject: Subject,
     /// Other queries this subject answers, sorted; never contains the primary
     /// query. Detections of these queries continue the subject instead of
-    /// creating a new one.
+    /// creating a new one. Which of them make shots is another matter
+    /// ([`Self::shot_queries`]).
     pub aliases: BTreeSet<QueryId>,
     /// Operator hid the subject from the shot list. It is still tracked, so
     /// the same entity is not re-admitted as a new visible subject. It is
@@ -240,6 +243,9 @@ pub struct SubjectRecord {
     /// to [`PROOF_LOOKS`] and kept once there (module docs, "Stayed
     /// found").
     pub(crate) found_running: u32,
+    /// What the looks said of each alias: which of them make shots
+    /// ([`crate::shot_queries`]).
+    pub(crate) alias_looks: AliasLooks,
     /// Motion model.
     pub(crate) motion: Motion,
     /// First detection batch at which the subject was unmatched while sitting
@@ -294,6 +300,7 @@ impl SubjectRecord {
             confirmed: false,
             found_look: 0,
             found_running: 0,
+            alias_looks: AliasLooks::default(),
             motion: Motion::starting(bbox, pts),
             shadowed_since: None,
             apart: BTreeSet::new(),

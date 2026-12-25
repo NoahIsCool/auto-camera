@@ -418,15 +418,19 @@ impl SubjectStore {
 
     /// The operator removed `query`.
     ///
-    /// The query is dropped from every alias list. A subject whose primary
-    /// query it was is promoted to its first alias when it has one, kept as an
-    /// orphan while it is protected, and retired otherwise (pinned and hidden
-    /// subjects included: this is an operator action, not automatic). A
-    /// promoted subject has no score of its new primary query until that
-    /// query matches it ([`SubjectRecord::primary_score`]): the scores it
-    /// held were the removed query's. What the query found without giving
-    /// it a subject is forgotten with it, and so are the places where a
-    /// subject of it was given up.
+    /// The query is dropped from every alias list, with what the looks
+    /// said of it there. A subject whose primary query it was is promoted
+    /// to an alias: the first that makes shots, or else the first whose
+    /// claim stands ([`crate::shot_queries`], "Promotion"). A subject that
+    /// has no such alias was matched by this query alone: it is kept as an
+    /// orphan while it is protected, and retired otherwise (pinned and
+    /// hidden subjects included: this is an operator action, not
+    /// automatic). A promoted subject has no score of its new primary
+    /// query until that query matches it
+    /// ([`SubjectRecord::primary_score`]): the scores it held were the
+    /// removed query's. What the query found without giving it a subject
+    /// is forgotten with it, and so are the places where a subject of it
+    /// was given up.
     pub fn remove_query(&mut self, query: &QueryId) -> Vec<StoreEvent> {
         self.bystanders.retain(|b| b.query != *query);
         self.given_up.retain(|g| g.query != *query);
@@ -436,10 +440,9 @@ impl SubjectStore {
             let Some(rec) = self.subjects.get_mut(&id) else {
                 continue;
             };
-            let mut changed = rec.aliases.remove(query);
+            let mut changed = rec.forget_alias(query);
             if rec.subject.query == *query && !rec.orphaned {
-                if let Some(first) = rec.aliases.pop_first() {
-                    rec.subject.query = first;
+                if rec.promote_alias() {
                     rec.scores.clear();
                     changed = true;
                 } else if rec.protected {
