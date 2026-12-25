@@ -40,10 +40,27 @@
 //! around within those microseconds. Dropping a `Process` that was not
 //! finished kills it at once.
 //!
+//! # Log order
+//!
+//! A child can write to stderr as soon as it runs, and the log drain
+//! pushes a line into the ring as soon as it is scheduled. Neither waits
+//! for the thread that called [`Process::spawn`]: on a busy machine that
+//! thread can be off the processor for longer than a child takes to
+//! start, print its reason and die. A caller that noted the start in the
+//! ring after `spawn` returned would then find the child's lines *before*
+//! its own note, where they read as the previous process's last words and
+//! not as this one's. So `spawn` takes the note as a callback, `started`,
+//! and runs it between starting the child and starting the drain. What the
+//! child writes earlier waits in the pipe (a child that fills the pipe
+//! blocks in its write for the moment the callback takes) and reaches the
+//! ring after whatever `started` put there.
+//!
 //! # Invariants
 //!
 //! * After `finish` (or drop) the child has been waited on: no zombie and
 //!   no live child remain.
+//! * What `started` logs comes before every stderr line of that child, in
+//!   the ring and in the app's log.
 //! * Every event channel sender belongs to one process; the receiver is
 //!   dropped before the threads are joined, so a thread blocked on a full
 //!   channel is released.
@@ -186,11 +203,20 @@ pub(crate) struct Process {
 impl Process {
     /// Starts `command` (program first) in `dir`, with all three standard
     /// streams piped, and its pipe threads.
+    ///
+    /// `started` is called once, with the child's pid, when the child
+    /// runs and before its stderr is read: what it logs comes before the
+    /// child's own lines (see "Log order" in the module docs). It is not
+    /// called for a command that cannot be started. Only the log drain is
+    /// started after it: if that thread cannot be started, `spawn` fails
+    /// (and kills the child, as on any early return) with the start
+    /// already logged.
     pub(crate) fn spawn(
         command: &[String],
         dir: Option<&std::path::Path>,
         logs: &LogRing,
         wake: &Arc<Wake>,
+        started: impl FnOnce(u32),
     ) -> io::Result<Self> {
         let (program, args) = command
             .split_first()
@@ -233,6 +259,9 @@ impl Process {
         process
             .threads
             .push(spawn_named("ac-sam-read", move || read_loop(stdout, tx))?);
+        // Before the drain exists, so nothing of the child's can be in the
+        // ring yet, however long this thread was kept from running.
+        started(process.pid);
         let (ring, pid) = (logs.clone(), process.pid);
         process.threads.push(spawn_named("ac-sam-log", move || {
             log_loop(stderr, ring, pid)
@@ -398,3 +427,6 @@ fn read_loop(stdout: ChildStdout, events: SyncSender<Event>) {
 fn log_loop(stderr: ChildStderr, logs: LogRing, pid: u32) {
     logs.drain(BufReader::new(stderr), pid);
 }
+
+#[cfg(all(test, unix))]
+mod tests;

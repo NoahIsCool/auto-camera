@@ -73,6 +73,7 @@ fn a_new_host_is_idle_and_starts_nothing() {
 fn a_missing_program_fails_to_spawn_and_then_backs_off() {
     let mut host = SamHost::new(HostConfig::new(["/nonexistent/sidecar"])).unwrap();
     assert!(matches!(host.start(), Err(HostError::Spawn(m)) if m.contains("nonexistent")));
+    assert!(host.logs().is_empty(), "no process, so no start note");
     assert!(matches!(
         host.ready(),
         Err(HostError::Unavailable {
