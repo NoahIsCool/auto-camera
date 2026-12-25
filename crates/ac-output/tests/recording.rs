@@ -340,11 +340,14 @@ fn piped_ffmpeg(dir: &Path, recording: &Path) -> PathBuf {
 /// The drive at the far end of the pipe that [`piped_ffmpeg`] makes of
 /// `recording`: a thread that takes what ffmpeg writes, except while
 /// `held`, counts it in `taken`, and returns all of it once ffmpeg has
-/// closed the file.
+/// closed the file. It sets `idle` while it honours a hold: a read that was
+/// already waiting when the hold began still returns what ffmpeg writes
+/// next, so a hold is only in force once `idle` is set.
 fn drive(
     recording: PathBuf,
     held: Arc<AtomicBool>,
     taken: Arc<AtomicUsize>,
+    idle: Arc<AtomicBool>,
 ) -> JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let deadline = Instant::now() + LIMIT;
@@ -358,9 +361,11 @@ fn drive(
         let mut chunk = vec![0; 64 * 1024];
         loop {
             if held.load(Ordering::SeqCst) {
+                idle.store(true, Ordering::SeqCst);
                 thread::sleep(Duration::from_millis(5));
                 continue;
             }
+            idle.store(false, Ordering::SeqCst);
             match pipe.read(&mut chunk).unwrap() {
                 0 => return all,
                 n => {
@@ -384,8 +389,13 @@ fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
     let mut receiver = Receiver::start(&url, &log);
     // Let the receiver listen before the first connection attempt.
     thread::sleep(Duration::from_millis(500));
-    let (held, taken) = (Arc::default(), Arc::default());
-    let drive = drive(path.clone(), Arc::clone(&held), Arc::clone(&taken));
+    let (held, taken, idle) = (Arc::default(), Arc::default(), Arc::<AtomicBool>::default());
+    let drive = drive(
+        path.clone(),
+        Arc::clone(&held),
+        Arc::clone(&taken),
+        Arc::clone(&idle),
+    );
     let enc = common::start(&OutputConfig {
         ffmpeg: piped_ffmpeg(&dir, &path),
         video_bitrate_kbps: 1500,
@@ -407,9 +417,12 @@ fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
         )
     });
 
-    // The drive stops taking anything. What is under way to it fills the
-    // pipe within a moment, and from then on ffmpeg's writes wait.
+    // The drive stops taking anything (once its read under way, if any,
+    // has returned). What is under way to it fills the pipe within a
+    // moment, and from then on ffmpeg's writes wait.
     held.store(true, Ordering::SeqCst);
+    feed.until(LIMIT, |_| idle.load(Ordering::SeqCst))
+        .expect("the drive holds");
     feed.run(Duration::from_secs(1));
     let (before, written) = (enc.stats(), taken.load(Ordering::SeqCst));
     feed.run(STALL - Duration::from_secs(1));

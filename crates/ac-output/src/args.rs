@@ -31,10 +31,15 @@
 //!    tee muxer cannot negotiate it for its FLV and MP4 slaves.
 //! 4. **Outputs.** One `tee` output so a single encode feeds every
 //!    destination. The MP4 slave comes first and is fragmented
-//!    (`+frag_keyframe+empty_moov+default_base_moof`): the file is playable
-//!    up to the last fragment written even if the process dies (ffmpeg's
-//!    file protocol writes in 256 KiB pieces, well under a second of a
-//!    program's bitrate), and the tee closes slaves in order, so the
+//!    (`+frag_keyframe+empty_moov+default_base_moof`) and flushes every
+//!    packet (`flush_packets=1`): the file is playable up to the last
+//!    fragment written even if the process dies. Without the flush ffmpeg's
+//!    file protocol writes in pieces of up to 256 KiB, which is a fraction
+//!    of a second of a busy picture but minutes of a still one (a black
+//!    program, a title, an empty stage encode at a few dozen kbit/s): the
+//!    end-to-end test of a killed encoder found only the 28-byte header on
+//!    disk after six seconds. A fragment is one `write` either way, so the
+//!    flush costs one system call per packet. The tee closes slaves in order, so the
 //!    recording is finalised before a slow RTMP slave is shut down. The RTMP
 //!    slave is FLV wrapped in the `fifo` muxer with `onfail=ignore`: the fifo
 //!    runs the network I/O on its own thread with a bounded queue that drops
@@ -185,7 +190,9 @@ fn mp4_slave(path: &str, queue: Option<u32>) -> String {
         Some(packets) => format!("onfail=ignore:use_fifo=1:fifo_options=queue_size={packets}:"),
         None => String::new(),
     };
-    format!("[f=mp4:{isolated}movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}")
+    format!(
+        "[f=mp4:{isolated}flush_packets=1:movflags=+frag_keyframe+empty_moov+default_base_moof]file:{path}"
+    )
 }
 
 /// The RTMP slave: FLV behind a dropping, self-recovering fifo, whose

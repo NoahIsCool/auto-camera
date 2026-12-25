@@ -139,7 +139,7 @@ fn tee_records_first_and_isolates_rtmp() {
     assert_eq!(
         mp4,
         "'[f=mp4:onfail=ignore:use_fifo=1:fifo_options=queue_size=3210:\
-         movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
+         flush_packets=1:movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
     );
     assert!(!mp4.contains("drop_pkts_on_overflow") && !mp4.contains("attempt_recovery"));
     // The I/O timeout is the slave's own option, in microseconds: the
@@ -208,7 +208,7 @@ fn only_a_recording_beside_a_stream_is_isolated() {
     // as nothing else waits behind its writes.
     assert_eq!(
         tee_outputs(&record_only),
-        "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
+        "'[f=mp4:flush_packets=1:movflags=+frag_keyframe+empty_moov+default_base_moof]file:/rec/program.mp4'"
     );
     let stream_only = OutputConfig {
         record_path: None,
@@ -231,7 +231,10 @@ fn the_recordings_queue_is_thirty_seconds_of_packets() {
         fps: 30,
         ..config()
     };
-    assert!(tee_outputs(&c).contains("use_fifo=1:fifo_options=queue_size=2310:movflags="));
+    assert!(
+        tee_outputs(&c)
+            .contains("use_fifo=1:fifo_options=queue_size=2310:flush_packets=1:movflags=")
+    );
 }
 
 #[test]
@@ -266,7 +269,7 @@ fn tee_escapes_awkward_paths() {
     let tee = tee_outputs(&c);
     assert_eq!(
         tee,
-        "'[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]\
+        "'[f=mp4:flush_packets=1:movflags=+frag_keyframe+empty_moov+default_base_moof]\
          file:/rec/it'\\''s a|b [1]:x.mp4'"
     );
     // Beside a stream the same path follows the fifo's options: the tee
