@@ -22,11 +22,31 @@
 //! `audio_source` is set. The check stays pure: the recording's folder is
 //! made and a free name for the file taken when the output starts (the
 //! readiness check, [`crate::readiness`], looks at both beforehand).
+//!
+//! # The sound offset
+//!
+//! `audio_delay_ms` (spec M12, the manual offset) is not the encoder's: the
+//! engine holds the sound or the picture back itself before either reaches
+//! the encoder ([`crate::output::delay`]). Its range, [`AUDIO_DELAY_MS`], is
+//! lopsided because the two sides cost differently: a second of held sound
+//! is a few hundred kilobytes, while every held picture is a whole program
+//! frame (8 MB at 1080p, so half a second at 30 fps is 124 MB).
+//!
+//! Milliseconds alone do not bound that memory: the frames held grow with
+//! the frame rate and each with the picture's size, up to 8 GB for half a
+//! second of the largest program the encoder takes (7680x4320 at 120
+//! frames a second), which no machine this runs on has to spare in the
+//! middle of a show. So the pictures held may take [`HELD_PICTURES_BYTES`]
+//! at most, and a table that asks for more is refused when it is loaded,
+//! in words that say what to change, rather than found out by the memory
+//! running out.
 
 use std::path::PathBuf;
 
 use ac_output::{AudioFormat, Encoder, OutputConfig};
 use serde::{Deserialize, Serialize};
+
+use crate::output::delay::Offset;
 
 /// The recording path checked when the table names no destination: any
 /// valid one, since only the other values are in question then.
@@ -39,6 +59,17 @@ const STAND_IN_AUDIO: AudioFormat = AudioFormat {
     sample_rate: 48_000,
     channels: 2,
 };
+
+/// The sound offsets a studio may ask for, in milliseconds: the sound up
+/// to two seconds later than the picture (a camera that arrives over a
+/// network), or the picture up to half a second later than the sound; see
+/// the module docs.
+pub const AUDIO_DELAY_MS: std::ops::RangeInclusive<i32> = -500..=2000;
+
+/// Most memory the pictures held back for a negative sound offset may
+/// take, in bytes: one gibibyte, which half a second of a 4K program at 60
+/// frames a second stays within (949 MiB); see the module docs.
+pub const HELD_PICTURES_BYTES: u64 = 1 << 30;
 
 /// Which H.264 encoder to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -101,6 +132,12 @@ pub struct OutputSettings {
     pub audio_source: Option<String>,
     /// AAC bitrate in kbit/s, `32..=512`.
     pub audio_bitrate_kbps: u32,
+    /// How much later than the picture the program's sound is put, in
+    /// milliseconds, within [`AUDIO_DELAY_MS`]; a negative value puts the
+    /// picture later instead. For a soundboard that is heard before the
+    /// cameras show the same moment, or the other way round. It takes
+    /// effect when the output starts ([`crate::output::delay`]).
+    pub audio_delay_ms: i32,
 }
 
 impl Default for OutputSettings {
@@ -117,6 +154,7 @@ impl Default for OutputSettings {
             record_path: None,
             audio_source: None,
             audio_bitrate_kbps: 160,
+            audio_delay_ms: 0,
         }
     }
 }
@@ -140,11 +178,48 @@ impl OutputSettings {
             (None, None) => Some(PathBuf::from(STAND_IN_RECORDING)),
             (_, path) => path,
         };
-        self.to_output_config(rtmp_url, record_path, Some(STAND_IN_AUDIO))
+        let mut problems: Vec<String> = self
+            .to_output_config(rtmp_url, record_path, Some(STAND_IN_AUDIO))
             .problems()
             .into_iter()
             .map(|p| format!("output: {p}"))
-            .collect()
+            .collect();
+        if !AUDIO_DELAY_MS.contains(&self.audio_delay_ms) {
+            problems.push(format!(
+                "output: audio_delay_ms = {} is outside {}..={}",
+                self.audio_delay_ms,
+                AUDIO_DELAY_MS.start(),
+                AUDIO_DELAY_MS.end()
+            ));
+        } else if self.held_picture_bytes() > HELD_PICTURES_BYTES {
+            problems.push(format!(
+                "output: audio_delay_ms = {} holds {} pictures of {}x{} back, {} MB of memory \
+                 (at most {} MB): set a shorter delay, a smaller picture or a lower frame rate",
+                self.audio_delay_ms,
+                self.held_pictures(),
+                self.width,
+                self.height,
+                self.held_picture_bytes() >> 20,
+                HELD_PICTURES_BYTES >> 20
+            ));
+        }
+        problems
+    }
+
+    /// The program frames a session holds back for the sound offset: none
+    /// for an offset that holds the sound. The sound's rate decides only
+    /// the sound's share ([`Offset::of`]).
+    pub fn held_pictures(&self) -> u32 {
+        Offset::of(self.audio_delay_ms, self.fps, STAND_IN_AUDIO.sample_rate).frames
+    }
+
+    /// The memory the pictures held back for the sound offset take, in
+    /// bytes: [`Self::held_pictures`] whole RGBA program frames.
+    pub fn held_picture_bytes(&self) -> u64 {
+        u64::from(self.held_pictures())
+            .saturating_mul(u64::from(self.width))
+            .saturating_mul(u64::from(self.height))
+            .saturating_mul(4)
     }
 
     /// The encoder config for one output session.

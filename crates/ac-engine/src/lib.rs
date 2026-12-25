@@ -104,9 +104,9 @@ pub use alarms::{Alarm, AlarmCause, AlarmChange, AlarmSeverity, Alarms};
 pub use catalog::{ShotStatus, subject_shot_id, wide_shot_id};
 pub use command::{CommandError, CommandReply, EngineCommand};
 pub use config::{
-    AudioInputEntry, ConfigError, DetectorSettings, EncoderSetting, LoadedConfig, MonitorSettings,
-    OutputSettings, PresetSpec, QuerySettings, SCHEMA_VERSION, SidecarSettings, SourceEntry,
-    StudioConfig, preset_for,
+    AUDIO_DELAY_MS, AudioInputEntry, ConfigError, DetectorSettings, EncoderSetting,
+    HELD_PICTURES_BYTES, LoadedConfig, MonitorSettings, OutputSettings, PresetSpec, QuerySettings,
+    SCHEMA_VERSION, SidecarSettings, SourceEntry, StudioConfig, preset_for,
 };
 pub use core::{EngineCore, SourceFeed, TickOutput};
 pub use detection_log::{PassRecord, PassSender};

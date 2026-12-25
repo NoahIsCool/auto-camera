@@ -2,7 +2,8 @@
 //! drops counted per session, a failed output and one that is started
 //! again by the engine, the stream reconnecting,
 //! stalled or down, a recording given up while the stream goes on, a
-//! recording without audio, and program audio dropped for its format.
+//! recording without audio, program audio dropped for its format, and the
+//! operator's mute.
 
 use super::*;
 use crate::program_audio::{AudioInputView, unheard};
@@ -387,4 +388,58 @@ fn program_audio_dropped_for_its_format_raises_for_a_stream_too() {
     assert_eq!(show.at(6.2).len(), 1);
     show.snap.output.audio.as_mut().unwrap().mismatched_blocks = 0;
     assert_eq!(show.over(6.3, 8.0, 0.1), []);
+}
+
+#[test]
+fn a_muted_program_is_a_warning_for_as_long_as_the_mute_lasts() {
+    let mut show = Show::new().program(wide("stage")).on_air();
+    assert_eq!(show.at(0.0), []);
+    show.snap.output.muted = true;
+    // Raised by the first observation that sees it, as a warning.
+    let raised = show.at(0.1);
+    let [AlarmChange::Raised(alarm)] = &raised[..] else {
+        panic!("{raised:?}");
+    };
+    assert_eq!(alarm.cause, AlarmCause::ProgramMuted);
+    assert_eq!(alarm.cause.severity(), AlarmSeverity::Warning);
+    assert_eq!(
+        alarm.message,
+        "Program sound is muted: the stream and the recording get silence. \
+         Press the red Muted button in the header to bring it back."
+    );
+    // It stays while the mute does, acknowledged or not, and the sound
+    // that is still paced behind it raises nothing else.
+    assert!(show.alarms.acknowledge(&AlarmCause::ProgramMuted));
+    assert_eq!(show.over(0.2, 60.0, 0.5), []);
+    assert_eq!(show.alarms.active().len(), 1);
+    // Taking the mute back clears it at once, with no hold.
+    show.snap.output.muted = false;
+    let cleared = show.at(60.1);
+    assert!(
+        matches!(&cleared[..], [AlarmChange::Cleared { alarm, .. }]
+            if alarm.cause == AlarmCause::ProgramMuted),
+        "{cleared:?}"
+    );
+    assert!(show.alarms.active().is_empty());
+}
+
+#[test]
+fn a_mute_is_no_warning_without_a_running_output_or_without_sound() {
+    // Muted ahead of the show: nothing goes out yet.
+    let mut idle = Show::new().program(wide("stage"));
+    idle.snap.output.muted = true;
+    assert_eq!(idle.over(0.0, 5.0, 0.1), []);
+    // A session without a sound track has nothing to mute.
+    let mut silent = Show::new().program(wide("stage")).on_air();
+    silent.snap.output.audio = None;
+    silent.snap.output.record_path = None;
+    silent.snap.output.muted = true;
+    assert_eq!(silent.over(0.0, 5.0, 0.1), []);
+    // The session ending takes the warning with it, though the mute holds.
+    let mut show = Show::new().program(wide("stage")).on_air();
+    show.snap.output.muted = true;
+    assert_eq!(show.at(0.0).len(), 1);
+    show.snap.output.state = OutputState::Finished;
+    assert_eq!(show.at(0.1).len(), 1);
+    assert!(show.alarms.active().is_empty());
 }

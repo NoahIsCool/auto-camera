@@ -182,3 +182,136 @@ fn a_bad_url_and_bitrate_fail_at_load_and_the_recording_stays_as_written() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_sound_offset_is_checked_at_both_ends_of_its_range() {
+    assert_eq!(OutputSettings::default().audio_delay_ms, 0);
+    assert_eq!(AUDIO_DELAY_MS, -500..=2000);
+    for (ms, takes) in [
+        (0, true),
+        (-500, true),
+        (2000, true),
+        (-501, false),
+        (2001, false),
+        (i32::MIN, false),
+        (i32::MAX, false),
+    ] {
+        let o = OutputSettings {
+            audio_delay_ms: ms,
+            ..OutputSettings::default()
+        };
+        match o.validate() {
+            Ok(()) => assert!(takes, "{ms} ms: accepted"),
+            Err(msg) => {
+                assert!(!takes, "{ms} ms: {msg}");
+                assert_eq!(
+                    msg,
+                    format!("output: audio_delay_ms = {ms} is outside -500..=2000")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_pictures_a_sound_offset_holds_back_are_bounded_in_memory() {
+    assert_eq!(HELD_PICTURES_BYTES, 1024 * 1024 * 1024);
+    let of = |width, height, fps, audio_delay_ms| OutputSettings {
+        width,
+        height,
+        fps,
+        audio_delay_ms,
+        ..OutputSettings::default()
+    };
+    // What a session really holds: the frames of the offset's own rule.
+    let hd = of(1920, 1080, 30, -500);
+    assert_eq!(hd.held_pictures(), 15);
+    assert_eq!(hd.held_picture_bytes(), 15 * 1920 * 1080 * 4);
+    assert_eq!(of(1920, 1080, 25, -50).held_pictures(), 2, "80 ms for 50");
+    // The sound held back is no picture, however long.
+    assert_eq!(of(7680, 4320, 120, 2000).held_picture_bytes(), 0);
+    assert_eq!(of(7680, 4320, 120, 0).held_picture_bytes(), 0);
+    for (settings, takes) in [
+        (hd, true),
+        // 4K at 60: thirty frames, 949 MiB.
+        (of(3840, 2160, 60, -500), true),
+        // The same at 120 holds twice as many, at a quarter second as many.
+        (of(3840, 2160, 120, -500), false),
+        (of(3840, 2160, 120, -250), true),
+        // 8K: fifteen frames are too many, eight are just within.
+        (of(7680, 4320, 30, -500), false),
+        (of(7680, 4320, 30, -266), true),
+        (of(7680, 4320, 30, -267), false),
+        // The sound held back at the largest program there is.
+        (of(7680, 4320, 120, 2000), true),
+    ] {
+        let (w, h, fps, ms) = (
+            settings.width,
+            settings.height,
+            settings.fps,
+            settings.audio_delay_ms,
+        );
+        let (held, bytes) = (settings.held_pictures(), settings.held_picture_bytes());
+        assert_eq!(bytes <= HELD_PICTURES_BYTES, takes, "{w}x{h} {fps} {ms}");
+        match settings.validate() {
+            Ok(()) => assert!(takes, "{w}x{h} at {fps}, {ms} ms: accepted"),
+            Err(msg) => {
+                assert!(!takes, "{w}x{h} at {fps}, {ms} ms: {msg}");
+                assert_eq!(
+                    msg,
+                    format!(
+                        "output: audio_delay_ms = {ms} holds {held} pictures of {w}x{h} back, \
+                         {} MB of memory (at most 1024 MB): set a shorter delay, a smaller \
+                         picture or a lower frame rate",
+                        bytes / (1024 * 1024)
+                    )
+                );
+            }
+        }
+    }
+    // The message in full, once: what the operator reads.
+    assert_eq!(
+        of(3840, 2160, 120, -500).validate().unwrap_err(),
+        "output: audio_delay_ms = -500 holds 60 pictures of 3840x2160 back, 1898 MB of \
+         memory (at most 1024 MB): set a shorter delay, a smaller picture or a lower frame \
+         rate"
+    );
+    // Sizes no encoder takes do not overflow the sum; the size is refused.
+    let absurd = of(u32::MAX, u32::MAX, 120, -500);
+    assert_eq!(absurd.held_picture_bytes(), u64::MAX);
+    assert!(absurd.problems().len() >= 3, "{:?}", absurd.problems());
+}
+
+#[test]
+fn the_sound_offset_is_listed_after_the_encoders_own_problems() {
+    let text = studio("audio_bitrate_kbps = 1\naudio_delay_ms = 5000");
+    let c = StudioConfig::parse(&text, false).unwrap();
+    assert_eq!(
+        c.problems(),
+        [
+            "output: audio_bitrate_kbps = 1 is outside 32..=512",
+            "output: audio_delay_ms = 5000 is outside -500..=2000",
+        ]
+    );
+}
+
+#[test]
+fn a_sound_offset_loads_from_the_table_either_way_round() {
+    let dir = temp_dir("delay");
+    let c = load(&dir, &studio("audio_delay_ms = 120")).unwrap();
+    assert_eq!(c.output.audio_delay_ms, 120);
+    let c = load(&dir, &studio("audio_delay_ms = -40")).unwrap();
+    assert_eq!(c.output.audio_delay_ms, -40);
+    // A table without the key has no offset.
+    let c = load(&dir, &studio("fps = 30")).unwrap();
+    assert_eq!(c.output.audio_delay_ms, 0);
+    match load(&dir, &studio("audio_delay_ms = 2500")) {
+        Err(ConfigError::Invalid(msg)) => {
+            assert_eq!(msg, "output: audio_delay_ms = 2500 is outside -500..=2000");
+        }
+        other => panic!("expected invalid, got {other:?}"),
+    }
+    // Milliseconds are whole: a fraction is not a value of the key.
+    assert!(load(&dir, &studio("audio_delay_ms = 1.5")).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

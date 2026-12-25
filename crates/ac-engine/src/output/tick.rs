@@ -11,7 +11,25 @@
 //! [`crate::audio`]). Neither call blocks: the encoder's queues drop
 //! instead (see `ac_output`).
 //!
-//! Each item the pacer plans is measured by the session's program meter
+//! Between the pacer and the encoder sit the operator's two controls over
+//! the program's sound (spec M12), as one path ([`super::sound`]). The
+//! mute replaces what the pacer planned with silence of the same length,
+//! so pacing goes on behind it. The sound offset ([`super::delay`]) holds
+//! the planned sound, or the program's pictures, back by a fixed amount,
+//! giving out as much as it takes in, so the counts the pacer works with
+//! are the encoder's. A mute also silences what the offset still holds,
+//! so it is heard at once; the path's docs say why both are needed.
+//!
+//! Ticks the engine skipped are repaid with repeats of the encoder's last
+//! frame, with or without an offset, and the picture's delay line is not
+//! turned for them: it holds as many frames as before. So after a stall
+//! the pictures it held come out that many frames later than their sound,
+//! for as many frames as the line is long, and the first picture taken
+//! after the stall is in step again. A stall is seen in any case; this
+//! keeps its repair to one cheap debt instead of a burst of old frames
+//! pushed into the encoder's queue just when the engine is behind.
+//!
+//! Each item that is left is measured by the session's program meter
 //! ([`LoudnessMeter`], spec M12) just before it goes to the encoder:
 //! source blocks are read in place and inserted silence is measured
 //! without a buffer, so the meter adds no copy to the hot path (the one
@@ -38,7 +56,9 @@ impl OutputController {
     /// before this one; the encoder is owed a repeated frame for each, and
     /// they count as pushed, so the encoded timeline and the audio target
     /// stay on the master clock. They also count as engine time for a
-    /// restart that waits (see `restart`), encoder or not.
+    /// restart that waits (see `restart`), encoder or not. With a sound
+    /// offset the frame or the sound that goes to the encoder is an older
+    /// one, count for count (see the module docs).
     pub fn push(
         &mut self,
         frame: &VideoFrame,
@@ -48,16 +68,19 @@ impl OutputController {
     ) {
         self.ticks += skipped;
         let Some(encoder) = &self.encoder else {
+            // Between sessions a held picture is only memory.
+            self.picture.clear();
             return;
         };
         self.frames_pushed += encoder.repeat_frames(skipped);
-        if encoder.push_frame(frame).is_ok() {
+        if encoder.push_frame(&self.picture.pass(frame)).is_ok() {
             self.frames_pushed += 1;
         }
         let Some(pacer) = &mut self.pacer else {
             return;
         };
-        for item in pacer.plan(self.frames_pushed, audio, behind) {
+        let planned = pacer.plan(self.frames_pushed, audio, behind);
+        for item in self.sound.pass(planned) {
             measure(self.meter.as_mut(), &item);
             let _ = match item {
                 PacedAudio::Block(block) => encoder.push_audio_block(&block),
@@ -87,6 +110,9 @@ impl OutputController {
             audio_format: self.audio.filter(|_| self.live()),
             loudness: self.meter.as_ref().map(LoudnessMeter::reading),
             frames_pushed: self.frames_pushed,
+            muted: self.sound.is_muted(),
+            audio_delay_ms: self.settings.audio_delay_ms,
+            has_sound: self.settings.audio_source.is_some(),
             keep_awake: self.awake.state(),
         }
     }

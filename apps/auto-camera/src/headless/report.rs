@@ -226,6 +226,7 @@ pub(super) fn summarize(
             frames_written: o.stats.as_ref().map_or(0, |st| st.frames_written),
             frames_dropped: o.stats.as_ref().map_or(0, |st| st.frames_dropped),
             loudness: o.loudness.as_ref().map(loudness_summary),
+            audio_delay_ms: o.audio_delay_ms,
             encoder: o
                 .stats
                 .as_ref()

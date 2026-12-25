@@ -376,11 +376,8 @@ fn cut_start(blocks: &mut Vec<AudioBlock>, mut n: u64) {
 /// `block` without its first `n` sample frames (fewer than it holds): the
 /// same source, sequence number and format, its PTS moved on by the frames
 /// cut (rounded down to the nanosecond).
-fn without_start(block: &AudioBlock, n: u64) -> AudioBlock {
-    let skip = usize::try_from(n)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(usize::from(block.channels))
-        .min(block.samples.len());
+pub(crate) fn without_start(block: &AudioBlock, n: u64) -> AudioBlock {
+    let skip = samples_in(block, n);
     let nanos = u128::from(n) * 1_000_000_000 / u128::from(block.sample_rate.max(1));
     let by = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
     AudioBlock {
@@ -388,6 +385,24 @@ fn without_start(block: &AudioBlock, n: u64) -> AudioBlock {
         samples: block.samples[skip..].into(),
         ..block.clone()
     }
+}
+
+/// The first `n` sample frames of `block` (all of it, if it holds no
+/// more): the same source, sequence number, format and PTS.
+pub(crate) fn only_start(block: &AudioBlock, n: u64) -> AudioBlock {
+    AudioBlock {
+        samples: block.samples[..samples_in(block, n)].into(),
+        ..block.clone()
+    }
+}
+
+/// The samples the first `n` sample frames of `block` take, at most all
+/// it holds.
+fn samples_in(block: &AudioBlock, n: u64) -> usize {
+    usize::try_from(n)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(usize::from(block.channels))
+        .min(block.samples.len())
 }
 
 #[cfg(test)]

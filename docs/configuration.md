@@ -77,6 +77,7 @@ width = 1280
 height = 720
 fps = 30
 audio_source = "cam-1"       # program audio from this source
+# audio_delay_ms = 120       # sound this much later than the picture
 # rtmp_url = "rtmp://live.example.com/app/STREAM-KEY"
 record_path = "recordings/show.mp4"
 ```
@@ -281,6 +282,22 @@ folded into left and right at −3 dB and its LFE left out. A config
 without `[[audio_inputs]]` therefore sounds as before. One reading
 changes: for a track of more than two channels the loudness meter now
 reads the stereo mix the encoder is given, not the track's own channels.
+
+#### Sound and picture in step
+
+A camera's picture takes longer to arrive than a soundboard's sound, so
+left alone a clap is heard before it is seen. `output.audio_delay_ms`
+(**Sound delay** under Settings…, Sound) puts the program's sound that
+many milliseconds later than the picture, in the stream and the recording
+alike: from -500 to 2000, 0 when not given. To find the value, record a
+clap in front of a camera and raise the delay until the clap is heard as
+it is seen. Below zero the picture is put later instead, in whole frames,
+and the sound makes up the rest (the pictures held may take 1 GB of memory
+at most, which only a program beyond 4K at 60 frames a second reaches).
+The delay applies from the output's
+start; the window's monitors are not delayed, and the output card names a
+delay that is set. Mute is not delayed: it silences the output at once,
+and the sound that returns afterwards is delayed like the rest.
 
 ### Cameras and capture devices
 

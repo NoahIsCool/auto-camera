@@ -26,7 +26,7 @@
 //! [`crate::presentation`]).
 //!
 //! Commands are applied in order at tick start, and only on this thread:
-//! `StartOutput` and `StopOutput` go to the
+//! `StartOutput`, `StopOutput` and `MuteProgram` go to the
 //! [`OutputController`](crate::output::OutputController) and every other
 //! command but `Shutdown` to the core, so no other thread touches either.
 //! `Shutdown`, or every sender gone, ends the loop, and
@@ -158,6 +158,10 @@ impl Runtime {
                         .start(rtmp_url.clone(), record_path.clone(), audio)
                 }
                 EngineCommand::StopOutput => self.output.stop(),
+                EngineCommand::MuteProgram { muted } => {
+                    self.output.set_muted(*muted);
+                    Ok(CommandReply::Done)
+                }
                 other => self.core.apply(other),
             };
             if let Some(reply) = envelope.reply {

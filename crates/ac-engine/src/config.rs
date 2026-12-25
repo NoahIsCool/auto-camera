@@ -135,7 +135,7 @@ pub use detector::DetectorSettings;
 pub use director::DirectorSettings;
 pub use discovery::DiscoverySettings;
 pub use monitors::MonitorSettings;
-pub use output::{EncoderSetting, OutputSettings};
+pub use output::{AUDIO_DELAY_MS, EncoderSetting, HELD_PICTURES_BYTES, OutputSettings};
 pub use queries::{PresetSpec, QuerySettings, Ranking, slug, validate_query};
 pub use schema::SCHEMA_VERSION;
 pub use sidecar::SidecarSettings;

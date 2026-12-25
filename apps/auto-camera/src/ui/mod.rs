@@ -29,7 +29,10 @@
 //! The window's look (palette, type scale, spacing) is one module,
 //! [`theme`], installed as the window opens; the header bar ([`header`])
 //! carries the tally lamps (ON AIR, REC, the director's mode) and the
-//! studio clock, and [`controls`] the switcher's transition block.
+//! studio clock, and [`controls`] the switcher's transition block. The
+//! program's sound is [`sound`]: the header's Mute button, and on the
+//! output card the sound offset in words above the loudness meter
+//! ([`meter`]).
 //!
 //! The window opens on [`shell`], which shows the source picker
 //! ([`picker`]) when there is no studio file yet and over a running studio
@@ -92,6 +95,7 @@ mod query_form;
 mod save;
 mod settings;
 mod shell;
+mod sound;
 mod switching;
 mod text;
 mod textures;
@@ -108,6 +112,22 @@ pub const LIST_CAMERAS: picker::Lister = crate::setup::list_cameras;
 /// The audio input lister the window's Settings panel uses.
 pub const LIST_AUDIO: settings::Lister = crate::setup::list_audio_devices;
 
+/// The smallest the window can be made, in points. Its width is what the
+/// header's controls take at their widest, 1,065 points and the bar's
+/// margins: every lamp a snapshot can light, each with its longest text,
+/// the Mute button of a studio with program sound and a clock of over a
+/// hundred hours. The engine publishes no such snapshot today (it lights
+/// ENGINE STOPPED only beside an output that is over, which takes about
+/// 1,015 points with the margins), so the bar holds whatever it may come
+/// to say; the console's tests draw it in every state at this width.
+///
+/// The figure is in the window's own points, at egui's zoom of 1. Zoomed
+/// in (Cmd-+), the same window is fewer points wide, and one at its
+/// narrowest then loses its leftmost buttons off its edge, Sources first:
+/// from a zoom of 1.1 once the engine has stopped, from 1.2 in a live
+/// show. Widening the window or zooming out (Cmd-0) brings them back.
+pub const MIN_SIZE: [f32; 2] = [1100.0, 600.0];
+
 /// Runs the window on `start` until it is closed, or until `quit` is
 /// requested (a termination signal), which closes it: a studio (its
 /// engine started here, opening with the config's warnings in its status
@@ -123,7 +143,7 @@ pub fn run(start: Start, setup: Setup, quit: QuitSignal) -> Result<Ended, String
         viewport: egui::ViewportBuilder::default()
             .with_title(shell.title())
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([960.0, 600.0])
+            .with_min_inner_size(MIN_SIZE)
             .with_drag_and_drop(true),
         event_loop_builder: event_loop_hook(),
         ..eframe::NativeOptions::default()

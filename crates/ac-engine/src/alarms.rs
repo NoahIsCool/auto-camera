@@ -45,6 +45,7 @@
 //! | recording failed | ffmpeg gave the recording up while the stream goes on: the disk is full, the drive is gone, the file reached the largest size the disk allows | the session ends |
 //! | recording without audio | the session records with no audio track, or no source audio was pushed for [`SILENT_AFTER`] | source audio for [`CLEAR_AFTER`], each piece within [`AUDIO_RECENT`] of the last; the session ends |
 //! | program audio unheard | the session (recording, streaming or both) dropped program audio since the previous observation for being in another format than the output was started with: its origin connected, or came back, at another rate | none dropped for [`CLEAR_AFTER`]; the session ends |
+//! | program muted (a warning) | the output runs with sound and the operator has muted it | the mute is taken back; the session ends |
 //!
 //! The holds of the picture alarms are short, as a black or frozen program
 //! is seen at once; those of the drop and stream alarms are longer, as
@@ -63,8 +64,11 @@
 //! Their sentences end with what the operator can do in the window; for a
 //! detector that is too slow that is, first, the Settings switch
 //! [`LOOK_CLOSER`] when the detector's passes also look at tiles.
-//! Detector slow is the one cause that is a warning rather than an alarm
-//! ([`AlarmCause::severity`]): the show still works, with less margin.
+//! Detector slow and program muted are the causes that are warnings
+//! rather than alarms ([`AlarmCause::severity`]): the show still works,
+//! with less margin, or as the operator asked. A mute is theirs to make,
+//! but one that is forgotten sends a silent show out, so it stays listed
+//! for as long as it lasts.
 //!
 //! # Acknowledging
 //!
@@ -204,6 +208,10 @@ pub enum AlarmCause {
     /// output was started with (an origin that came back at another rate),
     /// so neither the recording nor the stream hears it.
     ProgramAudioUnheard,
+    /// The operator has muted the program's sound while the output runs:
+    /// the stream and the recording get silence. A warning
+    /// ([`AlarmSeverity::Warning`]).
+    ProgramMuted,
 }
 
 impl AlarmCause {
@@ -223,13 +231,14 @@ impl AlarmCause {
             AlarmCause::RecordingFailed => "recording_failed",
             AlarmCause::RecordingWithoutAudio => "recording_without_audio",
             AlarmCause::ProgramAudioUnheard => "program_audio_unheard",
+            AlarmCause::ProgramMuted => "program_muted",
         }
     }
 
     /// Whether the cause is an alarm or a warning; see [`AlarmSeverity`].
     pub fn severity(&self) -> AlarmSeverity {
         match self {
-            AlarmCause::DetectorSlow(_) => AlarmSeverity::Warning,
+            AlarmCause::DetectorSlow(_) | AlarmCause::ProgramMuted => AlarmSeverity::Warning,
             _ => AlarmSeverity::Alarm,
         }
     }
@@ -252,6 +261,8 @@ impl AlarmCause {
             AlarmCause::DetectorNotDelivering(_) | AlarmCause::DetectorSlow(_) => QUIET_AFTER,
             AlarmCause::EncoderDrops | AlarmCause::StreamReconnecting => QUIET_AFTER,
             AlarmCause::OutputFailed | AlarmCause::StreamDown => Duration::ZERO,
+            // The operator's own switch: gone the moment they take it back.
+            AlarmCause::ProgramMuted => Duration::ZERO,
             _ => CLEAR_AFTER,
         }
     }

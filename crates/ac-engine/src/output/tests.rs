@@ -18,6 +18,7 @@ use super::*;
 pub(crate) mod fake;
 #[cfg(unix)]
 mod restart;
+mod sound;
 
 /// Settings with an ffmpeg that does not exist.
 fn settings() -> OutputSettings {

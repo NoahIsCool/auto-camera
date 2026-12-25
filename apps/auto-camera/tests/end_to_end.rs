@@ -14,6 +14,10 @@
 //!   [`check_file`]);
 //! * a file that decodes without a single error.
 //!
+//! The same measurement proves the sound delay (`output.audio_delay_ms`):
+//! a show with one puts every beep that much later against its flash, or
+//! earlier for a delay below zero, in the stream and in the recording.
+//!
 //! Then the same with trouble: the encoder killed mid-show (the app starts
 //! it again, the receiver gets a second connection and the recording a
 //! second file, each of them whole), and the app stopped by `SIGTERM`
@@ -55,8 +59,9 @@ const ONSET_ERROR_MS: f64 = 2.0;
 /// One show at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Writes a studio streaming to `url` from a file source playing `clip`.
-fn studio(dir: &Path, clip: &Path, url: &str) -> PathBuf {
+/// Writes a studio streaming to `url` from a file source playing `clip`,
+/// with the lines `more` at the end of its `[output]`.
+fn studio(dir: &Path, clip: &Path, url: &str, more: &str) -> PathBuf {
     let path = dir.join("studio.toml");
     let text = format!(
         r#"schema = 1
@@ -82,7 +87,7 @@ fps = 30
 video_bitrate_kbps = 1500
 audio_source = "cam"
 rtmp_url = "{url}"
-"#,
+{more}"#,
         clip = clip.display()
     );
     std::fs::write(&path, text).expect("studio written");
@@ -103,6 +108,11 @@ struct Show {
 
 /// Sets up a show in a new folder, or `None` when ffmpeg is missing.
 fn show(name: &str) -> Option<Show> {
+    show_with(name, "")
+}
+
+/// [`show`] with the lines `more` at the end of the studio's `[output]`.
+fn show_with(name: &str, more: &str) -> Option<Show> {
     if !media::have("ffmpeg") || !media::have("ffprobe") {
         eprintln!("skipped: ffmpeg or ffprobe is not installed");
         return None;
@@ -111,7 +121,7 @@ fn show(name: &str) -> Option<Show> {
     let clip = dir.join("sync.mp4");
     media::write_sync_clip(&clip, 20);
     let receiver = Receiver::start(&dir);
-    let studio = studio(&dir, &clip, &receiver.url);
+    let studio = studio(&dir, &clip, &receiver.url, more);
     let record = dir.join("program.mp4");
     Some(Show {
         dir,
@@ -193,6 +203,13 @@ struct Measured {
 /// Checks the streams, timing, sync and decoding of `path`, expecting at
 /// least `min_s` seconds in it, and returns what it measured.
 fn check_file(path: &Path, min_s: f64) -> Measured {
+    check_file_at(path, min_s, 0.0)
+}
+
+/// [`check_file`] for a show whose studio puts the sound `delay_ms` later
+/// than the picture (earlier, below zero): the sound is in step when it is
+/// that far from the picture.
+fn check_file_at(path: &Path, min_s: f64, delay_ms: f64) -> Measured {
     let name = path.display();
     let streams = media::streams(path);
     let video: Vec<_> = streams.iter().filter(|s| s.width > 0).collect();
@@ -260,8 +277,9 @@ fn check_file(path: &Path, min_s: f64) -> Measured {
     );
     for &o in &offsets {
         assert!(
-            (-MAX_AUDIO_EARLY_MS..=MAX_AUDIO_LATE_MS).contains(&o),
-            "{name}: sound {o:.1} ms off the picture (EBU R37: -40 to +60): {offsets:?}"
+            (-MAX_AUDIO_EARLY_MS..=MAX_AUDIO_LATE_MS).contains(&(o - delay_ms)),
+            "{name}: sound {o:.1} ms off the picture, with a delay of {delay_ms} ms set \
+             (EBU R37: -40 to +60 around it): {offsets:?}"
         );
     }
     // The sound is a stream and keeps its place to the sample. The picture
@@ -370,6 +388,53 @@ fn a_show_reaches_the_receiver_and_the_disk_whole_and_in_sync() {
         rec.offsets
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Later by 240 ms is all sound held back. Earlier by 120 ms is the
+    // picture held for four frames (133.3 ms) and the sound for the
+    // 13.3 ms that is too much. This test sees that each figure moves the
+    // sound the right way by about that much, in the stream and in the
+    // file; its window is too wide for the 13.3 ms, which the engine's
+    // own tests count to the sample.
+    for (name, delay_ms) in [("sound-later", 240_i32), ("picture-later", -120)] {
+        let more = format!("audio_delay_ms = {delay_ms}\n");
+        let Some(show) = show_with(name, &more) else {
+            return;
+        };
+        let (code, summary) = finish(start(&show, 10), Duration::from_secs(120));
+        assert_eq!(code, Some(0), "{name}: {summary}");
+        assert_eq!(summary["ok"], true, "{name}: {summary}");
+        let output = &summary["output"];
+        assert_eq!(output["state"], "finished", "{name}: {output}");
+        assert_eq!(output["audio_delay_ms"], delay_ms, "{name}: {output}");
+        assert_eq!(output["frames_dropped"], 0, "{name}: {output}");
+        let Show {
+            dir,
+            receiver,
+            record,
+            ..
+        } = show;
+        let received = receiver.finish();
+        assert_eq!(received.len(), 1, "{name}: one connection: {received:?}");
+        // Without the delay these fail: a show's own sound is 3 to 47 ms
+        // behind its picture, far outside the window around either delay.
+        let rec = check_file_at(&record, 9.0, f64::from(delay_ms));
+        let got = check_file_at(&received[0], 9.0, f64::from(delay_ms));
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        assert!(
+            (mean(&got.offsets) - mean(&rec.offsets)).abs() < 5.0,
+            "{name}: the stream's sync is the recording's: {:?} {:?}",
+            got.offsets,
+            rec.offsets
+        );
+        // Holding the picture back costs no frame: one for every 1/30 s.
+        let pushed = output["frames_written"].as_u64().unwrap_or(0) as usize;
+        assert_eq!(rec.times.len() + 1, pushed, "{name}: every frame written");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

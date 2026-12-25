@@ -48,7 +48,9 @@ fps = 30
 # rate the output was started with (its own if it was connected then,
 # else 48 kHz); at another rate an alarm says to restart the output.
 # `channels` picks the stereo pair, counted from 1; `channel_count`, optional, is what the
-# device has. Then set `audio_source = "board"` in [output].
+# device has. Then set `audio_source = "board"` in [output], and if a clap
+# is heard before the cameras show it, `audio_delay_ms` there (the sound
+# that many milliseconds later; Settings…, Sound in the window).
 # [[audio_inputs]]
 # id = "board"
 # name = "Soundboard"

@@ -41,7 +41,8 @@ use super::text::shot_name;
 pub const NOTICE_FOR: Duration = Duration::from_secs(8);
 
 /// The notice for a command's reply, if it deserves one. Routine switching
-/// replies are silent; every error is shown.
+/// replies are silent, and so is a mute, which its button shows in the
+/// header for as long as it lasts; every error is shown.
 pub fn notice_for(
     command: &str,
     reply: &Result<CommandReply, CommandError>,
@@ -57,7 +58,8 @@ pub fn notice_for(
         // The app saves the show; its notice says where ([`super::save`]).
         Ok(CommandReply::Show(_)) => None,
         Ok(CommandReply::Done) => match command {
-            "set_preview" | "cut" | "cut_to" | "auto" | "set_tbar" | "accept_suggestion" => None,
+            "set_preview" | "cut" | "cut_to" | "auto" | "set_tbar" | "accept_suggestion"
+            | "mute_program" => None,
             other => Some((format!("{other}: done"), false)),
         },
     }
@@ -222,6 +224,9 @@ mod tests {
         assert_eq!(notice_for("cut", &Ok(CommandReply::Done)), None);
         assert_eq!(notice_for("cut_to", &Ok(CommandReply::Done)), None);
         assert_eq!(notice_for("set_tbar", &Ok(CommandReply::Done)), None);
+        // The mute's button says it, for as long as it lasts.
+        let mute = ac_engine::EngineCommand::MuteProgram { muted: true };
+        assert_eq!(notice_for(mute.name(), &Ok(CommandReply::Done)), None);
         assert_eq!(
             notice_for("pin", &Ok(CommandReply::Done)),
             Some(("pin: done".into(), false))

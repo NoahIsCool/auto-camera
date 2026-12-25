@@ -20,6 +20,12 @@
 //! as long (`ac_vision::owl::tiles`; `tiles` in the studio's `[detector]`).
 //! It is on unless the studio file turns it off.
 //!
+//! Sound and picture reach the program by different roads, and a camera's
+//! is the longer one, so a clap is often heard in the stream before it is
+//! seen. [`Settings::sound_delay_ms`] is the operator's correction: how
+//! much later than the picture the sound is put (below zero, the picture
+//! later than the sound), `audio_delay_ms` in the studio's `[output]`.
+//!
 //! What can be chosen depends on the machine, and the panel must say why a
 //! choice is greyed instead of failing after Apply: [`Detectors`] holds, for
 //! each detector, whether it can run here ([`super::detectors`]), and
@@ -51,6 +57,10 @@ use ac_sources::AudioDevice;
 pub struct Settings {
     /// Where program sound comes from.
     pub sound: Sound,
+    /// How many milliseconds later than the picture the program's sound is
+    /// put, within [`SOUND_DELAYS`]; below zero the picture is put later
+    /// instead.
+    pub sound_delay_ms: i32,
     /// Which detector finds the subjects.
     pub detector: Detector,
     /// Whether OWLv2 also looks closer, at enlarged parts of a wide picture,
@@ -150,6 +160,10 @@ pub fn hidden(stream: &str) -> &'static str {
         "<hidden>"
     }
 }
+
+/// The sound delays the engine takes, in milliseconds
+/// ([`ac_engine::AUDIO_DELAY_MS`]).
+pub const SOUND_DELAYS: RangeInclusive<i32> = ac_engine::AUDIO_DELAY_MS;
 
 /// The picture sizes the panel offers, the example studios' own first.
 pub const SIZES: [(u32, u32); 2] = [(1280, 720), (1920, 1080)];

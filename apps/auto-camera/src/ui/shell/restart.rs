@@ -27,6 +27,19 @@
 //! the window can go to its trouble card and say what happened in plain
 //! words ([`super::recover`]) instead of leaving a form open over nothing.
 //!
+//! The engine also holds the mute of the program's sound, which no show
+//! holds (a show saved while muted would open silent on another day,
+//! which nobody asked for). The window reads it from the engine's newest
+//! snapshot, once the engine has answered for its show and so for every
+//! command before it, and mutes the engine it starts in its place, or the
+//! old one started again: a restart must not put a microphone back on the
+//! stream that the operator took off it. A studio whose change left it
+//! without program sound has nothing to mute. When neither the changed
+//! studio nor the old one starts, no engine is left to mute: the mute
+//! goes with the rest of what the window held, and the studio opened from
+//! the trouble card starts unmuted, as one does after a relaunch, with a
+//! button that says so.
+//!
 //! What the change itself rewrote wins over what was carried: a stream
 //! address or a recording file just stored in Settings shows in the Output
 //! panel instead of what had been typed there, since the operator has just
@@ -69,6 +82,8 @@
 //!   it, or the error is [`Refused::Stopped`].
 //! * A restarted studio saves its show where the previous one did, over the
 //!   file's config as it reads now.
+//! * A studio whose program sound was muted is muted after [`apply`],
+//!   changed or not, for as long as it has program sound.
 
 use std::path::Path;
 
@@ -156,6 +171,7 @@ pub(super) fn apply(
     }
     let lost = shell.studio.is_some() && carried.is_none();
     let typed = shell.studio.as_ref().map(|s| s.app.typed());
+    let muted = shell.studio.as_ref().is_some_and(|s| s.app.muted());
     let carry = match (&shell.studio, &carried) {
         (Some(studio), Some(show)) => Some(Carry {
             show,
@@ -221,6 +237,9 @@ pub(super) fn apply(
                 let recording = was.record_path == is.record_path;
                 new.app.retype(typed, stream, recording);
             }
+            if muted && new.parts.config.output.audio_source.is_some() {
+                new.app.mute();
+            }
             let lost = lost.then(|| NOT_CARRIED.to_owned());
             let said = said.into_iter().chain(saved.note).chain(lost);
             let said = said.chain(notes).collect();
@@ -232,7 +251,8 @@ pub(super) fn apply(
         }
         Err(e) => {
             let (change, restored) = put_back(path, &saved, e);
-            let resumed = previous.map(|old| resume(old, carried.as_ref(), typed, &shell.quit));
+            let resumed =
+                previous.map(|old| resume(old, carried.as_ref(), typed, muted, &shell.quit));
             Err(match resumed {
                 None => Refused::Kept(format!("the studio did not start: {change}")),
                 Some(Ok(studio)) => {
@@ -337,12 +357,14 @@ fn put_back(path: &Path, saved: &Saved, why: String) -> (String, bool) {
 }
 
 /// Starts the studio of `old` again as the operator had it: its config
-/// with the show the engine `carried` laid over it, and its console with
-/// what they had `typed`. The error says why it did not start.
+/// with the show the engine `carried` laid over it, its console with
+/// what they had `typed`, and its program sound `muted` if it was. The
+/// error says why it did not start.
 fn resume(
     mut old: Parts,
     carried: Option<&Show>,
     typed: Option<Typed>,
+    muted: bool,
     quit: &QuitSignal,
 ) -> Result<Studio, String> {
     if let Some(show) = carried {
@@ -353,6 +375,9 @@ fn resume(
     let mut studio = studio(engine, old, None, quit);
     if let Some(typed) = typed {
         studio.app.retype(typed, true, true);
+    }
+    if muted {
+        studio.app.mute();
     }
     Ok(studio)
 }

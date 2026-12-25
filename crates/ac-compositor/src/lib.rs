@@ -48,7 +48,9 @@
 //! the result does not depend on the thread count. [`Compositor`] owns all
 //! scratch memory (filter tables and per-band row buffers) and a small pool of
 //! output buffers that are recycled once consumers drop their frames, so
-//! steady-state rendering does not allocate. A Metal/GPU compositor will
+//! steady-state rendering does not allocate, as long as a consumer that
+//! holds program frames back says how many
+//! ([`Compositor::reserve_program`]). A Metal/GPU compositor will
 //! implement the same API later; this crate stays the bit-exact reference it
 //! is tested against.
 
@@ -63,7 +65,7 @@ use ac_core::{Rect, ShotId, SourceId};
 use ac_media::VideoFrame;
 use thiserror::Error;
 
-pub use compositor::{Compositor, TILE_GENERATIONS};
+pub use compositor::{Compositor, PROGRAM_POOL, TILE_GENERATIONS};
 
 /// Largest accepted output or tile dimension in pixels.
 pub const MAX_DIMENSION: u32 = 16_384;

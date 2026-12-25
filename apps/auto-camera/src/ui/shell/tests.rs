@@ -6,12 +6,14 @@
 //! restart in [`busy`], a change asked of an engine that does not answer
 //! in [`unanswered`], one asked while the output is live in [`live`], one
 //! that leaves no studio running in [`stopped`], leaving a form that
-//! holds changes in [`unsaved`], and the notice a frame ahead of the
-//! shutdown of a window that closes in [`closing`].
+//! holds changes in [`unsaved`], the notice a frame ahead of the
+//! shutdown of a window that closes in [`closing`], and a muted program
+//! across a restart in [`muted`].
 
 mod busy;
 mod closing;
 mod live;
+mod muted;
 mod saved_show;
 mod stopped;
 mod trouble;

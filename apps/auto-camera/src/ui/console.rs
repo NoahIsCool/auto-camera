@@ -304,6 +304,21 @@ impl Console {
         }
     }
 
+    /// Draws the header bar of `snap` along the top of `ui`, notes a press
+    /// of Sources or Settings for the shell and returns the command its
+    /// other buttons asked for. The bar is drawn by this alone, so its
+    /// tests can draw it without the rest of the console.
+    fn header(&mut self, ui: &mut Ui, snap: &EngineSnapshot) -> Option<EngineCommand> {
+        let bar = egui::Panel::top("header").frame(bar_frame());
+        let pressed = bar.show(ui, |ui| {
+            let locked = self.locked.as_deref();
+            header::show(ui, snap, &self.title, self.fps, locked)
+        });
+        self.sources |= pressed.inner.sources;
+        self.settings |= pressed.inner.settings;
+        pressed.inner.command
+    }
+
     /// Draws one frame of `snap` into `ui` and returns the commands the
     /// operator asked for. `raised` are the notices of the replies that
     /// arrived since the last frame, oldest first. `quitting` says a
@@ -358,15 +373,7 @@ impl Console {
             }
             commands.push(command);
         }
-        egui::Panel::top("header")
-            .frame(bar_frame())
-            .show(ui, |ui| {
-                let locked = self.locked.as_deref();
-                let pressed = header::show(ui, snap, &self.title, self.fps, locked);
-                commands.extend(pressed.command);
-                self.sources |= pressed.sources;
-                self.settings |= pressed.settings;
-            });
+        commands.extend(self.header(ui, snap));
         egui::Panel::bottom("status")
             .frame(bar_frame())
             .show(ui, |ui| {

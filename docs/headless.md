@@ -24,7 +24,9 @@ the same as), `subjects` lists the subjects at the end with the queries
 they answer, and for a stream `output.stream` says how its connection
 stood while the output last ran (`state`, `attempt`, `stalled`,
 `bitrate_kbps`, which is `null` on an ffmpeg older than 6.0) and how often
-it was lost and opened again (`outages`, `reconnects`). An output that
+it was lost and opened again (`outages`, `reconnects`);
+`output.audio_delay_ms` is the
+[sound delay](configuration.md#sound-and-picture-in-step) it ran with. An output that
 stops by itself in the middle of a run is started again by the engine, as
 in the window, and the run goes on: `output.restarts` counts those
 restarts and `output.restart_error` says why the newest was needed (each

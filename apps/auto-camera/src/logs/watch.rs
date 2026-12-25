@@ -12,7 +12,8 @@
 //! state (with the reason it went offline, is reconnecting or stopped), an
 //! audio input doing the same (`audio`), a detector becoming ready or
 //! failing, program changing, the director's mode, the output's lifecycle
-//! and the stream's connection.
+//! (with the sound delay it runs with), the program's mute and the
+//! stream's connection.
 //! It also renders the snapshot's summary (`summary` module) for the crash
 //! reporter, so a crash report says what the studio was doing.
 //!
@@ -230,6 +231,21 @@ struct SourceSeen {
     timeouts: Throttle,
 }
 
+/// What the "output running" line says of a session's sound: its delay
+/// against the picture when one is set. Nothing for a session without
+/// sound. (That it runs muted is a line of its own, a warning.)
+fn sound_note(o: &OutputView) -> String {
+    match (o.audio_format, o.audio_delay_ms) {
+        (None, _) | (_, 0) => String::new(),
+        (_, ms @ 1..) => format!(", sound {ms} ms later than the picture"),
+        (_, ms) => format!(", picture {} ms later than the sound", ms.unsigned_abs()),
+    }
+}
+
+/// The warning for a session that reaches its run muted: one the operator
+/// muted before the show, or an encoder started again in mid-show.
+const RUNS_MUTED: &str = "the output runs with the program sound muted";
+
 /// What the watcher remembers between snapshots; see the module docs.
 #[derive(Debug, Default)]
 pub struct Watcher {
@@ -247,6 +263,10 @@ pub struct Watcher {
     audio_inputs: HashMap<SourceId, audio::InputSeen>,
     /// The output's state.
     output: OutputState,
+    /// The program's sound was muted.
+    muted: bool,
+    /// A running session with sound was muted: silence went out.
+    silenced: bool,
     /// The stream's state.
     stream: Option<StreamState>,
 }
@@ -373,6 +393,7 @@ impl Watcher {
                     if let Some(url) = &o.rtmp_url {
                         text.push_str(&format!(", streaming to {url}"));
                     }
+                    text.push_str(&sound_note(o));
                     info(text)
                 }
                 OutputState::Finished => info(match &o.stats {
@@ -385,6 +406,22 @@ impl Watcher {
                 state => info(format!("output {}", lower(state))),
             });
         }
+        // A mute is the operator's, but on air it is what a silent stretch
+        // of a recording is traced back to: a warning whenever silence
+        // starts to go out, by a mute in mid-show or with a session that
+        // reaches its run muted (each encoder started again included).
+        let silenced = o.muted && o.state == OutputState::Running && o.audio_format.is_some();
+        if self.muted != o.muted {
+            self.muted = o.muted;
+            notes.push(match (o.muted, silenced) {
+                (true, true) => (Level::WARN, "program sound muted".to_owned()),
+                (true, false) => info("program sound muted".to_owned()),
+                (false, _) => info("program sound unmuted".to_owned()),
+            });
+        } else if silenced && !self.silenced {
+            notes.push((Level::WARN, RUNS_MUTED.to_owned()));
+        }
+        self.silenced = silenced;
         let stream = o
             .stats
             .as_ref()

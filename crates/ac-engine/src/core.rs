@@ -342,11 +342,16 @@ impl EngineCore {
             .map_err(|e| e.to_string())?;
         let director = Director::new(config.director_config().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        let compositor = Compositor::new(CompositorConfig::new(
+        let mut compositor = Compositor::new(CompositorConfig::new(
             config.output.width,
             config.output.height,
         ))
         .map_err(|e| e.to_string())?;
+        // The picture delay of a sound offset below zero holds the newest
+        // program frames back (`crate::output::delay`): the pool keeps as
+        // many more, or every render would allocate a picture.
+        let held = usize::try_from(config.output.held_pictures()).unwrap_or(usize::MAX);
+        compositor.reserve_program(held);
         let mut core = Self {
             sources,
             queries,
