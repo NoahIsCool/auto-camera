@@ -267,6 +267,73 @@ fn only_the_second_before_the_run_counts_as_movement() {
     assert_eq!(frozen_after(100), [None; 8]);
 }
 
+/// A subject on a level 64 pixels square, where a quarter of a pixel is
+/// a power of two and frames 40 ms apart have whole milliseconds: the
+/// edges of the rule can be met exactly. It is started at half width on
+/// frame 0 and takes one step of a whole box width, `moved_at` ms later.
+fn on_the_edge(moved_at: u64) -> (Still, Point) {
+    let start = Point { x: 0.5, y: 0.5 };
+    let there = Point { x: 0.75, y: 0.5 };
+    let mut still = Still::starting(start, Duration::ZERO);
+    let moved = Seen {
+        from: start,
+        center: there,
+        score: 0.9,
+        pts: Duration::from_millis(moved_at),
+        level: (64.0, 64.0),
+        width: 16.0,
+    };
+    assert_eq!(still.judge(&config(), moved), None);
+    (still, there)
+}
+
+/// Eight trusted matches 40 ms apart from `first_ms` on, each `step`
+/// level pixels to the right of the one before or back again, all with
+/// one fair score: the last verdict.
+fn eight_steps(still: &mut Still, mut from: Point, first_ms: u64, step: f64) -> Option<Duration> {
+    let mut verdict = None;
+    for n in 0..8u64 {
+        let side = if n % 2 == 0 { step } else { -step };
+        let center = Point {
+            x: from.x + side / 64.0,
+            y: from.y,
+        };
+        let seen = Seen {
+            from,
+            center,
+            score: FAIR,
+            pts: Duration::from_millis(first_ms + 40 * n),
+            level: (64.0, 64.0),
+            width: 16.0,
+        };
+        verdict = still.judge(&config(), seen);
+        from = center;
+    }
+    verdict
+}
+
+#[test]
+fn a_step_of_exactly_a_second_before_the_run_is_movement() {
+    // The box moved a width at 40 ms and stands from 1040 ms on: the
+    // step is one second old when the run begins, and counts.
+    let (mut still, there) = on_the_edge(40);
+    assert!(eight_steps(&mut still, there, 1_040, 0.0).is_some());
+    // A millisecond older, and the box has not moved in that second.
+    let (mut still, there) = on_the_edge(39);
+    assert_eq!(eight_steps(&mut still, there, 1_040, 0.0), None);
+}
+
+#[test]
+fn a_step_of_exactly_a_quarter_pixel_is_a_move() {
+    // Back and forth by a quarter of a pixel: every step moves the box,
+    // and no run begins.
+    let (mut still, there) = on_the_edge(40);
+    assert_eq!(eight_steps(&mut still, there, 80, 0.25), None);
+    // A hair less, and the box stands.
+    let (mut still, there) = on_the_edge(40);
+    assert!(eight_steps(&mut still, there, 80, 0.25 - 1.0 / 1024.0).is_some());
+}
+
 #[test]
 fn the_window_is_measured_in_time_not_in_steps() {
     // The same walk and the same stand at 10 frames a second: the walk is
