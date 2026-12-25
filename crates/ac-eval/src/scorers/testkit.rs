@@ -128,6 +128,7 @@ pub fn shot(id: &str, subject: Option<u32>, crop: Rect) -> ShotTrace {
         subject: subject.map(SubjectId),
         target: Some(crop),
         crop,
+        quality: None,
     }
 }
 
@@ -164,6 +165,7 @@ pub fn record(
             preview: None,
             transition: None,
         },
+        director: None,
     }
 }
 

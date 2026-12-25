@@ -100,6 +100,7 @@ mod tests {
                 preview: None,
                 transition: None,
             },
+            director: None,
         }
     }
 

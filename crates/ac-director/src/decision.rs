@@ -109,6 +109,39 @@ pub enum Reason {
     MaxDwell,
 }
 
+impl Reason {
+    /// A short name for the kind of reason that stays the same from tick
+    /// to tick, for logs and traces: the variant's name in snake case.
+    /// (The [`fmt::Display`] text is for the operator and counts seconds
+    /// down.)
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Reason::Off => "off",
+            Reason::NoCandidate => "no_candidate",
+            Reason::NothingOnAir => "nothing_on_air",
+            Reason::Fallback => "fallback",
+            Reason::Best => "best",
+            Reason::Holding { .. } => "holding",
+            Reason::Doubted { .. } => "doubted",
+            Reason::MinDwell { .. } => "min_dwell",
+            Reason::AwaitingPreview => "awaiting_preview",
+            Reason::Settling { .. } => "settling",
+            Reason::TransitionInProgress => "transition_in_progress",
+            Reason::Paused { .. } => "paused",
+            Reason::Better => "better",
+            Reason::MaxDwell => "max_dwell",
+        }
+    }
+
+    /// The shot this reason is about, for a reason that names one.
+    pub fn about(&self) -> Option<&ShotId> {
+        match self {
+            Reason::Holding { challenger } => Some(challenger),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -246,6 +279,52 @@ mod tests {
         ] {
             assert!(!r.to_string().is_empty());
         }
+    }
+
+    #[test]
+    fn every_reason_has_a_kind_named_after_its_variant() {
+        let shot = ShotId("cam/1/medium".into());
+        let remaining = Duration::from_millis(300);
+        let all = [
+            Reason::Off,
+            Reason::NoCandidate,
+            Reason::NothingOnAir,
+            Reason::Fallback,
+            Reason::Best,
+            Reason::Holding {
+                challenger: shot.clone(),
+            },
+            Reason::Doubted { remaining },
+            Reason::MinDwell { remaining },
+            Reason::AwaitingPreview,
+            Reason::Settling { remaining },
+            Reason::TransitionInProgress,
+            Reason::Paused { remaining },
+            Reason::Better,
+            Reason::MaxDwell,
+        ];
+        let mut kinds = std::collections::HashSet::new();
+        for reason in &all {
+            // The variant's name as `Debug` prints it, in snake case.
+            let debug = format!("{reason:?}");
+            let mut snake = String::new();
+            for c in debug.chars().take_while(char::is_ascii_alphanumeric) {
+                if c.is_ascii_uppercase() && !snake.is_empty() {
+                    snake.push('_');
+                }
+                snake.push(c.to_ascii_lowercase());
+            }
+            assert_eq!(reason.kind(), snake);
+            assert!(kinds.insert(reason.kind()), "{snake} is the kind of two");
+            // Only a reason that names a shot is about one.
+            let names = matches!(reason, Reason::Holding { .. });
+            assert_eq!(reason.about(), names.then_some(&shot), "{snake}");
+        }
+        // The time left is no part of the kind.
+        let later = Reason::MinDwell {
+            remaining: Duration::from_secs(2),
+        };
+        assert_eq!(later.kind(), "min_dwell");
     }
 
     #[test]

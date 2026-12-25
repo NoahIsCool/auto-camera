@@ -93,6 +93,7 @@ pub fn record(n: u64, sources: Vec<SourceTrace>) -> TraceRecord {
             preview: None,
             transition: None,
         },
+        director: None,
     }
 }
 

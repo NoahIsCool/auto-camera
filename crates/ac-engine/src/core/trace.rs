@@ -4,8 +4,12 @@
 //! snapshot does ([`super::snapshot`]), but as plain data for scoring
 //! instead of for the operator: each source's newest frame and its subjects
 //! (ascending id, from the store), each shot's subject, ideal crop
-//! ([`ShotEntry::ideal`](crate::catalog::ShotEntry::ideal)) and crop in
-//! display order, and the switcher's program, preview and output picture.
+//! ([`ShotEntry::ideal`](crate::catalog::ShotEntry::ideal)), crop and
+//! quality in display order, the switcher's program, preview and output
+//! picture, and the director's decision of the tick: its suggestion, the
+//! kind of its reason ([`ac_director::Reason::kind`]) and its take. The
+//! quality is the one the director was given, so a trace shows what the
+//! director saw beside what it did.
 //!
 //! It is a function of the core's state alone, which is a function of its
 //! inputs (frames, discovery results and commands, with time entering as
@@ -16,8 +20,8 @@
 //! runtime to fill in ([`crate::trace`]).
 
 use ac_eval::trace::{
-    FrameTag, ShotTrace, SourceTrace, SubjectTrace, SwitcherTrace, TRACE_VERSION, TraceRecord,
-    TransitionTrace,
+    DirectorTrace, FrameTag, ShotTrace, SourceTrace, SubjectTrace, SwitcherTrace, TRACE_VERSION,
+    TraceRecord, TransitionTrace,
 };
 
 use super::EngineCore;
@@ -58,6 +62,7 @@ impl EngineCore {
                 subject: e.subject,
                 target: e.ideal,
                 crop: e.crop,
+                quality: Some(e.quality),
             })
             .collect();
         let transition = self.switcher.in_transition().then(|| {
@@ -81,6 +86,12 @@ impl EngineCore {
                 preview: self.switcher.preview().cloned(),
                 transition,
             },
+            director: Some(DirectorTrace {
+                suggestion: self.decision.suggestion.clone(),
+                reason: self.decision.reason.kind().into(),
+                about: self.decision.reason.about().cloned(),
+                take: self.decision.take.as_ref().map(|take| take.shot.clone()),
+            }),
         }
     }
 }

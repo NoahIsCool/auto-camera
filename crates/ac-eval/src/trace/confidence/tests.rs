@@ -91,6 +91,14 @@ fn without_confidences_the_line_is_the_records_own() {
         ..record()
     };
     assert_eq!(empty.to_json_line_with(&others), empty.to_json_line());
+    // Nor one from before decisions and qualities were recorded.
+    let mut old = record();
+    old.director = None;
+    for shot in &mut old.shots {
+        shot.quality = None;
+    }
+    assert_eq!(old.to_json_line_with(&others), old.to_json_line());
+    assert!(!old.to_json_line_with(&others).contains("director"));
 }
 
 #[test]
