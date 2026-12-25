@@ -36,6 +36,28 @@ done
 cat > /dev/null
 "#;
 
+/// Waits until the stand-in at `script` can be run.
+///
+/// A file this test has just written can still be open for writing in a
+/// process that another test's thread forked while it was being written
+/// (the child holds a copy of every descriptor until it runs its own
+/// program), and running the file meanwhile fails with "Text file busy".
+/// That is a property of a test binary that writes its own programs, not
+/// of the encoder. Nobody can open the file for writing again, so once it
+/// has run it stays runnable.
+fn runnable(script: &Path) {
+    let deadline = Instant::now() + SOON;
+    loop {
+        match std::process::Command::new(script).arg("-h").output() {
+            Ok(out) if out.status.success() => return,
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
+            other => panic!("the stand-in ffmpeg does not run: {other:?}"),
+        }
+        assert!(Instant::now() < deadline, "the stand-in ffmpeg stays busy");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Tells the test that the size function was dropped, which is when the
 /// size reader's thread has ended.
 struct Ended(Sender<()>);
@@ -53,6 +75,7 @@ fn a_drive_that_does_not_answer_holds_up_neither_the_stats_nor_the_finish() {
     let script = dir.join("ffmpeg");
     std::fs::write(&script, FFMPEG).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    runnable(&script);
     let config = OutputConfig {
         ffmpeg: script,
         width: 320,
