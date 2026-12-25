@@ -294,7 +294,8 @@ clap in front of a camera and raise the delay until the clap is heard as
 it is seen. Below zero the picture is put later instead, in whole frames,
 and the sound makes up the rest. The delay applies from the output's
 start; the window's monitors are not delayed, and the output card names a
-delay that is set.
+delay that is set. Mute is not delayed: it silences the output at once,
+and the sound that returns afterwards is delayed like the rest.
 
 ### Cameras and capture devices
 

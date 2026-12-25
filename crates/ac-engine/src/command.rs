@@ -159,7 +159,10 @@ pub enum EngineCommand {
     StopOutput,
     /// Mute the program's sound, or bring it back (spec M12): while muted
     /// the stream and the recording get silence in its place. It can be
-    /// set before the output starts, and holds until it is taken back.
+    /// set before the output starts, and holds until it is taken back. A
+    /// mute is heard at once, whatever sound offset is set; taken back,
+    /// the sound returns the offset later, since nothing that came in
+    /// while muted goes out (`crate::output::sound`).
     MuteProgram {
         /// Mute (`true`) or unmute.
         muted: bool,

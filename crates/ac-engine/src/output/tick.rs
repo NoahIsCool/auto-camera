@@ -12,13 +12,13 @@
 //! instead (see `ac_output`).
 //!
 //! Between the pacer and the encoder sit the operator's two controls over
-//! the program's sound (spec M12). The mute ([`super::mute`]) replaces what
-//! the pacer planned with silence of the same length, so pacing goes on
-//! behind it. The sound offset ([`super::delay`]) holds the planned sound,
-//! or the program's pictures, back by a fixed amount, giving out as much
-//! as it takes in, so the counts the pacer works with are the encoder's.
-//! The mute comes first: what the operator mutes is the moment they see,
-//! and the offset then carries the silence along with its pictures.
+//! the program's sound (spec M12), as one path ([`super::sound`]). The
+//! mute replaces what the pacer planned with silence of the same length,
+//! so pacing goes on behind it. The sound offset ([`super::delay`]) holds
+//! the planned sound, or the program's pictures, back by a fixed amount,
+//! giving out as much as it takes in, so the counts the pacer works with
+//! are the encoder's. A mute also silences what the offset still holds,
+//! so it is heard at once; the path's docs say why both are needed.
 //!
 //! Ticks the engine skipped are repaid with repeats of the encoder's last
 //! frame, with or without an offset, and the picture's delay line is not
@@ -68,6 +68,8 @@ impl OutputController {
     ) {
         self.ticks += skipped;
         let Some(encoder) = &self.encoder else {
+            // Between sessions a held picture is only memory.
+            self.picture.clear();
             return;
         };
         self.frames_pushed += encoder.repeat_frames(skipped);
@@ -77,9 +79,7 @@ impl OutputController {
         let Some(pacer) = &mut self.pacer else {
             return;
         };
-        let planned = self
-            .mute
-            .apply(pacer.plan(self.frames_pushed, audio, behind));
+        let planned = pacer.plan(self.frames_pushed, audio, behind);
         for item in self.sound.pass(planned) {
             measure(self.meter.as_mut(), &item);
             let _ = match item {
@@ -110,7 +110,7 @@ impl OutputController {
             audio_format: self.audio.filter(|_| self.live()),
             loudness: self.meter.as_ref().map(LoudnessMeter::reading),
             frames_pushed: self.frames_pushed,
-            muted: self.mute.is_on(),
+            muted: self.sound.is_muted(),
             audio_delay_ms: self.settings.audio_delay_ms,
             has_sound: self.settings.audio_source.is_some(),
             keep_awake: self.awake.state(),

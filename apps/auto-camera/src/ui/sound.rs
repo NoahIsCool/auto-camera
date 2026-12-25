@@ -13,12 +13,22 @@
 //! silence. The engine owns the state ([`OutputView::muted`], which
 //! outlasts output sessions) and the window only draws it and asks for the
 //! other one, so a click that the engine has not yet answered never shows
-//! a state that is not true.
+//! a state that is not true. The engine makes a mute heard at once,
+//! whatever sound delay is set, and lets the sound back only the delay
+//! after the mute was taken back (nothing that came in while muted goes
+//! out), which the button's hover text says while it applies ([`hover`]):
+//! a wait of up to two seconds for the sound is otherwise a fault to the
+//! operator.
 //!
 //! The button has no keyboard shortcut. The window's keys act without
 //! focus (`super::keys`), and a mute that a stray key could set would
 //! silence a stream with nobody having meant it; a click cannot happen by
-//! accident in the same way.
+//! accident in the same way. For the same reason the button never takes
+//! the keyboard's focus: egui gives a Tab pressed with nothing focused to
+//! the first focusable widget it drew, which in the header would be this
+//! one, and Space and Enter (the cut and the take, a moment later) press
+//! whatever holds the focus. An assistive tool can still press it by
+//! name.
 //!
 //! The sound offset is set once for a venue, in Settings, and applies from
 //! the output's start. The output card says it in words whenever it is not
@@ -36,6 +46,7 @@
 //!   muted, and it is red then too.
 //! * A click asks for the opposite of the state the snapshot shows, never
 //!   of a state the window kept.
+//! * No key presses the button, Tab followed by Space or Enter included.
 
 use ac_engine::{EngineCommand, OutputView};
 use eframe::egui::{self, RichText, Ui};
@@ -52,12 +63,25 @@ pub const MUTED_KEY: &str = "Muted";
 pub const MUTED: &str = "Muted: the stream and the recording get silence";
 
 /// The button's hover text while the program's sound goes out.
-const HOVER: &str = "Silences the program's sound in the stream and the recording until you \
-                     press it again. The sound fades out and back in, without a click.";
+const HOVER: &str = "Silences the program's sound in the stream and the recording at once, \
+                     until you press it again.";
 
 /// The button's hover text while the program is muted.
 const HOVER_MUTED: &str = "The stream and the recording get silence. Press to bring the \
                            program's sound back.";
+
+/// The button's hover text for `out`: what a press does now. While muted
+/// with a sound delay set it also says that the sound takes the delay to
+/// come back.
+pub fn hover(out: &OutputView) -> String {
+    match (out.muted, out.audio_delay_ms) {
+        (false, _) => HOVER.into(),
+        (true, ms @ 1..) => format!(
+            "{HOVER_MUTED} It is back {ms} ms after the press: the sound delay set in Settings."
+        ),
+        (true, _) => HOVER_MUTED.into(),
+    }
+}
 
 /// The offset line's hover text.
 const OFFSET_HOVER: &str = "The sound delay set in Settings, under Sound. It applies to the \
@@ -93,8 +117,13 @@ pub fn mute_button(ui: &mut Ui, out: &OutputView) -> Option<EngineCommand> {
     } else {
         egui::Button::new(MUTE)
     };
-    let hover = if out.muted { HOVER_MUTED } else { HOVER };
-    let button = button.selected(out.muted).min_size(KEY_SIZE);
+    let hover = hover(out);
+    // A click only: a widget that takes the keyboard's focus is pressed by
+    // Space and Enter, and Tab would bring the focus here.
+    let button = button
+        .selected(out.muted)
+        .min_size(KEY_SIZE)
+        .sense(egui::Sense::CLICK);
     ui.add(button)
         .on_hover_text(hover)
         .clicked()
@@ -217,6 +246,79 @@ mod tests {
             h.state().asked,
             [EngineCommand::MuteProgram { muted: false }]
         );
+    }
+
+    #[test]
+    fn the_keyboard_passes_the_button_by() {
+        for muted in [false, true] {
+            let label = if muted { MUTED_KEY } else { MUTE };
+            // Between two buttons that take the focus as any button does.
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(420.0, 200.0))
+                .build_ui_state(
+                    |ui, sound: &mut Sound| {
+                        let _ = ui.button("Before");
+                        sound.asked.extend(mute_button(ui, &sound.out));
+                        let _ = ui.button("After");
+                    },
+                    Sound {
+                        out: OutputView {
+                            muted,
+                            ..with_sound()
+                        },
+                        asked: Vec::new(),
+                    },
+                );
+            h.run();
+            let focused = |h: &Harness<'static, Sound>, label: &str| {
+                h.get_by_label(label).accesskit_node().is_focused()
+            };
+            // Tab goes from the one to the other and round again, and
+            // Space and Enter press what it reached: never the mute.
+            for (stop, key) in [
+                ("Before", egui::Key::Space),
+                ("After", egui::Key::Enter),
+                ("Before", egui::Key::Enter),
+                ("After", egui::Key::Space),
+            ] {
+                h.key_press(egui::Key::Tab);
+                h.run();
+                assert!(focused(&h, stop), "{muted}: Tab did not reach {stop}");
+                assert!(!focused(&h, label), "{muted}: the mute has the focus");
+                h.key_press(key);
+                h.run();
+                assert_eq!(h.state().asked, [], "{muted}: {key:?} after Tab");
+            }
+            // By name it is pressed all the same.
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(
+                h.state().asked,
+                [EngineCommand::MuteProgram { muted: !muted }]
+            );
+        }
+    }
+
+    #[test]
+    fn the_hover_text_says_what_a_press_does_now() {
+        let mut out = with_sound();
+        assert_eq!(hover(&out), HOVER);
+        // A delay changes nothing about muting: it is heard at once.
+        out.audio_delay_ms = 800;
+        assert_eq!(hover(&out), HOVER);
+        out.muted = true;
+        assert_eq!(
+            hover(&out),
+            format!(
+                "{HOVER_MUTED} It is back 800 ms after the press: the sound delay set in \
+                 Settings."
+            )
+        );
+        // The picture's delay holds the sound for less than a frame.
+        for ms in [0, -500] {
+            out.audio_delay_ms = ms;
+            assert_eq!(hover(&out), HOVER_MUTED, "{ms}");
+        }
     }
 
     #[test]

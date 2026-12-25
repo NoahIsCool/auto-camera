@@ -53,6 +53,8 @@
 //!   its delay of calls ago, or the first frame it was ever given until
 //!   that many have come.
 //! * A delay of zero gives back what it was given, untouched.
+//! * [`SoundDelay::hush`] changes what the line's sample frames hold, never
+//!   how many there are: the counts stay the encoder's.
 //! * Total and pure: no input makes these panic (they run on the engine
 //!   thread, where a panic ends the show), and they read no clock.
 
@@ -60,6 +62,7 @@ use std::collections::VecDeque;
 
 use ac_media::VideoFrame;
 
+use super::mute;
 use crate::audio::{self, PacedAudio};
 
 /// How a session holds its picture and its sound back for a sound offset.
@@ -158,6 +161,48 @@ impl SoundDelay {
         out
     }
 
+    /// Silences what the line holds, for a mute that must be heard at
+    /// once: the first `ramp` sample frames due out keep their sound under
+    /// a ramp down to nothing ([`mute::ramped`]), so the sound does not
+    /// stop in the middle of a wave, and everything held behind them
+    /// becomes silence of the same length. Silence in the ramp's way ends
+    /// it: the program is silent from there already.
+    ///
+    /// Returns false, and leaves the line as it is, when it holds fewer
+    /// than `ramp` sample frames: there is no room for the fade here, and
+    /// it has to be made on what comes in.
+    pub fn hush(&mut self, ramp: u64) -> bool {
+        let total = self.held();
+        if ramp == 0 || total < ramp {
+            return false;
+        }
+        let whole = usize::try_from(ramp).unwrap_or(usize::MAX);
+        let mut done: u64 = 0;
+        let mut faded = VecDeque::new();
+        for item in std::mem::take(&mut self.held) {
+            if done >= ramp {
+                break;
+            }
+            match item {
+                PacedAudio::Block(block) if block.frames() > 0 => {
+                    let take = (block.frames() as u64).min(ramp - done);
+                    let start = usize::try_from(done).unwrap_or(usize::MAX);
+                    let head = audio::only_start(&block, take);
+                    faded.push_back(PacedAudio::Block(mute::ramped(&head, start, whole, true)));
+                    done += take;
+                }
+                PacedAudio::Silence(frames) if frames > 0 => done = ramp,
+                _ => {}
+            }
+        }
+        let kept: u64 = faded.iter().map(frames_of).sum();
+        if total > kept {
+            faded.push_back(PacedAudio::Silence(total - kept));
+        }
+        self.held = faded;
+        true
+    }
+
     /// Sample frames held now: the delay.
     pub fn held(&self) -> u64 {
         self.held.iter().map(frames_of).sum()
@@ -198,6 +243,12 @@ impl PictureDelay {
             self.held.front().cloned()
         };
         oldest.unwrap_or_else(|| frame.clone())
+    }
+
+    /// Lets go of the frames held, keeping the delay: for the time between
+    /// sessions, when a held frame is only memory (8 MB each at 1080p).
+    pub fn clear(&mut self) {
+        self.held = VecDeque::new();
     }
 
     /// Frames held now.

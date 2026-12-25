@@ -18,6 +18,7 @@ use super::*;
 pub(crate) mod fake;
 #[cfg(unix)]
 mod restart;
+mod sound;
 
 /// Settings with an ffmpeg that does not exist.
 fn settings() -> OutputSettings {
@@ -345,61 +346,4 @@ fn a_recording_given_up_mid_session_shows_in_the_view_and_the_session_goes_on() 
     c.start(None, Some(fake.path("next.mp4")), None).unwrap();
     assert_eq!(c.view().recording_failed, None);
     c.shutdown();
-}
-
-#[test]
-fn the_mute_is_the_operators_and_shows_in_the_view() {
-    let mut c = OutputController::new(settings());
-    assert!(!c.view().muted, "not muted until asked");
-    c.set_muted(true);
-    assert!(c.view().muted);
-    // No sound flows, so there is nothing to fade: the mute is reached
-    // at once, and a session that starts now is silent from its start.
-    assert_eq!(c.mute, {
-        let mut reached = Mute::default();
-        reached.set(true);
-        reached.settle();
-        reached
-    });
-    // A start that fails (this ffmpeg does not exist) leaves it on.
-    c.start(None, Some("/tmp/x.mp4".into()), None).unwrap();
-    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
-    assert!(c.view().muted);
-    c.set_muted(false);
-    assert!(!c.view().muted);
-    assert_eq!(c.mute, Mute::default());
-}
-
-#[test]
-fn the_view_names_the_sound_offset_and_a_silent_session_holds_nothing_back() {
-    let c = OutputController::new(OutputSettings {
-        audio_delay_ms: -40,
-        ..settings()
-    });
-    assert_eq!(c.view().audio_delay_ms, -40);
-    // The view also says whether the studio names a program sound at all.
-    assert!(!c.view().has_sound);
-    let with_sound = OutputController::new(OutputSettings {
-        audio_source: Some("board".into()),
-        ..settings()
-    });
-    assert!(with_sound.view().has_sound);
-    let stereo = AudioFormat {
-        sample_rate: 48_000,
-        channels: 2,
-    };
-    // Two frames of picture at the default 30 fps, the rest as sound.
-    assert_eq!(
-        c.offset_for(Some(stereo)),
-        Offset {
-            frames: 2,
-            samples: 1280
-        }
-    );
-    // Without sound there is nothing for the picture to be late against.
-    assert_eq!(c.offset_for(None), Offset::default());
-    assert_eq!(
-        OutputController::new(settings()).offset_for(Some(stereo)),
-        Offset::default()
-    );
 }

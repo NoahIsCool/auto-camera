@@ -249,6 +249,23 @@ impl OperatorApp {
         close_guard::output_live(&self.handle.snapshot())
     }
 
+    /// Whether the operator has the program's sound muted, as the
+    /// engine's newest snapshot tells it: what a restart of the engine
+    /// carries over with [`Self::mute`], since no show holds it. A studio
+    /// without program sound has nothing muted, whatever its engine was
+    /// told.
+    pub fn muted(&self) -> bool {
+        let out = &self.handle.snapshot().output;
+        out.has_sound && out.muted
+    }
+
+    /// Mutes the program's sound of an engine just started, without
+    /// waiting for it: the engine takes its commands in order, so the
+    /// mute is on before anything the operator asks of it next.
+    pub fn mute(&self) {
+        let _ = self.handle.post(EngineCommand::MuteProgram { muted: true });
+    }
+
     /// What the operator has typed into the console's forms.
     pub fn typed(&self) -> Typed {
         self.console.typed()

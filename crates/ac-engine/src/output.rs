@@ -99,13 +99,14 @@ mod finish;
 pub mod mute;
 pub mod paths;
 pub mod restart;
+pub mod sound;
 mod tick;
 
 use awake::SessionAwake;
-use delay::{Offset, PictureDelay, SoundDelay};
+use delay::{Offset, PictureDelay};
 pub use finish::SHUTDOWN_LIMIT;
-use mute::Mute;
 use restart::{Recovery, Wanted};
+use sound::SoundPath;
 
 /// Audio may lag video by this much before silence is inserted.
 pub(crate) const AUDIO_SLACK: Duration = Duration::from_millis(100);
@@ -151,18 +152,18 @@ pub struct OutputController {
     encoder: Option<ProgramEncoder>,
     /// Program audio pacing for the running session.
     pacer: Option<AudioPacer>,
-    /// The session's sound offset: its pictures held back
+    /// The session's sound offset where it holds the pictures back
     /// ([`delay`]), from the encoder's start.
     picture: PictureDelay,
-    /// The session's sound offset: its planned sound held back.
-    sound: SoundDelay,
-    /// The operator's mute of the program's sound, which outlasts
-    /// sessions.
-    mute: Mute,
+    /// What the planned sound goes through on its way to the encoder
+    /// ([`sound`]): the operator's mute, which outlasts sessions, and the
+    /// session's sound offset where it holds the sound back.
+    sound: SoundPath,
     /// The format of the session's program audio, if it has any.
     audio: Option<AudioFormat>,
-    /// Program loudness and peaks of the session, fed what the pacer
-    /// pushes (kept after the session ends, so its readings stay final).
+    /// Program loudness and peaks of the session, fed what the encoder
+    /// is given: the paced sound as the mute and the sound offset leave it
+    /// (kept after the session ends, so its readings stay final).
     meter: Option<ac_audio::LoudnessMeter>,
     /// Frames handed to the encoder this session.
     frames_pushed: u64,
@@ -228,8 +229,7 @@ impl OutputController {
             encoder: None,
             pacer: None,
             picture: PictureDelay::new(0),
-            sound: SoundDelay::new(0),
-            mute: Mute::default(),
+            sound: SoundPath::default(),
             audio: None,
             meter: None,
             frames_pushed: 0,
@@ -264,14 +264,13 @@ impl OutputController {
         &self.state
     }
 
-    /// Mutes or unmutes the program's sound ([`mute`]): with a short fade
-    /// while an encoder takes sound, at once otherwise, so an output that
-    /// is started muted is silent from its first sample.
+    /// Mutes or unmutes the program's sound ([`sound`]). While an encoder
+    /// takes sound a mute is heard at once, behind a short fade, whatever
+    /// the sound offset holds back; otherwise it is reached at once, so an
+    /// output that is started muted is silent from its first sample.
     pub fn set_muted(&mut self, muted: bool) {
-        self.mute.set(muted);
-        if self.encoder.is_none() || self.pacer.is_none() {
-            self.mute.settle();
-        }
+        let flowing = self.encoder.is_some() && self.pacer.is_some();
+        self.sound.set_muted(muted, flowing);
     }
 
     /// Starts a session to the given destinations (defaulting to the
@@ -378,12 +377,12 @@ impl OutputController {
                 AUDIO_MAX_LEAD,
             )
         });
-        // Every encoder counts from zero, so every one gets the lead-in.
+        // Every encoder counts from zero, so every one gets the lead-in,
+        // and starts as muted as it was asked to be, with no fade.
         let offset = self.offset_for(wanted.audio);
         self.picture = PictureDelay::new(offset.frames);
-        self.sound = SoundDelay::new(offset.samples);
-        // A session starts as muted as it was asked to be, with no fade.
-        self.mute.settle();
+        self.sound
+            .start(offset.samples, wanted.audio.map(|a| a.sample_rate));
         if !again {
             // The format passed `validate` (8 to 192 kHz, 1 to 8
             // channels), which is within what the meter takes.

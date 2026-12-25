@@ -283,3 +283,152 @@ fn a_picture_delay_of_one_frame_shows_the_frame_before() {
     let out: Vec<u64> = (0..4).map(|v| line.pass(&frame(v)).seq).collect();
     assert_eq!(out, [0, 0, 1, 2]);
 }
+
+/// A line of `delay` sample frames filled with `blocks`, which together
+/// hold as many: the lead-in has gone out and the blocks are what is held.
+fn filled(delay: u64, blocks: &[AudioBlock]) -> SoundDelay {
+    let mut line = SoundDelay::new(delay);
+    let lead_in = line.pass(blocks.iter().cloned().map(PacedAudio::Block).collect());
+    assert!(samples(&lead_in).iter().all(|s| *s == 0.0));
+    assert_eq!(line.held(), delay);
+    line
+}
+
+/// What `line` holds, read out by pushing as much silence in.
+fn read_out(line: &mut SoundDelay) -> Vec<f32> {
+    let held = line.held();
+    samples(&line.pass(vec![PacedAudio::Silence(held)]))
+}
+
+#[test]
+fn hushing_fades_what_is_due_out_and_silences_the_rest_frame_for_frame() {
+    // Three pieces of sound, so the ramp of 480 frames runs across the
+    // first and into the second.
+    let blocks = [
+        counting(1, 100, Duration::ZERO),
+        counting(201, 480, Duration::ZERO),
+        counting(1161, 480, Duration::ZERO),
+    ];
+    let sound: Vec<f32> = blocks.iter().flat_map(|b| b.samples.to_vec()).collect();
+    let mut line = filled(1060, &blocks);
+    assert!(line.hush(480));
+    assert_eq!(line.held(), 1060, "as many sample frames as before");
+    let out = read_out(&mut line);
+    assert_eq!(out.len(), sound.len());
+    for frame in 0..480 {
+        let gain = 1.0 - ((frame + 1) as f32 / 480.0).min(1.0);
+        for channel in 0..2 {
+            let i = frame * 2 + channel;
+            assert_eq!(out[i], sound[i] * gain, "frame {frame} of the ramp");
+        }
+    }
+    assert!(out[0] > 0.99 * sound[0], "the ramp starts at full level");
+    assert_eq!(out[958], 0.0, "and ends on a frame of silence");
+    assert!(out[960..].iter().all(|s| *s == 0.0), "silence behind it");
+    // What comes in afterwards goes through the line as ever.
+    let next = counting(5001, 1060, Duration::ZERO);
+    line.pass(vec![PacedAudio::Block(next.clone())]);
+    assert_eq!(read_out(&mut line), next.samples.to_vec());
+}
+
+#[test]
+fn a_line_too_short_for_the_ramp_is_left_as_it_is() {
+    let block = counting(1, 100, Duration::ZERO);
+    let mut line = filled(100, std::slice::from_ref(&block));
+    assert!(!line.hush(480));
+    let out = line.pass(vec![PacedAudio::Silence(100)]);
+    let [PacedAudio::Block(same)] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert!(Arc::ptr_eq(&same.samples, &block.samples));
+    // No delay holds nothing to hush, and a ramp of no length is none.
+    assert!(!SoundDelay::new(0).hush(480));
+    let mut line = filled(100, &[block]);
+    assert!(!line.hush(0));
+    assert!(read_out(&mut line).iter().all(|s| *s != 0.0));
+    // A line exactly as long as the ramp is all ramp.
+    let block = counting(1, 480, Duration::ZERO);
+    let mut line = filled(480, std::slice::from_ref(&block));
+    assert!(line.hush(480));
+    assert_eq!(line.held(), 480);
+    let out = read_out(&mut line);
+    assert!(out[0] > 0.0 && out[958] == 0.0 && out[959] == 0.0);
+}
+
+#[test]
+fn silence_in_the_ramps_way_ends_it() {
+    // The lead-in itself: silence stays silence, as long as it was.
+    let mut line = SoundDelay::new(1000);
+    assert!(line.hush(480));
+    assert_eq!(line.held(), 1000);
+    assert!(read_out(&mut line).iter().all(|s| *s == 0.0));
+    // Sound, a gap the pacer filled, more sound: the first piece starts
+    // the ramp and nothing after the gap is heard.
+    let mut line = SoundDelay::new(1000);
+    line.pass(vec![
+        PacedAudio::Block(counting(1, 100, Duration::ZERO)),
+        PacedAudio::Silence(50),
+        PacedAudio::Block(counting(301, 850, Duration::ZERO)),
+    ]);
+    assert!(line.hush(480));
+    assert_eq!(line.held(), 1000);
+    let out = read_out(&mut line);
+    assert_eq!(out[0], 1.0 - 1.0 / 480.0);
+    assert!(out[..200].iter().all(|s| *s > 0.0), "the ramp's start");
+    assert!(out[200..].iter().all(|s| *s == 0.0), "silent from the gap");
+}
+
+#[test]
+fn hushing_never_changes_how_much_the_line_holds_or_gives() {
+    for seed in 1..=40u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let delay = dice.below(3000);
+        let mut line = SoundDelay::new(delay);
+        let mut next = 1u32;
+        for step in 0..60 {
+            if dice.below(4) == 0 {
+                let ramp = dice.below(700);
+                let hushed = line.hush(ramp);
+                assert_eq!(hushed, ramp > 0 && delay >= ramp, "seed {seed}");
+            }
+            let mut items = Vec::new();
+            let mut given = 0u64;
+            for _ in 0..dice.below(4) {
+                let frames = dice.below(600);
+                given += frames;
+                if dice.below(5) == 0 {
+                    items.push(PacedAudio::Silence(frames));
+                } else {
+                    items.push(PacedAudio::Block(counting(
+                        next,
+                        frames as usize,
+                        Duration::ZERO,
+                    )));
+                    next += frames as u32 * 2;
+                }
+            }
+            let out = line.pass(items);
+            let got: u64 = out.iter().map(frames_of).sum();
+            assert_eq!(got, given, "seed {seed}, step {step}");
+            assert_eq!(line.held(), delay, "seed {seed}, step {step}");
+        }
+    }
+}
+
+#[test]
+fn a_cleared_picture_line_keeps_its_delay_and_starts_over() {
+    let mut line = PictureDelay::new(2);
+    for value in 1..=3 {
+        line.pass(&frame(value));
+    }
+    assert_eq!(line.held(), 2);
+    line.clear();
+    assert_eq!(line.held(), 0);
+    // The next session's first picture is its lead-in, not an old one.
+    let shown: Vec<u8> = (10..=13).map(|v| line.pass(&frame(v)).data[0]).collect();
+    assert_eq!(shown, [10, 10, 10, 11]);
+    // A line without a delay has nothing to let go of.
+    let mut none = PictureDelay::new(0);
+    none.clear();
+    assert_eq!(none.pass(&frame(7)).data[0], 7);
+}

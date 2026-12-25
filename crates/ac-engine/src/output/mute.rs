@@ -1,4 +1,5 @@
-//! Muting the program's sound (spec M12, "mute").
+//! Muting the program's sound (spec M12, "mute"): the gate at the input of
+//! the program's sound path ([`super::sound`]).
 //!
 //! # Theory
 //!
@@ -7,21 +8,23 @@
 //! many sample frames of silence, or everything after it would play early.
 //! [`Mute::apply`] does that to one tick's planned sound, item for item.
 //!
-//! It sits behind the pacer and ahead of the sound offset's delay line
-//! ([`super::delay`]). Behind the pacer, because pacing must go on as if
-//! nothing had happened (its fills, cuts and counters are about what the
-//! source delivers), so the sound comes back in step. Ahead of the delay
-//! line, because the operator mutes the moment they see: the sound of that
-//! moment is what goes silent, and the line then carries the silence along
-//! with that moment's pictures.
+//! It sits behind the pacer, because pacing must go on as if nothing had
+//! happened (its fills, cuts and counters are about what the source
+//! delivers), so the sound comes back in step. And it sits ahead of the
+//! sound offset's delay line ([`super::delay`]): sound that comes in while
+//! the program is muted never enters the line, so it can never go out,
+//! however long the line is and whenever the mute is taken back. What the
+//! line already holds when the operator mutes is the path's to silence
+//! ([`super::sound`]).
 //!
 //! Sound that stops or starts in the middle of a wave is heard as a click,
-//! so a change during a session is a ramp: the first block after it fades
-//! over [`RAMP`] down to silence, or up from it. A session that starts
-//! muted is silent from its first sample ([`Mute::settle`]): there is
-//! nothing to fade from. Neither is there after silence the pacer planned
-//! (a source that stalled): a mute that meets it first is reached there,
-//! and no sound follows it.
+//! so a change during a session is a ramp ([`ramped`]): the first block
+//! after it fades over [`RAMP`] down to silence, or up from it. A session
+//! that starts muted is silent from its first sample ([`Mute::settle`]):
+//! there is nothing to fade from. Neither is there after silence the pacer
+//! planned (a source that stalled), nor after the path has faded out what
+//! its line held: a mute that meets either first is reached there, and no
+//! sound follows it.
 //!
 //! # Invariants
 //!
@@ -82,7 +85,9 @@ impl Mute {
                 PacedAudio::Block(block) if block.frames() == 0 => PacedAudio::Block(block),
                 PacedAudio::Block(block) if self.silent != self.on => {
                     self.silent = self.on;
-                    PacedAudio::Block(faded(&block, self.on))
+                    // A block shorter than the ramp fades over all of it.
+                    let ramp = ramp_frames(block.sample_rate).min(block.frames());
+                    PacedAudio::Block(ramped(&block, 0, ramp, self.on))
                 }
                 PacedAudio::Block(block) if self.on => PacedAudio::Silence(block.frames() as u64),
                 // Silence the pacer planned leaves nothing to fade out.
@@ -96,19 +101,28 @@ impl Mute {
     }
 }
 
-/// `block` with its first [`RAMP`] (all of a shorter block) faded down to
-/// silence and the rest silent (`out`), or faded up from silence and the
-/// rest as it was.
-fn faded(block: &AudioBlock, out: bool) -> AudioBlock {
+/// [`RAMP`] in sample frames at `rate` sample frames a second, at least
+/// one.
+pub(super) fn ramp_frames(rate: u32) -> usize {
+    ((RAMP.as_secs_f64() * f64::from(rate)).round() as usize).max(1)
+}
+
+/// `block` under a linear ramp of `ramp` sample frames of which `done`
+/// have been given out before it: fading down to silence (`out`) or up
+/// from it. Past the ramp's end a block that fades out is silent and one
+/// that fades in is as it was. The gain of the ramp's frame `k`, counted
+/// from 0, is `(k + 1) / ramp` on the way up and one less that on the way
+/// down, so a ramp down ends on a frame of silence and a ramp up on a
+/// frame at full level.
+pub(super) fn ramped(block: &AudioBlock, done: usize, ramp: usize, out: bool) -> AudioBlock {
     let channels = usize::from(block.channels).max(1);
-    let ramp = (RAMP.as_secs_f64() * f64::from(block.sample_rate)).round() as usize;
-    let ramp = ramp.clamp(1, block.frames().max(1));
+    let ramp = ramp.max(1) as f32;
     let samples: Vec<f32> = block
         .samples
         .chunks(channels)
         .enumerate()
         .flat_map(|(frame, chunk)| {
-            let up = ((frame + 1) as f32 / ramp as f32).min(1.0);
+            let up = (done.saturating_add(frame).saturating_add(1) as f32 / ramp).min(1.0);
             let gain = if out { 1.0 - up } else { up };
             chunk.iter().map(move |s| s * gain)
         })

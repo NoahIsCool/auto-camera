@@ -74,8 +74,9 @@ The window is always dark and set in Inter, laid out after broadcast
 switchers (vMix, ATEM Software Control, OBS) and sized for an operator
 sitting back from the screen. A header bar carries Sources…, Settings…,
 Save show, **Mute** (in a studio with program sound: one click fades the
-sound out of the stream and the recording, the button stays red and reads
-Muted until it is clicked again, and no key presses it) and the tally
+sound out of the stream and the recording at once, whatever sound delay is
+set; the button stays red and reads Muted until it is clicked again, the
+sound then returns after the sound delay, and no key presses it) and the tally
 lamps: the director's mode, ON AIR
 (red while the stream is connected, amber while it connects, reconnects,
 stalls or is down) and REC, each with the time the output has run, and

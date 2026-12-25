@@ -689,7 +689,7 @@ fn the_mute_button_is_a_click_and_no_key() {
     press(&mut h, Key::Space);
     assert_eq!(sent(&mut h), [EngineCommand::Cut { preview: staged }]);
     // No key mutes or brings the sound back, whichever is pressed. (Tab
-    // is left out: it hands the keyboard to a widget, on purpose.)
+    // is left for below: it hands the keyboard to a widget, on purpose.)
     for muted in [false, true] {
         h.state_mut().snap.output.muted = muted;
         h.run();
@@ -712,6 +712,35 @@ fn the_mute_button_is_a_click_and_no_key() {
     h.get_by_label(MUTED_KEY).click();
     h.run();
     assert_eq!(sent(&mut h), [EngineCommand::MuteProgram { muted: false }]);
+    // Tab hands the keyboard to the first widget that takes it, and Space
+    // or Enter then press that widget: never the mute, which the header
+    // draws first of all.
+    for (muted, key) in [
+        (false, Key::Space),
+        (false, Key::Enter),
+        (true, Key::Space),
+        (true, Key::Enter),
+    ] {
+        let mut snap = on_air();
+        snap.output.has_sound = true;
+        snap.output.muted = muted;
+        let mut h = window(snap);
+        let label = if muted { MUTED_KEY } else { MUTE };
+        press(&mut h, Key::Tab);
+        assert!(paused(&h), "Tab gave the keyboard to a widget");
+        assert!(
+            !h.get_by_label(label).accesskit_node().is_focused(),
+            "the mute has the focus"
+        );
+        press(&mut h, key);
+        let asked = sent(&mut h);
+        assert!(
+            !asked
+                .iter()
+                .any(|c| matches!(c, EngineCommand::MuteProgram { .. })),
+            "Tab then {key:?}, muted {muted}: {asked:?}"
+        );
+    }
     // A studio without program sound has no such button.
     let h = window(on_air());
     assert!(h.query_by_label(MUTE).is_none());

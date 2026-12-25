@@ -436,8 +436,10 @@ pub struct OutputView {
     /// given silence in its place until the operator takes the mute back.
     /// It is theirs, not a session's, so it holds across starts.
     pub muted: bool,
-    /// The sound offset the output starts with (`output.audio_delay_ms`):
-    /// how many milliseconds later than the picture the sound is put.
+    /// The sound offset the studio sets (`output.audio_delay_ms`): how
+    /// many milliseconds later than the picture a session's sound is put.
+    /// It is the setting, also while no session runs and for a session
+    /// without sound, which holds nothing back.
     pub audio_delay_ms: i32,
     /// Whether the studio names a program sound (`output.audio_source`),
     /// live session or not: without one there is nothing to mute or move.
