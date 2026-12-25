@@ -12,16 +12,20 @@
 //! workspace's manifests): neither the output crate, whose encoder runs on
 //! the wall clock, nor the sidecar host, which answers in real time, nor a
 //! signal handler or a timer can come in without a decision made here.
+//! `ac-eval` is on the list for the package's second binary, `eval-score`:
+//! it is a pure crate (its own dependency test keeps I/O and clocks out of
+//! it), and the runner's trace is its `TraceRecord` already.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The crates the runner may depend on (normal and build dependencies),
 /// sorted.
-const ALLOWED: [&str; 9] = [
+const ALLOWED: [&str; 10] = [
     "ac-core",
     "ac-director",
     "ac-engine",
+    "ac-eval",
     "ac-media",
     "ac-sources",
     "ac-vision",

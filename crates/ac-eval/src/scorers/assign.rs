@@ -4,7 +4,9 @@
 //! labelled people to the subjects found there (most matches, then most
 //! overlap), and IDF1's people to subjects over the whole clip (most frames
 //! in common). Greedy matching is not optimal for either, and a greedy
-//! IDF1 can come out lower than the true one.
+//! IDF1 can come out lower than the true one. The consistency scorer
+//! ([`crate::consistency`]) pairs a look's things with subjects the same
+//! way, for the numbers a thing had from look to look.
 //!
 //! [`minimize`] is the Kuhn–Munkres algorithm with row and column
 //! potentials (Jonker–Volgenant's shortest augmenting paths), `O(n² m)` for

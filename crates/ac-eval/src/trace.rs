@@ -31,6 +31,12 @@
 //! Boxes, targets and crops are in normalized source coordinates (`x`, `y`,
 //! `w`, `h`), as everywhere in the engine.
 //!
+//! A subject's entry in a file may also carry `confidence`, the fast
+//! tracker's newest confidence in it. It is not a field of the record:
+//! the engine core does not write it, and a writer that knows it adds it
+//! from a table beside the record ([`confidence`], which also says how it
+//! is read back).
+//!
 //! # Format
 //!
 //! One record per line, as compact JSON ending in `\n`
@@ -59,7 +65,9 @@
 //!   order, every sequence has a fixed order, and there are no maps.
 //! * Times are whole nanoseconds of media time (`*_ns`), so they read back
 //!   exactly. Coordinates are written in the shortest form that reads back
-//!   to the same number, so a line read and written again is unchanged.
+//!   to the same number, so a line read and written again is unchanged
+//!   (a line that carries confidences: when they are read and written
+//!   with it, [`confidence`]).
 //! * `version` is [`TRACE_VERSION`], and a line of another version is
 //!   refused rather than misread. Readers ignore fields they do not know,
 //!   so fields can be added within a version; removing, renaming or
@@ -72,6 +80,10 @@ use std::time::Duration;
 
 use ac_core::{QueryId, Rect, ShotId, SourceId, SubjectId, TrackState};
 use serde::{Deserialize, Serialize};
+
+pub mod confidence;
+
+pub use confidence::{Confidences, parse_confidences};
 
 /// Version of the trace format that this crate writes and reads.
 pub const TRACE_VERSION: u32 = 1;

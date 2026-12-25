@@ -5,7 +5,7 @@ use super::*;
 
 /// A record with every kind of value: a frame and none, a tracking and a
 /// lost subject, a wide, a framed and a held shot, and a running mix.
-fn record() -> TraceRecord {
+pub(super) fn record() -> TraceRecord {
     let cam = SourceId("cam".into());
     TraceRecord {
         version: TRACE_VERSION,

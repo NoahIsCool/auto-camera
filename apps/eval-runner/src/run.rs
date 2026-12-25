@@ -18,7 +18,9 @@
 //!    ticks, as if a worker had taken that long, then handed in at step 2
 //!    with that latency;
 //! 5. the tick's trace record goes to the trace, with the schedule's word
-//!    on lateness and skipped ticks (false and 0 on a virtual clock).
+//!    on lateness and skipped ticks (false and 0 on a virtual clock) and
+//!    with the fast tracker's confidence in each subject it runs on
+//!    (`crate::certainty`).
 //!
 //! After the first tick an operator puts the first available wide shot on
 //! program, as the headless app does, unless the director is on auto (it
@@ -33,7 +35,8 @@
 //!
 //! The core is deterministic: equal frames, results and commands at equal
 //! media times give equal states and so byte-equal trace records
-//! (`ac_engine::core::trace`). Here all of them are functions of the
+//! (`ac_engine::core::trace`), and the confidences written with them are
+//! read from that state. Here all of them are functions of the
 //! config, the inputs and the detector's answers, and the order of events
 //! is fixed (one thread, results in request order). A replay of a run's
 //! detection log answers every request of the replay, which asks about the
@@ -67,6 +70,7 @@ use ac_sources::{Clock, VirtualClock};
 use ac_vision::VisionError;
 use serde::Serialize;
 
+use crate::certainty;
 use crate::detectors::{self, Detections, SourceDetector};
 use crate::inputs::Input;
 
@@ -344,7 +348,8 @@ impl Runner {
             let mut record = self.core.trace_record();
             record.late = late;
             record.skipped = skipped;
-            trace.write_all(record.to_json_line().as_bytes())?;
+            let confidences = certainty::confidences(&self.core, &record);
+            trace.write_all(record.to_json_line_with(&confidences).as_bytes())?;
             self.report.ticks += 1;
             self.report.media_s = media_time.as_secs_f64();
             if self.report.ticks == 1 {

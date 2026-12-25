@@ -3,8 +3,9 @@
 use std::io;
 use std::time::Duration;
 
+use ac_core::TrackState;
 use ac_engine::config::{DetectorSettings, QuerySettings};
-use ac_eval::trace::{TraceRecord, parse_trace};
+use ac_eval::trace::{TraceRecord, parse_confidences, parse_trace};
 use ac_sources::SourceConfig;
 use ac_vision::{PassRecord, parse_pass_log};
 
@@ -303,4 +304,102 @@ fn the_clock_moves_by_exactly_the_ticks_run() {
     let period = Duration::from_secs_f64(1.0 / 30.0);
     assert_eq!(clock.now(), period * 29);
     assert_eq!(report.logged, 0, "no log was asked for");
+}
+
+/// [`studio`] at 30 fps with three subjects, which pass each other: its
+/// trackers doubt now and then, and a subject is at times tracked from
+/// its detections alone.
+fn crowded() -> StudioConfig {
+    let mut config = studio(30.0);
+    config.sources[0].input = SourceConfig::Synthetic {
+        width: 160,
+        height: 90,
+        fps: 30.0,
+        subjects: 3,
+    };
+    config
+}
+
+/// Each subject entry of a trace as (tick, state, confidence).
+fn entries(trace: &str) -> Vec<(u64, TrackState, Option<f32>)> {
+    let confidences = parse_confidences(trace).unwrap();
+    let mut entries = Vec::new();
+    for record in parse_trace(trace).unwrap() {
+        let source = &record.sources[0];
+        for subject in &source.subjects {
+            let confidence = confidences.of(record.tick, &source.id, subject.id);
+            entries.push((record.tick, subject.state, confidence));
+        }
+    }
+    entries
+}
+
+/// `line` without the confidences in its subjects' entries.
+fn without_confidences(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(",\"confidence\":") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        rest = &tail[tail.find('}').unwrap()..];
+    }
+    out + rest
+}
+
+#[test]
+fn the_trace_carries_the_tracker_confidence_of_each_tracked_subject() {
+    let out = run(&studio(30.0), &Detections::Live, &seconds(2.0));
+    let entries = entries(&out.trace);
+    // Two subjects from the second tick on, each tracked on every tick.
+    assert_eq!(entries.len(), 2 * 59);
+    for (tick, state, confidence) in &entries {
+        assert_eq!(*state, TrackState::Tracking, "tick {tick}");
+        let c = confidence.unwrap_or_else(|| panic!("tick {tick} has none"));
+        assert!((0.0..=1.0).contains(&c), "tick {tick}: {c}");
+    }
+    // A tracker is sure of the patch it has just been given.
+    assert_eq!(entries[0], (2, TrackState::Tracking, Some(1.0)));
+    // The confidences move with the picture: they are the tracker's
+    // reports, not one number written again and again.
+    let mut seen: Vec<u32> = entries.iter().map(|e| e.2.unwrap().to_bits()).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert!(seen.len() > 30, "{}", seen.len());
+}
+
+#[test]
+fn a_subject_no_tracker_runs_on_carries_no_confidence() {
+    let out = run(&crowded(), &Detections::Live, &seconds(10.0));
+    let entries = entries(&out.trace);
+    let tracking = |e: &&(u64, TrackState, Option<f32>)| e.1 == TrackState::Tracking;
+    let without = entries.iter().filter(tracking).filter(|e| e.2.is_none());
+    // The third subject is created beside another and tracked from its
+    // detections alone at first: its entries have no confidence, not the
+    // score of its detection (0.9 in this studio), which the engine's
+    // snapshot holds in the same field.
+    assert!(without.count() >= 4, "this studio no longer has such ticks");
+    assert!(entries.iter().all(|e| e.2 != Some(0.9)));
+    // Where its trackers doubt, the trace says so.
+    let unsure = entries.iter().filter(|e| e.2.is_some_and(|c| c < 0.5));
+    assert!(unsure.count() >= 10, "this studio no longer has such ticks");
+    assert!(entries.iter().all(|e| e.2.is_none() || tracking(&e)));
+}
+
+#[test]
+fn a_trace_without_its_confidences_is_the_cores_record() {
+    let out = run(&crowded(), &Detections::Live, &seconds(3.0));
+    let confidences = parse_confidences(&out.trace).unwrap();
+    assert!(!confidences.is_empty());
+    let records = parse_trace(&out.trace).unwrap();
+    assert_eq!(records.len(), 90);
+    for (record, line) in records.iter().zip(out.trace.lines()) {
+        // What was written is the record with its confidences, and
+        // without them it is the line the record alone gives: a build
+        // that wrote none wrote these bytes.
+        assert_eq!(record.to_json_line_with(&confidences).trim_end(), line);
+        assert_eq!(record.to_json_line().trim_end(), without_confidences(line));
+    }
+    // The first tick has no subject yet, so nothing is added to its line.
+    assert!(!out.trace.lines().next().unwrap().contains("confidence"));
+    assert!(out.trace.lines().nth(1).unwrap().contains("confidence"));
 }
