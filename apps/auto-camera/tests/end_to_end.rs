@@ -23,6 +23,19 @@
 //! second file, each of them whole), and the app stopped by `SIGTERM`
 //! (the recording is finished and whole up to the signal).
 //!
+//! These are claims about a show that runs in real time, and a machine
+//! that keeps the engine off the CPU cannot give one. The app counts when
+//! that happened (ticks started late or skipped, frames the encoder's
+//! queue dropped), and its design promises less then: every frame dropped
+//! is repaid with a repeat, the picture of a late tick is newer than its
+//! sound by the tick's lateness, and both are in step again once the
+//! engine has caught up. So the claims are exact for a run whose own
+//! counters show every tick on time, and bounded by those promises for
+//! one that was starved ([`Load`]): a beep may be outside EBU R37 by what
+//! a late tick can cost, and no more beeps than ticks were late. That a
+//! show is in step again after a stall is counted to the sample by the
+//! engine's own tests, on a clock they control.
+//!
 //! Never a real ingest: the receiver is an ffmpeg on a loopback port this
 //! test chose. The tests need ffmpeg and ffprobe and skip without them
 //! unless `AC_REQUIRE_FFMPEG` is set. They run one at a time (each is a
@@ -56,8 +69,73 @@ const MAX_AUDIO_LATE_MS: f64 = 60.0;
 /// eighth of a millisecond, the AAC coding of an onset a millisecond or so.
 const ONSET_ERROR_MS: f64 = 2.0;
 
+/// The engine's lag limit (`ac_engine::schedule`): a tick more than this
+/// late is skipped, so no picture is further ahead of its sound.
+const LAG_LIMIT_MS: f64 = 1000.0;
+
 /// One show at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
+
+/// What a run's own counters say of the CPU the show got.
+#[derive(Debug, Clone, Copy)]
+struct Load {
+    /// Ticks the engine started more than half a frame late, and ticks it
+    /// skipped after falling too far behind.
+    late_ticks: u64,
+    /// Frames the encoder's queue dropped, each repaid with a repeat.
+    frames_dropped: u64,
+}
+
+impl Load {
+    /// The load of the run that printed `summary`. A count the summary
+    /// lacks reads as none, which keeps the claims exact.
+    fn of(summary: &serde_json::Value) -> Self {
+        let count = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
+        let timing = &summary["timing"];
+        Self {
+            late_ticks: count(&timing["late_ticks"]) + count(&timing["skipped_ticks"]),
+            frames_dropped: count(&summary["output"]["frames_dropped"]),
+        }
+    }
+
+    /// Whether the engine was kept off the CPU: not every tick was on time.
+    fn starved(&self) -> bool {
+        self.late_ticks > 0
+    }
+
+    /// How far before and after its flash a beep may come, in ms. With
+    /// every tick on time that is EBU R37. A tick run late shows the
+    /// source's newest picture with the sound of its due time, so the
+    /// sound may be later by the engine's lag, up to its limit. Earlier it
+    /// comes only by the frames that waited in the encoder's queue when it
+    /// dropped, which come out later by the repeats owed, at most one for
+    /// each frame dropped. (A session begun just after a late tick is not
+    /// early: the pacer is told, `ac_engine::audio`.)
+    fn window(&self) -> (f64, f64) {
+        if !self.starved() {
+            return (MAX_AUDIO_EARLY_MS, MAX_AUDIO_LATE_MS);
+        }
+        let repeats_ms = self.frames_dropped as f64 * 1000.0 / FPS;
+        (
+            MAX_AUDIO_EARLY_MS + repeats_ms,
+            MAX_AUDIO_LATE_MS + LAG_LIMIT_MS,
+        )
+    }
+
+    /// Checks the encoder's frame counts in the summary's `output`: no
+    /// frame dropped with every tick on time; otherwise every frame pushed
+    /// was written, a repeat standing in for each one dropped.
+    fn check_frames(&self, output: &serde_json::Value, name: &str) {
+        if self.starved() {
+            assert_eq!(
+                output["frames_written"], output["frames_pushed"],
+                "{name}: a frame dropped was not repaid ({self:?}): {output}"
+            );
+        } else {
+            assert_eq!(output["frames_dropped"], 0, "{name}: {output}");
+        }
+    }
+}
 
 /// Writes a studio streaming to `url` from a file source playing `clip`,
 /// with the lines `more` at the end of its `[output]`.
@@ -146,7 +224,17 @@ impl Drop for App {
 
 /// Starts the app headless on `show` for `seconds`.
 fn start(show: &Show, seconds: u32) -> App {
-    let child = Command::new(APP)
+    start_with(show, seconds, None)
+}
+
+/// [`start`], the app running `ffmpeg` for its decoders and its encoder
+/// when one is given (`AC_FFMPEG`).
+fn start_with(show: &Show, seconds: u32, ffmpeg: Option<&Path>) -> App {
+    let mut app = Command::new(APP);
+    if let Some(ffmpeg) = ffmpeg {
+        app.env("AC_FFMPEG", ffmpeg);
+    }
+    let child = app
         .arg("--config")
         .arg(&show.studio)
         .args(["--headless", "--seconds", &seconds.to_string(), "--record"])
@@ -201,15 +289,16 @@ struct Measured {
 }
 
 /// Checks the streams, timing, sync and decoding of `path`, expecting at
-/// least `min_s` seconds in it, and returns what it measured.
-fn check_file(path: &Path, min_s: f64) -> Measured {
-    check_file_at(path, min_s, 0.0)
+/// least `min_s` seconds in it from a run under `load`, and returns what
+/// it measured.
+fn check_file(path: &Path, min_s: f64, load: &Load) -> Measured {
+    check_file_at(path, min_s, 0.0, load)
 }
 
 /// [`check_file`] for a show whose studio puts the sound `delay_ms` later
 /// than the picture (earlier, below zero): the sound is in step when it is
 /// that far from the picture.
-fn check_file_at(path: &Path, min_s: f64, delay_ms: f64) -> Measured {
+fn check_file_at(path: &Path, min_s: f64, delay_ms: f64, load: &Load) -> Measured {
     let name = path.display();
     let streams = media::streams(path);
     let video: Vec<_> = streams.iter().filter(|s| s.width > 0).collect();
@@ -275,24 +364,39 @@ fn check_file_at(path: &Path, min_s: f64, delay_ms: f64) -> Measured {
         "{name}: {} beeps matched to flashes, wanted {wanted} (flashes {flashes:?}, beeps {beeps:?})",
         offsets.len()
     );
+    let (early, late) = load.window();
+    let mut outside = 0;
     for &o in &offsets {
         assert!(
-            (-MAX_AUDIO_EARLY_MS..=MAX_AUDIO_LATE_MS).contains(&(o - delay_ms)),
+            (-early..=late).contains(&(o - delay_ms)),
             "{name}: sound {o:.1} ms off the picture, with a delay of {delay_ms} ms set \
-             (EBU R37: -40 to +60 around it): {offsets:?}"
+             (-{early:.0} to +{late:.0} around it; EBU R37 is -40 to +60, {load:?}): {offsets:?}"
         );
+        let in_step = (-MAX_AUDIO_EARLY_MS..=MAX_AUDIO_LATE_MS).contains(&(o - delay_ms));
+        outside += u64::from(!in_step);
     }
+    // Only a tick run late puts a beep outside EBU R37, so there are no
+    // more of those than of such ticks: a show a few ticks of which were
+    // late is still in step at nearly every beep, and one that is out of
+    // step throughout is caught.
+    assert!(
+        outside <= load.late_ticks,
+        "{name}: {outside} beeps outside EBU R37 (-40 to +60 around a delay of {delay_ms} ms) \
+         with {} ticks late: {offsets:?}",
+        load.late_ticks
+    );
     // The sound is a stream and keeps its place to the sample. The picture
     // is the source's newest at each tick, and the engine may move its
     // ticks by half a frame to keep them off the source's frame boundary;
     // the next such move comes with one picture shown twice, which cancels
     // both (`ac_engine::schedule`). So the picture is at most half a frame
     // newer against the sound, which a flash shows as one whole frame.
-    // More than that between two beeps of one file is drift.
+    // More than that between two beeps of one file is drift, unless the
+    // engine ran late at one of them (the window above bounds that).
     let spread = offsets.iter().copied().fold(f64::MIN, f64::max)
         - offsets.iter().copied().fold(f64::MAX, f64::min);
     assert!(
-        spread <= 1000.0 / FPS + ONSET_ERROR_MS,
+        load.starved() || spread <= 1000.0 / FPS + ONSET_ERROR_MS,
         "{name}: the sync drifts by {spread:.1} ms: {offsets:?}"
     );
     eprintln!(
@@ -346,9 +450,10 @@ fn a_show_reaches_the_receiver_and_the_disk_whole_and_in_sync() {
     assert_eq!(code, Some(0), "{summary}");
     assert_eq!(summary["ok"], true, "{summary}");
     let output = &summary["output"];
+    let load = Load::of(&summary);
     assert_eq!(output["state"], "finished", "{output}");
     assert_eq!(output["restarts"], 0, "{output}");
-    assert_eq!(output["frames_dropped"], 0, "{output}");
+    load.check_frames(output, "sync");
     assert_eq!(output["stream"]["outages"], 0, "{output}");
     assert!(
         !output["rtmp_url"]
@@ -365,8 +470,8 @@ fn a_show_reaches_the_receiver_and_the_disk_whole_and_in_sync() {
     } = show;
     let received = receiver.finish();
     assert_eq!(received.len(), 1, "one connection: {received:?}");
-    let rec = check_file(&record, 15.0);
-    let got = check_file(&received[0], 15.0);
+    let rec = check_file(&record, 15.0, &load);
+    let got = check_file(&received[0], 15.0, &load);
     // The stream and the recording are one encode: the same frames.
     let pushed = output["frames_written"].as_u64().unwrap_or(0) as usize;
     assert_eq!(
@@ -390,6 +495,52 @@ fn a_show_reaches_the_receiver_and_the_disk_whole_and_in_sync() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Writes an ffmpeg for the app into `dir` that takes a second longer to
+/// start when it is the file source's audio decoder (the one that writes
+/// raw samples to its standard output), and is the real one otherwise.
+fn ffmpeg_with_late_sound(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("ffmpeg-late-sound");
+    let script = "#!/bin/sh\n\
+                  case \"$*\" in *' -acodec pcm_f32le '*' pipe:1') sleep 1 ;; esac\n\
+                  exec ffmpeg \"$@\"\n";
+    std::fs::write(&path, script).expect("the wrapper is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the wrapper is made executable");
+    path
+}
+
+#[test]
+fn a_show_whose_sound_starts_a_second_late_is_in_step_all_the_same() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(show) = show("late-sound") else {
+        return;
+    };
+    // The file's audio decoder starts a second after its video decoder
+    // (on a busy machine it may by itself), and then delivers the whole
+    // second at once: the part the output had put silence in for, and the
+    // part from before the output's first frame, which no silence stands
+    // for. Before the pacer cut that second part, it stayed in up to the
+    // lead limit: every beep of this show was 133 ms late.
+    let ffmpeg = ffmpeg_with_late_sound(&show.dir);
+    let app = start_with(&show, 14, Some(&ffmpeg));
+    let (code, summary) = finish(app, Duration::from_secs(120));
+    assert_eq!(code, Some(0), "{summary}");
+    assert_eq!(summary["ok"], true, "{summary}");
+    let load = Load::of(&summary);
+    let Show {
+        dir,
+        receiver,
+        record,
+        ..
+    } = show;
+    let received = receiver.finish();
+    assert_eq!(received.len(), 1, "one connection: {received:?}");
+    check_file(&record, 12.0, &load);
+    check_file(&received[0], 12.0, &load);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file() {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -408,9 +559,10 @@ fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file(
         assert_eq!(code, Some(0), "{name}: {summary}");
         assert_eq!(summary["ok"], true, "{name}: {summary}");
         let output = &summary["output"];
+        let load = Load::of(&summary);
         assert_eq!(output["state"], "finished", "{name}: {output}");
         assert_eq!(output["audio_delay_ms"], delay_ms, "{name}: {output}");
-        assert_eq!(output["frames_dropped"], 0, "{name}: {output}");
+        load.check_frames(output, name);
         let Show {
             dir,
             receiver,
@@ -421,8 +573,8 @@ fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file(
         assert_eq!(received.len(), 1, "{name}: one connection: {received:?}");
         // Without the delay these fail: a show's own sound is 3 to 47 ms
         // behind its picture, far outside the window around either delay.
-        let rec = check_file_at(&record, 9.0, f64::from(delay_ms));
-        let got = check_file_at(&received[0], 9.0, f64::from(delay_ms));
+        let rec = check_file_at(&record, 9.0, f64::from(delay_ms), &load);
+        let got = check_file_at(&received[0], 9.0, f64::from(delay_ms), &load);
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
         assert!(
             (mean(&got.offsets) - mean(&rec.offsets)).abs() < 5.0,
@@ -462,6 +614,7 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
     assert_eq!(code, Some(0), "{summary}");
     assert_eq!(summary["ok"], true, "a restarted output is ok: {summary}");
     assert_eq!(summary["output"]["restarts"], 1, "{}", summary["output"]);
+    let load = Load::of(&summary);
     let Show { dir, receiver, .. } = show;
     let files = recordings(&dir);
     assert_eq!(files.len(), 2, "the killed file and the next: {files:?}");
@@ -471,16 +624,16 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
     // slave flushed every packet, this file held 28 bytes: on a picture as
     // simple as this one, six seconds of program fitted in ffmpeg's write
     // buffer, and a crash lost all of it.
-    check_file(&files[0], 3.0);
-    check_file(&files[1], 8.0);
+    check_file(&files[0], 3.0, &load);
+    check_file(&files[1], 8.0, &load);
     let received = receiver.finish();
     assert_eq!(
         received.len(),
         2,
         "the stream connected again: {received:?}"
     );
-    check_file(&received[0], 3.0);
-    check_file(&received[1], 8.0);
+    check_file(&received[0], 3.0, &load);
+    check_file(&received[1], 8.0, &load);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -511,17 +664,18 @@ fn sigterm_mid_show_leaves_a_finished_recording_up_to_the_signal() {
         summary["output"]
     );
     assert!(encoders_of(&show.record).is_empty(), "no encoder is left");
+    let load = Load::of(&summary);
     let Show {
         dir,
         receiver,
         record,
         ..
     } = show;
-    let rec = check_file(&record, 7.0);
+    let rec = check_file(&record, 7.0, &load);
     let span = rec.times.last().unwrap() - rec.times[0];
     assert!(span < 12.0, "the recording ends at the signal: {span:.2} s");
     let received = receiver.finish();
     assert_eq!(received.len(), 1, "{received:?}");
-    check_file(&received[0], 7.0);
+    check_file(&received[0], 7.0, &load);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -67,8 +67,12 @@ impl OutputController {
         skipped: u64,
     ) {
         self.ticks += skipped;
+        // A session that begins on the next tick has none of the audio
+        // this tick took, which runs to this long after it was due.
+        self.taken_late = behind;
         let Some(encoder) = &self.encoder else {
-            // Between sessions a held picture is only memory.
+            // Between sessions a held picture is only memory, and the
+            // audio is thrown away.
             self.picture.clear();
             return;
         };

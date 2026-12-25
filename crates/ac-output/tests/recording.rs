@@ -29,6 +29,22 @@
 //! nothing. Beside a stream that must cost neither the stream nor the
 //! recording a frame.
 //!
+//! What a stall costs is counted from the moment the drive stalls, not
+//! from the encoder's start. The encoder is handed frames from the moment
+//! ffmpeg is spawned, and ffmpeg takes its first when it has started: one
+//! frame waits in its pipe and four in the encoder's queue, so an ffmpeg
+//! that needs longer than five frames (a sixth of a second) to start has
+//! the frames after them dropped and stood in for by repeats, as the
+//! encoder promises for any hiccup (`ac_output`'s "Bounded, non-blocking
+//! submission"). On a quiet machine it starts in time. Beside 16 busy
+//! loops on 4 cores it did not in six runs of six (2 to 7 frames were
+//! dropped), and in none of them was a frame dropped later, the stall
+//! included: those drops say how busy the machine was when the show
+//! began, and nothing about the drive. So the stall's claim is exact
+//! where it applies ([`dropped_unasked`]), and the whole encode's is that
+//! every frame pushed is in the recording, as itself or as the repeat
+//! that stood in for it.
+//!
 //! Unix only, because the wrappers are `/bin/sh` scripts; every test
 //! returns early (passing) with a note when ffmpeg is missing, unless
 //! `AC_REQUIRE_FFMPEG` is set.
@@ -47,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ac_output::{Encoder, OutputConfig, OutputError, StreamState};
+use ac_output::{Encoder, EncoderStats, OutputConfig, OutputError, StreamState};
 use common::{Feed, Receiver, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
@@ -377,6 +393,18 @@ fn drive(
     })
 }
 
+/// The frames the encoder dropped between two readings of its counters,
+/// `from` and `to`, beyond those the feed brought about itself: it pushed
+/// `late` frames in that time back to back, behind its clock, and each of
+/// those can find the queue of four full whatever ffmpeg does
+/// ([`Feed::late`]). Every other drop means that ffmpeg did not take
+/// frames at the program's rate. With a feed on time (`late` is 0), this is
+/// every frame dropped: the claim is exact unless the test's own thread
+/// was kept off the CPU.
+fn dropped_unasked(from: &EncoderStats, to: &EncoderStats, late: u32) -> u64 {
+    (to.frames_dropped - from.frames_dropped).saturating_sub(u64::from(late))
+}
+
 #[test]
 fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
     if !common::have_ffmpeg() {
@@ -421,12 +449,16 @@ fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
     // has returned). What is under way to it fills the pipe within a
     // moment, and from then on ffmpeg's writes wait.
     held.store(true, Ordering::SeqCst);
-    feed.until(LIMIT, |_| idle.load(Ordering::SeqCst))
+    // The counters as the stall begins: what was dropped until now was
+    // dropped while ffmpeg started (see the module docs).
+    let stalled = feed
+        .until(LIMIT, |_| idle.load(Ordering::SeqCst))
         .expect("the drive holds");
+    let late_before = feed.late;
     feed.run(Duration::from_secs(1));
     let (before, written) = (enc.stats(), taken.load(Ordering::SeqCst));
     feed.run(STALL - Duration::from_secs(1));
-    let during = enc.stats();
+    let (during, late_during) = (enc.stats(), feed.late - late_before);
     assert_eq!(
         taken.load(Ordering::SeqCst),
         written,
@@ -443,7 +475,12 @@ fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
         muxed >= due / 2,
         "{muxed} of {due} frames in the stall: {during:?}"
     );
-    assert_eq!(during.frames_dropped, 0, "{during:?}");
+    assert_eq!(
+        dropped_unasked(&stalled, &during, late_during),
+        0,
+        "frames dropped while the drive stalled ({late_during} of them pushed late): \
+         {stalled:?} to {during:?}"
+    );
     let health = during.stream.unwrap();
     assert_eq!(health.state, StreamState::Connected, "{during:?}");
     assert_eq!((health.outages, health.stalled), (0, false), "{during:?}");
@@ -458,9 +495,18 @@ fn a_drive_that_stalls_costs_neither_the_stream_nor_the_recording_a_frame() {
     // has every frame of the program, those of the stall included.
     held.store(false, Ordering::SeqCst);
     feed.run(Duration::from_secs(1));
-    let frames = feed.frames;
+    let (frames, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_eq!(
+        dropped_unasked(&stalled, &done, late_since),
+        0,
+        "frames dropped since the drive stalled ({late_since} of them pushed late): \
+         {stalled:?} to {done:?}"
+    );
+    // Whatever ffmpeg's start cost, a repeat stood in for every frame
+    // dropped, so ffmpeg was given a frame for every one pushed.
+    assert_eq!(done.frames_repeated, done.frames_dropped, "{done:?}");
+    assert_eq!(done.frames_written, u64::from(frames), "{done:?}");
     let recorded = dir.join("recorded.mp4");
     std::fs::write(&recorded, drive.join().unwrap()).unwrap();
     let video = common::probe(

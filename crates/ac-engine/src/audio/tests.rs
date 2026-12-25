@@ -1,9 +1,14 @@
 //! Tests of the audio pacer: unit cases (owed silence cut to the frame),
 //! then a simulated source that stalls and bursts, measuring lip sync from
-//! the blocks' timestamps.
+//! the blocks' timestamps. A fresh pacer takes audio beyond the target for
+//! audio from before its session ([`start`]), so the cases about a lead or
+//! a burst later in a show begin with a pacer whose audio has started
+//! ([`started`]).
 
 use super::*;
 use ac_core::SourceId;
+
+mod start;
 
 /// Sample rate of the tests.
 const RATE: u32 = 48_000;
@@ -40,6 +45,14 @@ fn pacer() -> AudioPacer {
         Duration::from_millis(100),
         Duration::from_millis(100),
     )
+}
+
+/// A [`pacer`] whose session's audio has started: its first tick's audio
+/// came on the target, so a lead after it is the session's own.
+fn started() -> AudioPacer {
+    let mut p = pacer();
+    p.plan(1, vec![block(1600, RATE, 2)], ON_TIME);
+    p
 }
 
 #[test]
@@ -83,17 +96,18 @@ fn silence_for_a_gap_goes_before_the_blocks_that_end_it() {
 
 #[test]
 fn a_burst_beyond_the_lead_limit_keeps_the_newest_audio() {
-    let mut p = pacer();
+    let mut p = started();
     let burst: Vec<AudioBlock> = (0..100u64)
         .map(|i| timed(480, RATE, 2, Duration::from_millis(10 * i)))
         .collect();
-    let out = p.plan(1, burst, ON_TIME);
+    let out = p.plan(2, burst, ON_TIME);
     let s = p.stats();
     // At most target + 100 ms may be pushed, and what is kept is the end
-    // of the burst.
-    assert!(s.pushed <= p.target(1) + 4_800, "{s:?}");
+    // of the burst, in whole blocks.
+    assert!(s.pushed <= p.target(2) + 4_800, "{s:?}");
+    assert!(s.pushed > p.target(2) + 4_800 - 480, "{s:?}");
     assert!(s.dropped > 0);
-    assert_eq!(s.pushed + s.dropped, 48_000);
+    assert_eq!(s.pushed + s.dropped, 1600 + 48_000);
     let PacedAudio::Block(last) = out.last().unwrap() else {
         panic!("blocks only");
     };
@@ -109,30 +123,31 @@ fn audio_dropped_at_the_lead_limit_comes_back_when_the_silence_that_lifted_it_go
     // glitch). What the limit dropped is given back as silence on the
     // first tick with audio after that: the lead is where it was.
     for ahead in [720usize, 1920] {
-        let mut p = pacer();
-        p.plan(1, vec![block(1600 + ahead, RATE, 2)], ON_TIME);
-        for tick in 2..10 {
+        let mut p = started();
+        p.plan(2, vec![block(1600 + ahead, RATE, 2)], ON_TIME);
+        for tick in 3..11 {
             p.plan(tick, vec![block(1600, RATE, 2)], ON_TIME);
         }
         let before = p.stats().lead_ms;
+        assert_eq!(before, ahead as i64 / 48, "{:?}", p.stats());
         p.plan(
-            10,
+            11,
             vec![block(1600, RATE, 2), block(4560, RATE, 2)],
             ON_TIME,
         );
         let dropped = p.stats().dropped;
         assert!(dropped > 0 && p.stats().lead_ms <= 100, "{:?}", p.stats());
-        for tick in 11..13 {
+        for tick in 12..14 {
             p.plan(tick, vec![block(1600, RATE, 2)], ON_TIME);
         }
-        assert!(p.plan(13, vec![], ON_TIME).is_empty());
         assert!(p.plan(14, vec![], ON_TIME).is_empty());
-        let out = p.plan(15, vec![block(3 * 1600 - 4560, RATE, 2)], ON_TIME);
+        assert!(p.plan(15, vec![], ON_TIME).is_empty());
+        let out = p.plan(16, vec![block(3 * 1600 - 4560, RATE, 2)], ON_TIME);
         assert!(
             matches!(out[..], [PacedAudio::Silence(n), PacedAudio::Block(_)] if n == dropped),
             "{ahead}: {out:?}"
         );
-        for tick in 16..=90 {
+        for tick in 17..=91 {
             p.plan(tick, vec![block(1600, RATE, 2)], ON_TIME);
         }
         let s = p.stats();
@@ -190,15 +205,15 @@ fn a_bursts_credit_is_kept_while_its_audio_holds_the_lead_up_then_forgotten() {
     // back. Two seconds later the source sends nothing for three ticks and
     // goes on fresh, on the target: the credit, which would fit now, is
     // long forgotten, and no silence goes in.
-    let mut p = pacer();
-    p.plan(1, (0..5).map(|_| block(1600, RATE, 2)).collect(), ON_TIME);
+    let mut p = started();
+    p.plan(2, (0..5).map(|_| block(1600, RATE, 2)).collect(), ON_TIME);
     assert_eq!((p.stats().dropped, p.stats().lead_ms), (1600, 100));
-    for tick in 2..62 {
+    for tick in 3..63 {
         p.plan(tick, vec![block(1600, RATE, 2)], ON_TIME);
         assert_eq!(p.stats().silence, 0, "tick {tick}");
     }
-    p.plan(65, vec![block(1600, RATE, 2)], ON_TIME);
-    for tick in 66..=90 {
+    p.plan(66, vec![block(1600, RATE, 2)], ON_TIME);
+    for tick in 67..=91 {
         p.plan(tick, vec![block(1600, RATE, 2)], ON_TIME);
     }
     let s = p.stats();
@@ -237,16 +252,16 @@ fn counted(frames: usize, first: usize, pts: Duration) -> AudioBlock {
 
 #[test]
 fn owed_silence_is_cut_to_the_frame_splitting_a_block() {
-    let mut p = pacer();
+    let mut p = started();
     // Four ticks of nothing: 6400 frames of silence owed.
-    p.plan(4, vec![], ON_TIME);
+    p.plan(5, vec![], ON_TIME);
     assert_eq!(p.stats().silence, 6400);
     // The stall's 150 ms arrive late in three blocks of 2400 frames: the
     // first 6400 frames are cut, ending 1600 frames into the third block,
     // whose rest is pushed with its PTS moved on by them.
     let ms = Duration::from_millis;
     let late = (0..3).map(|k| counted(2400, 2400 * k, ms(50 * k as u64)));
-    let out = p.plan(5, late.collect(), ON_TIME);
+    let out = p.plan(6, late.collect(), ON_TIME);
     let [PacedAudio::Block(rest)] = out.as_slice() else {
         panic!("one block, got {out:?}");
     };
@@ -254,10 +269,10 @@ fn owed_silence_is_cut_to_the_frame_splitting_a_block() {
     assert_eq!((rest.seq, rest.samples[0]), (4800, 6400.0));
     assert_eq!(rest.pts, ms(100) + Duration::from_nanos(33_333_333));
     let s = p.stats();
-    assert_eq!((s.silence, s.dropped, s.pushed), (6400, 6400, 800));
+    assert_eq!((s.silence, s.dropped, s.pushed), (6400, 6400, 1600 + 800));
     // Nothing is owed any more: a later block early by more than the
     // tolerance (and less than the lead limit) is not cut.
-    p.plan(6, vec![block(4000, RATE, 2)], ON_TIME);
+    p.plan(7, vec![block(4000, RATE, 2)], ON_TIME);
     assert_eq!(p.stats().dropped, 6400);
 }
 
@@ -368,6 +383,9 @@ fn target_is_exact_for_long_runs() {
 struct Sim {
     /// The pacer under test.
     pacer: AudioPacer,
+    /// Ticks the source ran before the output started: the session's first
+    /// frame goes out on the tick after them.
+    before: u64,
     /// Blocks produced so far.
     produced: u64,
     /// Blocks delivered (drained) so far.
@@ -385,6 +403,7 @@ impl Sim {
     fn new() -> Self {
         Self {
             pacer: pacer(),
+            before: 0,
             produced: 0,
             delivered: 0,
             position: 0,
@@ -396,6 +415,14 @@ impl Sim {
     /// Audio late against video (ms) relative to the start of the run.
     fn lag_ms(&self) -> f64 {
         self.last_offset - self.first_offset.unwrap_or(0.0)
+    }
+
+    /// Audio late against video (ms) by the clock: where the newest block
+    /// pushed is in the encoder's audio against its timestamp, counted from
+    /// the session's start. A source on time is up to a block late (the
+    /// block it has not filled yet).
+    fn late_ms(&self) -> f64 {
+        self.last_offset + due(self.before).as_secs_f64() * 1e3
     }
 
     /// Runs tick `tick` on time, at its due time on the clock ([`due`]).
@@ -430,7 +457,7 @@ impl Sim {
             }
             self.delivered += n;
         }
-        self.push(tick, blocks, now.saturating_sub(due(tick)));
+        self.push(tick - self.before, blocks, now.saturating_sub(due(tick)));
     }
 
     /// Plans `blocks` at `video_frames`, taken `behind` after their tick
@@ -664,27 +691,27 @@ fn a_burst_on_a_late_tick_is_cut_to_the_same_lead_as_on_one_on_time() {
     // and is forgotten after the window.
     for late_ms in [0u64, 120] {
         let late = Duration::from_millis(late_ms);
-        let mut p = pacer();
+        let mut p = started();
         let mut burst: Vec<AudioBlock> = (0..5).map(|_| block(1600, RATE, 2)).collect();
         if late_ms > 0 {
             burst.push(block(5760, RATE, 2));
         }
-        p.plan(1, burst, late);
+        p.plan(2, burst, late);
         assert_eq!(
             (p.stats().dropped, p.stats().silence),
             (1600, 0),
             "{late_ms}"
         );
-        let mut next = 2;
+        let mut next = 3;
         if late_ms > 0 {
-            let taken = due(1) + late;
-            for tick in 2..5 {
+            let taken = due(2) + late;
+            for tick in 3..6 {
                 assert!(p.plan(tick, vec![], taken - due(tick)).is_empty());
             }
-            p.plan(5, vec![block(640, RATE, 2)], ON_TIME);
-            next = 6;
+            p.plan(6, vec![block(640, RATE, 2)], ON_TIME);
+            next = 7;
         }
-        for tick in next..62 {
+        for tick in next..63 {
             p.plan(tick, vec![block(1600, RATE, 2)], ON_TIME);
             let s = p.stats();
             let what = format!("{late_ms} ms late, tick {tick}: {s:?}");
@@ -692,7 +719,7 @@ fn a_burst_on_a_late_tick_is_cut_to_the_same_lead_as_on_one_on_time() {
         }
         // As before: the source pauses for three ticks and goes on fresh,
         // on the target, long after the credit was forgotten.
-        p.plan(65, vec![block(1600, RATE, 2)], ON_TIME);
+        p.plan(66, vec![block(1600, RATE, 2)], ON_TIME);
         let s = p.stats();
         assert_eq!(
             (s.silence, s.dropped, s.lead_ms),

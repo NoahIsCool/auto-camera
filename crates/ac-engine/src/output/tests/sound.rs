@@ -309,3 +309,41 @@ fn the_meter_reads_a_muted_program_as_the_silence_it_is() {
     assert_eq!(again.momentary, None, "{again:?}");
     c.shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_session_is_told_how_late_the_tick_before_it_took_the_audio_it_threw_away() {
+    let fake = fake::FakeFfmpeg::new("short-start");
+    let mut c = OutputController::new(fake.settings());
+    // The pacer's silence and lead after the first three ticks of a
+    // session whose encoder was still starting for two ticks, the second
+    // of which took its audio `late_ms` late: the session's own ticks are
+    // on time and bring what the source made since.
+    let session = |c: &mut OutputController, late_ms: u64| {
+        c.start(None, Some(fake.path("show.mp4")), Some(STEREO))
+            .unwrap();
+        // No encoder yet: the audio of these ticks is thrown away.
+        c.push(&picture(0), vec![tone(0)], Duration::from_millis(90), 0);
+        let late = Duration::from_millis(late_ms);
+        c.push(&picture(1), vec![tone(1)], late, 0);
+        wait_for(c, |s| *s == OutputState::Running);
+        let made = (100 - late_ms as usize) * 48;
+        for (n, frames) in [(2, 0), (3, 0), (4, made)] {
+            let audio = (frames > 0).then(|| ones(STEREO, frames));
+            c.push(&picture(n), audio.into_iter().collect(), Duration::ZERO, 0);
+        }
+        let audio = c.view().audio.expect("a session with sound");
+        assert_eq!(audio.dropped, 0, "{late_ms} ms: {audio:?}");
+        c.stop().unwrap();
+        wait_for(c, |s| *s == OutputState::Finished);
+        (audio.silence, audio.lead_ms)
+    };
+    // 70 ms late: the session begins with 70 ms of silence, and its sound
+    // is on the target, not 70 ms ahead of its place.
+    assert_eq!(session(&mut c, 70), (3360, 0));
+    // The latest tick is the one that counts, for every session anew: on
+    // time, there is no silence, and within the tolerance none either.
+    assert_eq!(session(&mut c, 0), (0, 0));
+    assert_eq!(session(&mut c, 20), (0, -20));
+    c.shutdown();
+}
