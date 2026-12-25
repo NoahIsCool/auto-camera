@@ -37,6 +37,13 @@ frames in between (`catch_up_steps`), so someone who kept walking while the
 detector worked is followed instead of lost where they were. `history_s = 0`
 switches the memory off.
 
+A picture a few pixels wide fits the stage its subject walked away from
+nearly as well as the subject. Scenery gives itself away by not changing: a
+box that had been moving and then stands for 8 steps with one mediocre score
+(`still_steps`, `still_travel`) is reported with low confidence, together
+with the time from which the tracker takes its reports back
+(`TrackObservation::unsure_since`). `still_steps = 0` switches the rule off.
+
 Measured with `cargo run --release -p ac-vision --example track_bench` on a
 4-core 2.1 GHz Xeon VM: 16 subjects on 1080p in about 8.5 ms per frame, 2.1 ms
 with nothing tracked (the RGBA-to-luma downscale, shared by all subjects,

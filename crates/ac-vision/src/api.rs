@@ -23,6 +23,8 @@
 //! * Results describe the frame that was passed in; the caller keeps the
 //!   frame's source, sequence number and PTS alongside them.
 
+use std::time::Duration;
+
 use ac_core::{Basis, Extent, QueryId, Rect, SubjectId};
 use ac_media::VideoFrame;
 use serde::{Deserialize, Serialize};
@@ -111,6 +113,13 @@ pub struct TrackObservation {
     pub bbox: Rect,
     /// Confidence in `0.0..=1.0` that `bbox` is on the subject.
     pub confidence: f32,
+    /// Set when the tracker takes back what it reported lately: the PTS of
+    /// the frame from which on, looking back, it did not hold the subject,
+    /// though it reported it with confidence then. The estimate that
+    /// carries it is itself uncertain. `None` for every other estimate,
+    /// and from a tracker that never looks back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_since: Option<Duration>,
 }
 
 /// A per-frame, per-source subject tracker.
