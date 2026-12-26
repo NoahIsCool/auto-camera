@@ -470,12 +470,18 @@ impl SubjectRecord {
     /// ([`crate::associate`], re-identification, "A tracker that stayed
     /// behind").
     pub(crate) fn let_go_at(&self, pts: Duration) -> Option<(Rect, f64)> {
-        let trail = &self.motion.trail;
-        if !(self.is_tracking() && self.tracker_running && trail.is_quiet()) {
+        if !self.has_let_go() {
             return None;
         }
-        let (held, bbox) = trail.silent_at(pts)?;
+        let (held, bbox) = self.motion.trail.silent_at(pts)?;
         Some((bbox, secs(pts) - secs(held)))
+    }
+
+    /// True when the subject's fast tracker runs and has let go of the
+    /// subject: it has been unsure of it on every frame since the last
+    /// box it vouched for ([`crate::trail`], "Silence").
+    pub(crate) fn has_let_go(&self) -> bool {
+        self.is_tracking() && self.tracker_running && self.motion.trail.is_quiet()
     }
 
     /// Association evidence for a box observed at `pts`: its IoU with the

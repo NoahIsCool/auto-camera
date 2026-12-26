@@ -102,12 +102,39 @@ none). What is built now:
      the take falls due, `weight x (waited + time left to the longest
      dwell)`, which does not change during a dwell.
   4. **A subject that changes its look where it stands** (turns round, or
-     the stage lights change) can stay "not sure", and so off air, for as
-     long as the detector's boxes agree with its box: an agreeing
-     detection re-anchors the box and leaves the tracker with its old
-     template (`SourceVision::is_sure`). To build: restart the tracker
-     when detections agree and its reports have been refused for a few
-     looks.
+     the stage lights change) stayed "not sure", and so off air, for as
+     long as the detector's boxes agreed with its box: an agreeing
+     detection re-anchored the box and left the tracker with its old
+     template. Cured 2026-12-26: the look that finds a subject whose
+     tracker has let go of it starts that tracker again on what the
+     subject looks like now (`ac_subjects::associate`,
+     `SubjectRecord::has_let_go`), and the subject is sure again from
+     the frame that answer arrives on (`vision/tests/renewed.rs`).
+     Replayed on the three stage clips (five minutes each, director on
+     Auto) it does no harm and little good, because the clips hardly
+     hold the case. Sermon: the program is the same tick for tick; the
+     shots of the prompt "person" are without a picture 32 times instead
+     of 42, once instead of 5 times for half a second or more. Band: one
+     subject lost on air in 37 cuts and 1.7 % wide, as before. The clip
+     of people walking on, two replays: 20 of 82 cuts lost their subject
+     on air against 19, wide 9.8 % against 9.4 %, a person on air 16.2 %
+     in both; microphones were given 80 numbers instead of 86 and went
+     from tracked to lost 87 times instead of 116. What those losses are
+     instead: that clip is the sermon cropped to a window the speaker
+     walks into and out of, so its people are lost at the window's
+     edge, and of a person's 156 spells without a picture 94 begin with
+     the box outside the crop (the camera, not the tracker). The long
+     spells of guitars, nearly all with the box inside the crop, are as
+     many as before (12 on the sermon, 38 on the band), so they are not
+     a tracker left with an old picture: either the detector did not
+     find the guitar for three seconds, after which a subject is not
+     believed whatever its tracker says, or the tracker cannot tell it
+     from a look-alike. The trace does not say which; it should carry
+     why a subject is not believed. Two tracker settings tried on the
+     same replay, neither kept: a working picture 640 wide (wide 6.0 %
+     against 9.0 %, as many losses on air, a person on air 11.9 %
+     against 16.2 %) and a template that learns from fits of 0.65 (worse
+     on every count: wide 14.4 %, 19 losses on air against 9).
 - Not done: the framer's lead for a steady walk (spec C.4), so a camera
   that follows someone still counts as travelling and each take of it
   waits its half second; a term for activity (who moves or speaks); turns
@@ -1428,10 +1455,12 @@ open:
   it (Part Q's one cost). And a source that stalls or repeats frames,
   which is one picture to the rule. The module docs of
   `tracker/still.rs` and `associate/reidentify.rs` list these under
-  Limits. Written with tests, not measured and not merged: a look that
-  finds a subject whose tracker has let go starts that tracker again on
-  the detection, and the tracker keeps what it knew of how the box had
-  moved. Ideas from before the rule, none built, each to be measured on
+  Limits. Built since (2026-12-26, measured under limit 4 of "The
+  director's choice of shots"): a look that finds a subject whose
+  tracker has let go starts that tracker again on the detection, and the
+  tracker keeps what it knew of how the box had moved, so scenery is
+  scenery again after the restart (`tracker/still.rs`, *Restarts*).
+  Ideas from before the rule, none built, each to be measured on
   replays before it is kept, because the synthetic scenes have
   mispredicted the footage:
   - The ninth round's two witness frames with the frame of a moment ago

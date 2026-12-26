@@ -96,6 +96,14 @@ fn seen_at(x: usize) -> ac_vision::Detection {
 /// again on frame [`LOOKED`], with the answer arriving after frame
 /// [`APPLIED`].
 fn play(tracker: TemplateTrackerConfig, last: u64) -> SourceVision {
+    play_looks(tracker, last, &[(LOOKED, APPLIED)])
+}
+
+/// Plays the stage up to frame `last` with the tracker tuned by
+/// `tracker`. The detector finds the walker on frame 0, at once, and on
+/// the first frame of each pair of `looks`, with the answer arriving
+/// after the second.
+fn play_looks(tracker: TemplateTrackerConfig, last: u64, looks: &[(u64, u64)]) -> SourceVision {
     let mut v = SourceVision::new(
         source(),
         StoreConfig::default(),
@@ -110,9 +118,9 @@ fn play(tracker: TemplateTrackerConfig, last: u64) -> SourceVision {
         if seq == 0 {
             v.on_detections(&frame, Some(&frame), &[seen_at(walker_x(0))], &q);
         }
-        if seq == APPLIED {
-            let looked = stage(LOOKED);
-            v.on_detections(&looked, Some(&frame), &[seen_at(BEYOND)], &q);
+        for &(looked, _) in looks.iter().filter(|&&(_, applied)| applied == seq) {
+            let found = seen_at(walker_x(looked));
+            v.on_detections(&stage(looked), Some(&frame), &[found], &q);
         }
     }
     v
@@ -182,4 +190,36 @@ fn without_the_rule_the_walker_gets_a_second_number() {
     assert!(left.bbox.iou(&walker_box(GHOST)) > 0.8, "{left:?}");
     let new = v.store().get(SubjectId(2)).unwrap();
     assert!(new.bbox.iou(&walker_box(BEYOND)) > 0.6, "{new:?}");
+}
+
+#[test]
+fn a_look_from_before_the_stay_starts_the_tracker_again_without_undoing_the_rule() {
+    // This look is about frame 19, when the tracker still had the
+    // walker, and arrives after the tracker has let go. The tracker is
+    // started again on that frame with a new picture and walks to the
+    // present; on this stage nobody could follow the walker, so it comes
+    // to stand on the look-alike once more. It knows that its box had
+    // been moving before it was started again, takes the look-alike
+    // back as before, and the subject is neither lost nor doubled.
+    let early = (ARRIVED - 1, APPLIED);
+    let v = play_looks(TemplateTrackerConfig::default(), APPLIED + 8, &[early]);
+    assert_eq!(v.store().len(), 1, "{:?}", v.store());
+    let subject = v.store().get(SubjectId(1)).unwrap();
+    assert_eq!(subject.state, ac_core::TrackState::Tracking);
+    assert!(v.confidence(SubjectId(1)) < 0.5);
+
+    // So the next look, about a frame on which the walker is beyond the
+    // look-alike, still takes the subject along.
+    let late = (APPLIED + 6, APPLIED + 12);
+    let v = play_looks(
+        TemplateTrackerConfig::default(),
+        APPLIED + 24,
+        &[early, late],
+    );
+    assert_eq!(v.store().len(), 1, "{:?}", v.store());
+    let subject = v.store().get(SubjectId(1)).unwrap();
+    assert_eq!(subject.state, ac_core::TrackState::Tracking);
+    let iou = subject.bbox.iou(&walker_box(BEYOND));
+    assert!(iou > 0.6, "{:?}, IoU {iou}", subject.bbox);
+    assert!(v.confidence(SubjectId(1)) > 0.8);
 }

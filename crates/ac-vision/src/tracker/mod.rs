@@ -364,7 +364,9 @@ impl Tracker for TemplateTracker {
     /// older than the newest frame the tracker was given, the next
     /// [`Tracker::update`] first walks the subject through the remembered
     /// frames in between (module docs, "Starting on an old frame"); until
-    /// then its estimate is `bbox` on `frame`.
+    /// then its estimate is `bbox` on `frame`. A subject that is tracked
+    /// gets a new picture and keeps what is known of how its box moved up
+    /// to `frame` ([`still`], "Restarts").
     fn start(&mut self, frame: &VideoFrame, id: SubjectId, bbox: Rect) -> Result<(), VisionError> {
         self.check_source(frame)?;
         let clipped = clamp_box(bbox).ok_or(VisionError::InvalidBox {
@@ -401,6 +403,12 @@ impl Tracker for TemplateTracker {
                 "the box has no texture to match".into(),
             ));
         }
+        // A subject that is tracked keeps what is known of how its box
+        // moved: it is the same subject with a new picture.
+        let still = match self.tracks.get(&id) {
+            Some(tracked) => Still::restarting(center, frame.pts, &tracked.still),
+            None => Still::starting(center, frame.pts),
+        };
         self.tracks.insert(
             id,
             Track {
@@ -415,7 +423,7 @@ impl Tracker for TemplateTracker {
                     pyramid: pyramid.clone(),
                     center,
                 },
-                still: Still::starting(center, frame.pts),
+                still,
                 unsure_since: None,
             },
         );
