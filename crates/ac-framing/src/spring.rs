@@ -40,11 +40,14 @@
 //! leaves the spring `2 d / y` behind, no worse than no pace at all while
 //! the guess has the right sign and is not more than twice too large.
 //!
-//! The speed cap bounds the spring's own speed at the cap *beyond the pace
-//! it carries*, `max_speed + |u|`: a reframe keeps its steady pace on top
-//! of a subject's walk, and the cap never pulls the value along (a pace
-//! that leaps does not make the value leap: only the spring's damping
-//! brings its speed to the goal's).
+//! The speed cap bounds the value's speed at `max_speed + |u|`, whichever
+//! way it goes. Going the goal's way that is the cap *beyond the pace it
+//! carries*: a reframe keeps its steady pace on top of a subject's walk.
+//! Going against it the bound is the same and so the looser one: the
+//! value is not held to `max_speed` across a goal that comes toward it.
+//! The cap never pulls the value along (a pace that leaps does not make
+//! the value leap: only the spring's damping brings its speed to the
+//! goal's).
 
 use serde::{Deserialize, Serialize};
 
@@ -110,8 +113,9 @@ impl Spring {
     }
 
     /// The spring's rate `y = 2 ln 2 / half_life`, per second: a spring
-    /// that brakes from speed `v` with nothing to pull it on comes to rest
-    /// `v / y` further. Infinite for a spring that snaps (no half-life).
+    /// at speed `v` whose goal is kept where the spring is comes to rest
+    /// `v / (2 y)` further. Infinite for a spring that snaps (no
+    /// half-life).
     pub fn rate(&self) -> f64 {
         if self.half_life <= 0.0 {
             return f64::INFINITY;

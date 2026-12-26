@@ -25,6 +25,9 @@ fn a_config_that_says_nothing_has_a_camera_that_follows() {
 
 #[test]
 fn the_pace_a_camera_carries_is_set_in_the_framing_table() {
+    // Any pace is taken, also one that is never carried: a step faster
+    // than two crop widths a second is a leap of the box to the framer,
+    // so nothing over 2 makes a camera faster.
     for (line, speed) in [
         ("max_follow_speed = 0.6", 0.6),
         ("max_follow_speed = 3", 3.0),

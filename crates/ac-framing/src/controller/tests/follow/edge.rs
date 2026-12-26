@@ -75,19 +75,19 @@ fn someone_who_stops_short_of_the_edge_is_not_run_past_into_it() {
     assert!(frames.last().unwrap().behind(1.0).abs() < 0.08 * RELEASE_RATIO);
 }
 
-/// The hardest the camera's speed across falls from one frame to the next,
-/// in crop widths a second each second, while a framer made at `from`
-/// reframes to `to` for 15 seconds at `hz`; and whether the crop ends on
-/// `to`.
+/// The hardest the camera's speed across is lost from one frame to the
+/// next, in crop widths a second each second and whichever way it pans,
+/// while a framer made at `from` reframes to `to` for 15 seconds at `hz`;
+/// and whether the crop ends on `to`.
 fn hardest_stop(config: FramerConfig, from: Composition, to: Composition, hz: f64) -> (f64, bool) {
     let dt = 1.0 / hz;
     let mut f = ShotFramer::new(config, from, 16.0 / 9.0, 16.0 / 9.0);
-    let (mut last, mut speed, mut hardest) = (f.current(), 0.0, 0.0_f64);
+    let (mut last, mut speed, mut hardest) = (f.current(), 0.0_f64, 0.0_f64);
     for _ in 0..(15.0 * hz) as usize {
         let crop = f.step(Some(to), dt);
         let width = (crop.width * last.width).sqrt();
         let now = (crop.center.x - last.center.x) / dt / width;
-        hardest = hardest.max((speed - now) * hz);
+        hardest = hardest.max((speed.abs() - now.abs()) * hz);
         (last, speed) = (crop, now);
     }
     let there = (last.center.x - to.center.x).abs() < 1e-6 && (last.width - to.width).abs() < 1e-6;
@@ -100,20 +100,27 @@ fn a_reframe_that_reaches_an_edge_is_slowed_before_it_and_not_stopped_by_it() {
     // is where the tight crop belongs long before the zoom has made the
     // crop tight, and comes upon the wall at its speed cap (0.4), the wall
     // giving way at the zoom's pace (0.125).
-    let (from, to) = (at(0.45, 0.5, 0.9), at(0.9, 0.5, 0.2));
-    for hz in [30.0, 60.0, 120.0] {
-        // The camera that carries nothing loses the difference within a
-        // frame or two: the faster the frames, the harder.
-        let (stopped, there) = hardest_stop(plain(), from, to, hz);
-        assert!(there, "{hz}");
-        assert!(stopped > 0.1 * hz, "{hz}: {stopped}");
-        // The camera that follows is slowed to the wall's pace on its way
-        // in, by its brake and no harder, whatever the frame rate.
-        let (eased, there) = hardest_stop(FramerConfig::default(), from, to, hz);
-        assert!(there, "{hz}");
-        assert!(
-            eased > 0.9 * WALL_BRAKE && eased < 1.1 * WALL_BRAKE,
-            "{hz}: {eased}"
-        );
+    // The same to the left edge, mirrored: a wall that gives way the
+    // other way.
+    for (from, to) in [
+        (at(0.45, 0.5, 0.9), at(0.9, 0.5, 0.2)),
+        (at(0.55, 0.5, 0.9), at(0.1, 0.5, 0.2)),
+    ] {
+        for hz in [30.0, 60.0, 120.0] {
+            // The camera that carries nothing loses the difference within
+            // a frame or two: the faster the frames, the harder.
+            let (stopped, there) = hardest_stop(plain(), from, to, hz);
+            assert!(there, "{hz}");
+            assert!(stopped > 0.1 * hz, "{hz}: {stopped}");
+            // The camera that follows is slowed to the wall's pace on its
+            // way in, by its brake and no harder, whatever the frame rate.
+            let (eased, there) = hardest_stop(FramerConfig::default(), from, to, hz);
+            assert!(there, "{hz}");
+            assert!(
+                eased > 0.9 * WALL_BRAKE && eased < 1.1 * WALL_BRAKE,
+                "{hz} to {}: {eased}",
+                to.center.x
+            );
+        }
     }
 }

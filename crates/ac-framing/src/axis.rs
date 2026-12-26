@@ -49,14 +49,22 @@
 //!   again a moment later.
 //! * **Two caps.** The pace carried is at most [`Carry::most`]
 //!   ([`max_follow_speed`](crate::FramerConfig::max_follow_speed)), and
-//!   the spring's own travel on top of it at most the axis's speed cap
-//!   ([`max_pan_speed`](crate::FramerConfig::max_pan_speed)). The
-//!   specification's peak pan speed
-//!   (C.4, 0.25 to 0.5 crop widths a second) is read as the second, a
-//!   limit on how fast a shot *reframes*: as a limit on all of a camera's
-//!   travel it leaves everyone who walks faster outside their shot, which
-//!   the same specification does not allow (C.3, head and torso inside
-//!   the crop).
+//!   the axis never travels faster than that and its speed cap
+//!   ([`max_pan_speed`](crate::FramerConfig::max_pan_speed)) together
+//!   ([`Spring::follow`]). Going the target's way that leaves the spring
+//!   the speed cap for its own travel on top of the pace. The
+//!   specification's peak pan speed (C.4, 0.25 to 0.5 crop widths a
+//!   second) is read as that, a limit on how fast a shot *reframes*: as a
+//!   limit on all of a camera's travel it leaves everyone who walks
+//!   faster outside their shot, which the same specification does not
+//!   allow (C.3, head and torso inside the crop). Two things are looser
+//!   than that reading. Against the target's way the one bound is all
+//!   there is, so a target re-seated far behind a fast walker crosses the
+//!   crop faster than the speed cap (the picture itself then slows). And
+//!   both caps are counted in crop widths, so a crop that narrows faster
+//!   than the pace carried may fall (a stalled frame of half a second or
+//!   more, while zooming in on someone at the fastest pace) has the axis
+//!   over them for the few frames it takes to come down.
 //! * **Gradually.** The pace carried changes by at most [`Carry::slew`] a
 //!   second ([`PACE_SLEW`] crop widths a second, each second), at rest as
 //!   well, where it falls to nothing. The cap moves with what is carried,
@@ -108,12 +116,17 @@
 //!   pushes it, whatever their pace reads.
 //! * In one step the spring moves by at most `(max_speed + |carried|) *
 //!   dt` of its own; only a wall that closes in moves it further.
-//! * `carried` is finite: zero without a carry, and with one at most
-//!   `most` in size and changed by at most `slew * dt` in a step.
+//! * `carried` is finite: zero without a carry, and with one changed by
+//!   at most `slew * dt` in a step, toward a pace of at most `most` in
+//!   size. So it is never larger than the largest `most` it was asked
+//!   under: a `most` that falls faster than `slew` is come down to at
+//!   `slew`, not at once.
 //! * The goal of a moving axis that is shown a target is that target, and
 //!   the goal of an axis at rest that is shown one stays where it is. The
-//!   goal of an axis that is shown none moves only as far as its spring
-//!   does, the same way: with no carry, not at all.
+//!   goal of an axis that is shown none and has a carry goes on by
+//!   `carried * dt` a step, and from the step on which the spring is on
+//!   it or has passed it, is where the spring is; with no carry it does
+//!   not move.
 //! * A step that an axis with a carry takes toward a wall, from `room`
 //!   short of where that wall stood, ends at least `brake * (T - dt)^2 /
 //!   2` short of where the wall stands now, `T = sqrt(2 * room / brake)`

@@ -51,9 +51,25 @@
 //! A source slower than the program, or a tracker that holds its box for
 //! a frame, shows the same target on two frames: a sample of nothing and
 //! then one of twice the pace. The averages read the pace all the same,
-//! with a ripple of a few hundredths of it, but a sample of twice the pace
-//! meets the gate at half the speed, and a walk faster than that is then
-//! read as leaps: not followed, as if nothing were carried.
+//! with a ripple of about a tenth of it (between 0.86 and 1.05 of the
+//! pace at 30 frames a second), but a sample of twice the pace meets the
+//! gate at half the speed, and a walk faster than that is then read as
+//! leaps: not followed, as if nothing were carried.
+//!
+//! # Leaps in a row
+//!
+//! A leap leaves the averages as they are. For one leap in a walk that
+//! is right: the walk goes on. It is wrong for a box that leaps on every
+//! frame (a tracker that flickers between two places a fifteenth of the
+//! crop or more apart, at 30 frames a second), which holds the reading at
+//! what it was for as long as the flicker lasts, and for a box that
+//! creeps one way and is re-seated the other in one frame, over and over,
+//! of which only the creep is read. A camera then carries a pace its
+//! subject does not have, and stands off them by two thirds of a second
+//! of it. Neither was seen on the recorded stages (a camera's distance
+//! from a standing subject did not grow on any of them); a reading that
+//! is also held to the target's travel as a whole, leaps included, is
+//! the cure to try, and is not built.
 //!
 //! # Invariants
 //!

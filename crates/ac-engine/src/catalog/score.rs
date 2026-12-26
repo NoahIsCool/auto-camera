@@ -44,9 +44,11 @@
 //! shot shows all it is meant to: a shot at rest is worth the same
 //! wherever in its dead zone it rests. Once the ideal crop is out of reach
 //! the camera is travelling and its picture is measured as it is. A camera
-//! that follows someone at a walk, trailing them by the lag of its springs,
-//! shows them in full for as long as they are inside the crop, and by the
-//! part of them that still is once they are not.
+//! that is behind someone who walks (one that carries nothing trails them
+//! by the lag of its springs all the way, one that follows is behind while
+//! it picks up their pace) shows them in full for as long as they are
+//! inside the crop, and by the part of them that still is once they are
+//! not.
 //!
 //! The slack is not counted as picture for a camera that travels. It was
 //! once, and then a subject that is small against its crop (a person in a

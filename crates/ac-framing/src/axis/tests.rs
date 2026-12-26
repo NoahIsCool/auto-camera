@@ -120,6 +120,53 @@ fn a_wall_that_gives_way_is_followed_and_one_that_closes_in_is_waited_for() {
 }
 
 #[test]
+fn the_low_wall_gives_way_and_closes_in_like_the_high_one_mirrored() {
+    // Behind a low wall that gives way (from 0.12 to 0.1), the approach
+    // is the one to a standing wall, carried along with it: the spring
+    // keeps the wall's own speed on top of its stop's, downward.
+    let room = Room::of_centre(0.1, 0.0);
+    let time = (2.0f64 * 0.1 / 0.5).sqrt();
+    let least = 0.5 * (time - 0.1) * (time - 0.1) / 2.0;
+    let mut s = moved(0.22, 0.1, 0.1);
+    room.ease((0.12, 0.88), &mut s, 0.22, 0.5, 0.1);
+    assert!((s.value - (0.1 + least)).abs() < 1e-12);
+    assert!((s.velocity + (0.5 * (time - 0.1) + 0.02 / 0.1)).abs() < 1e-12);
+    // On the wall as it stood, the spring goes down with it.
+    let mut s = moved(0.12, 0.05, 0.1);
+    let before = s;
+    room.ease((0.12, 0.88), &mut s, 0.12, 0.5, 0.1);
+    assert_eq!(s, before);
+    // One that closes in faster than the spring may come to it is waited
+    // for, where the spring was.
+    let near = Room::of_centre(0.2, 0.0);
+    let mut s = moved(0.22, 0.21, 0.1);
+    near.ease((0.1, 0.9), &mut s, 0.22, 0.5, 0.1);
+    assert_eq!((s.value, s.velocity), (0.22, 0.0));
+    // One that closes in more slowly lets the spring come on, and near
+    // the end of the stop gives it no speed away from the wall.
+    let slow = Room::of_centre(0.15, 0.0);
+    let time = (2.0f64 * 0.2 / 0.5).sqrt();
+    let left = time - 0.8;
+    let mut s = moved(0.3, 0.1, 0.8);
+    slow.ease((0.1, 0.9), &mut s, 0.3, 0.5, 0.8);
+    assert!((s.value - (0.15 + 0.5 * left * left / 2.0)).abs() < 1e-12);
+    assert!(s.value < 0.3);
+    assert_eq!(s.velocity, 0.0);
+    // A wall that gives way faster than the stop goes: the speed kept is
+    // the wall's and the stop's together, never one against the other.
+    let wide = Room::of_centre(0.05, 0.0);
+    let mut s = moved(0.22, 0.0, 0.1);
+    wide.ease((0.12, 0.88), &mut s, 0.22, 0.5, 0.1);
+    assert!((s.value - (0.05 + least)).abs() < 1e-12);
+    assert!((s.velocity + (0.5 * (time_of(0.1, 0.5) - 0.1) + 0.07 / 0.1)).abs() < 1e-12);
+}
+
+/// How long the gentlest stop takes from `room` away at `brake`.
+fn time_of(room: f64, brake: f64) -> f64 {
+    (2.0 * room / brake).sqrt()
+}
+
+#[test]
 fn nothing_is_eased_without_a_brake_a_time_or_a_wall() {
     let room = Room::of_centre(0.1, 0.0);
     let walls = (room.lo, room.hi);

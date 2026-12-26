@@ -183,22 +183,40 @@ fn the_camera_never_travels_faster_than_both_caps_together() {
 }
 
 #[test]
-fn a_stop_is_overshot_by_less_than_the_dead_zone_and_settled() {
-    let start = at(0.3, 0.5, W);
-    let mut f = ShotFramer::new(FramerConfig::default(), start, A, A);
-    let walked = walk(&mut f, start, (0.3, 0.0), 3.0, 30.0);
-    let stop = walked.last().unwrap().target;
-    assert!(walked.last().unwrap().behind(1.0).abs() < 0.005);
-    let frames = walk(&mut f, stop, (0.0, 0.0), 4.0, 30.0);
-    // The camera runs on for 0.055 of its width, under the 0.08 it lets a
-    // subject sway without moving, and eases back.
-    let past = frames.iter().map(|x| -x.behind(1.0)).fold(0.0, f64::max);
-    assert!(past > 0.04 && past < 0.06, "{past}");
-    assert!(hardest(&frames, 30.0) < 1.5, "{}", hardest(&frames, 30.0));
-    // It comes to rest, within a quarter of the dead zone as ever.
-    assert!(!f.x.moving && f.x.carried == 0.0);
-    let last = frames.last().unwrap();
-    assert!(last.behind(1.0).abs() < 0.08 * RELEASE_RATIO && last.vx.abs() < 1e-3);
+fn a_stop_is_overshot_by_what_the_camera_needs_to_stop_and_settled() {
+    // Someone who stands still within one frame: the pace is let go of
+    // in about a tenth of a second, and what is carried falls by
+    // `PACE_SLEW` a second at most, so the camera runs on, further the
+    // faster it went, and comes back. From a stroll that is less than the
+    // 0.08 it lets a subject sway without moving; from the fastest pace
+    // it carries, a fifth of the crop. Each line: the pace walked at, how
+    // far the camera runs on, and how hard it slows at most (never as
+    // hard as `PACE_SLEW`: the reading is let go of gradually too).
+    for (speed, ran_on, slowing) in [
+        (0.3, 0.055, 1.0),
+        (0.6, 0.110, 2.0),
+        (0.8, 0.151, 2.8),
+        (1.0, 0.198, 3.5),
+    ] {
+        let start = at(0.15, 0.5, W);
+        let mut f = ShotFramer::new(FramerConfig::default(), start, A, A);
+        let walked = walk(&mut f, start, (speed, 0.0), 3.0, 30.0);
+        let stop = walked.last().unwrap().target;
+        assert!(walked.last().unwrap().behind(1.0).abs() < 0.005, "{speed}");
+        let frames = walk(&mut f, stop, (0.0, 0.0), 4.0, 30.0);
+        let past = frames.iter().map(|x| -x.behind(1.0)).fold(0.0, f64::max);
+        assert!((past - ran_on).abs() < 0.005, "{speed}: {past}");
+        // Never further than the walk of 0.15 s and the way it takes to
+        // lose the pace at `PACE_SLEW`.
+        assert!(past < 0.15 * speed + speed * speed / (2.0 * PACE_SLEW));
+        let hard = hardest(&frames, 30.0);
+        assert!((hard - slowing).abs() < 0.1, "{speed}: {hard}");
+        assert!(hard < PACE_SLEW);
+        // It comes to rest, within a quarter of the dead zone as ever.
+        assert!(!f.x.moving && f.x.carried == 0.0, "{speed}");
+        let last = frames.last().unwrap();
+        assert!(last.behind(1.0).abs() < 0.08 * RELEASE_RATIO && last.vx.abs() < 1e-3);
+    }
 }
 
 #[test]
@@ -341,6 +359,59 @@ fn a_diagonal_walk_is_followed_on_both_axes() {
         assert!(off.0.abs() < 0.005 && off.1.abs() < 0.005, "{v:?}: {off:?}");
         assert!((last.vx - v.0).abs() < 0.01 && (last.vy - v.1).abs() < 0.01);
     }
+}
+
+#[test]
+fn a_crop_of_another_shape_follows_down_in_crop_widths_too() {
+    // A square output cut from a 16:9 picture: a crop a tenth of the
+    // picture wide is 0.178 of it high. The pan cap and what is carried
+    // are in crop widths a second on both axes (a tenth of the picture's
+    // height a second, down, for each crop width a second); only the dead
+    // zone down is a share of the crop's height.
+    let (wide, ratio) = (0.1, 16.0 / 9.0);
+    let config = FramerConfig::default();
+    let down = |v: f64, seconds: f64| {
+        let start = at(0.5, 0.15, wide);
+        let mut f = ShotFramer::new(config, start, A, 1.0);
+        let (mut target, mut last) = (start, start);
+        let frames: Vec<(f64, f64)> = (0..(seconds * 30.0) as usize)
+            .map(|_| {
+                target.center.y += v * wide / 30.0;
+                let crop = f.step(Some(target), 1.0 / 30.0);
+                let speed = (crop.center.y - last.center.y) * 30.0 / wide;
+                last = crop;
+                (speed, (target.center.y - crop.center.y) / wide)
+            })
+            .collect();
+        (frames, f)
+    };
+    // A walk down at half a crop width a second is stayed with.
+    let (frames, _) = down(0.5, 4.0);
+    let (speed, behind) = *frames.last().unwrap();
+    assert!(
+        (speed - 0.5).abs() < 1e-3 && behind.abs() < 0.005,
+        "{speed} {behind}"
+    );
+    // One faster than both caps together is followed at the two caps,
+    // counted in crop widths.
+    let most = config.max_pan_speed + config.max_follow_speed;
+    let (frames, _) = down(1.6, 4.0);
+    let fastest = frames.iter().map(|x| x.0).fold(0.0, f64::max);
+    assert!((fastest - most).abs() < 1e-6, "{fastest}");
+    // A step down inside the dead zone, 0.05 of the crop's height, moves
+    // nothing; the same step would have left a dead zone counted in the
+    // crop's width.
+    let step = 0.8 * config.dead_zone_y * wide * ratio;
+    assert!(step > config.dead_zone_y * wide);
+    let start = at(0.5, 0.5, wide);
+    let mut f = ShotFramer::new(config, start, A, 1.0);
+    let mut target = start;
+    target.center.y += step;
+    for _ in 0..90 {
+        assert_eq!(f.step(Some(target), 1.0 / 30.0).center, start.center);
+    }
+    target.center.y = start.center.y + 1.2 * config.dead_zone_y * wide * ratio;
+    assert_ne!(f.step(Some(target), 1.0 / 30.0).center, start.center);
 }
 
 #[test]

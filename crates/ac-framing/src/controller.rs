@@ -33,8 +33,11 @@
 //!   pan. So a centre that moves also carries its subject's pace, read
 //!   off the ideal crops of the frames so far, and the spring answers
 //!   only to what is left; see below.
-//! * **Loss.** When no observation arrives, the shot holds its last framing
-//!   instead of drifting.
+//! * **Loss.** When no observation arrives, the shot keeps its framing
+//!   instead of drifting: a centre at rest stays, one on its way to where
+//!   the subject was last seen goes there, and one that carried their pace
+//!   glides to a stop along their way (a twentieth of the crop on from a
+//!   walk, a quarter from the fastest pace carried) and stays.
 //! * **Picture edges.** The crop always lies inside the source picture; see
 //!   below.
 //! * **Zoom honesty.** [`ShotFramer::current`] says whether the shot is held
@@ -60,12 +63,16 @@
 //!   zone still gives a static shot; and a centre that has caught up with
 //!   someone who walks on does not stop, to start again a moment later.
 //! * What is carried is at most [`FramerConfig::max_follow_speed`], and
-//!   the spring reframes on top of it at up to
-//!   [`FramerConfig::max_pan_speed`]: the specification's peak pan speed
-//!   (C.4) is read as a limit on the second, how fast a shot moves across
-//!   its subject. What is carried changes gradually, and a centre that
-//!   carries is slowed before an edge of the picture instead of being
-//!   stopped by it.
+//!   a centre never travels faster than that and
+//!   [`FramerConfig::max_pan_speed`] together. Going its subject's way
+//!   that leaves the spring the pan speed of its own to reframe with, on
+//!   top of the pace: the specification's peak pan speed (C.4) is read as
+//!   that limit, on how fast a shot moves across its subject and not on
+//!   how fast it may go with them. (Against their way the one bound is
+//!   all there is: a box re-seated far behind a fast walker may cross the
+//!   crop faster than the pan speed, while the picture itself slows.)
+//!   What is carried changes gradually, and a centre that carries is
+//!   slowed before an edge of the picture instead of being stopped by it.
 //! * The zoom carries nothing, and with `max_follow_speed` at zero neither
 //!   do the centres: every step is then the one a spring alone takes.
 //!
@@ -176,7 +183,9 @@ pub struct FramerConfig {
     /// `max_pan_speed`; see "Following" in the module docs. Zero (or
     /// anything that is no positive number) carries none: the camera then
     /// chases where its subject is, trails whoever walks and never travels
-    /// faster than `max_pan_speed`.
+    /// faster than `max_pan_speed`. More than 2 carries no more than 2: a
+    /// step of the subject's box faster than that is taken for a leap of
+    /// the box, not for travel.
     #[serde(default = "default_max_follow_speed")]
     pub max_follow_speed: f64,
 }

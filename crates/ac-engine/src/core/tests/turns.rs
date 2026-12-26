@@ -345,8 +345,9 @@ fn the_director_cuts_back_to_the_wide_when_a_person_runs_out_of_their_shot() {
 fn a_person_too_fast_to_be_followed_runs_out_of_their_shot_all_the_same() {
     // Twelve pixels a frame is two and a quarter widths of their medium
     // shot a second: more than a camera may carry and pan together (1.4),
-    // and more than it takes for travel at all (2), so the camera pans
-    // after them as one that carries nothing would.
+    // so they are lost whatever it carries. As it happens it carries
+    // nothing: a step that fast is taken for a leap of the box (over 2),
+    // and the camera pans after them as one that carries nothing would.
     is_outrun(Camera::Follows, 12);
 }
 

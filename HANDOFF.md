@@ -1,9 +1,121 @@
 # Handoff (temporary)
 
-Updated 2026-12-25. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2026-12-26. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
+
+## The camera's following, 2026-12-26
+
+A shot's camera trailed anyone who walks. A framer axis is a critically
+damped spring (half-life 0.45 s) behind a dead zone, capped at 0.4 crop
+widths a second: behind a steady walker it lags by 0.65 s of their walk,
+so they stand off the place their shot is composed for, on the side they
+are heading for, and anyone faster than the cap walks out of their shot.
+
+What is built (`ac-framing`: `axis.rs`, `pace.rs`, `Spring::follow`; the
+module docs give each rule and its reason):
+
+- While a pan or tilt axis moves it **carries its target's pace**: the
+  spring runs in the frame of a goal travelling at that pace and answers
+  only to what is left. At rest the dead zone rules as before.
+- **The pace** is read off the ideal crops themselves: the smaller of a
+  slow (0.35 s) and a fast (0.12 s) average of the frames' steps when
+  they agree in direction, nothing when they do not; a step faster than
+  two crop widths a second (a box the detector re-seats) is left out.
+- What is carried is at most `framing.max_follow_speed` (new key, crop
+  widths a second, default 1.0) and changes by at most 4 a second each
+  second. The pan cap bounds the spring's own travel on top of it.
+- **A subject that is not seen is not gone back for**: a camera that
+  carried their pace glides to a stop along their way and stays there,
+  instead of running past the place they were last seen and coming back
+  to it.
+- **A centre that follows is slowed before an edge of the picture**, by 2
+  crop widths a second each second, and comes to rest on it. Before, an
+  edge stopped a camera within one frame, also a long reframe's.
+- `max_follow_speed = 0` is the camera as it was, to the last bit:
+  replayed on the clip of people walking on, the trace is main's, tick
+  for tick. Nothing in the window sets the key; a show needs no change.
+
+Replayed on the three stage clips (five minutes each, director on Auto;
+before is main, after is this build; shots of people, across):
+
+| | sermon | people walking on | band |
+|---|---|---|---|
+| camera behind a moving subject, mean, crop widths | 0.100 to 0.041 | 0.305 to 0.073 | 0.049 to 0.055 |
+| the same, 95th percentile | 0.223 to 0.094 | 0.951 to 0.284 | 0.150 to 0.096 |
+| too little of the subject in the crop, of tracked time | 0.01 to 0.00 % | 15.70 to 3.91 % | 0.00 to 0.06 % |
+| share of the time at rest | 90 to 91 % | 79 to 81 % | 87 to 88 % |
+| turns a minute | 2.14 to 3.16 | 2.93 to 4.67 | 7.20 to 8.20 |
+| of them not the subject's, 0.02 crop widths or further | 0.08 to 0.47 | 0.27 to 0.80 | 0.95 to 1.08 |
+| hardest thousandth of its accelerations, crop widths a second each second | 0.8 to 1.5 | 2.9 to 4.0 | 1.1 to 1.7 |
+| top speed, crop widths a second | 0.41 to 0.79 | 0.45 to 1.21 | 0.40 to 0.58 |
+
+The program: on the clip of people walking on (two replays) the wide is
+on air 5.9 % of the time instead of 9.8 %, 14 of 78 cuts lose their
+subject on air instead of 20 of 82, 8 stretches are shorter than four
+seconds instead of 20, and a person is on air 18.7 % instead of 16.2 %.
+A person's shots are without a picture 134 times instead of 156, and 73
+of those begin with the box outside the crop instead of 94. On the
+sermon and the band the program is the same: as many cuts for the same
+reasons, and every subject on air as long to within a second. On the
+demo stage (two minutes, Auto) the wide falls from 30.4 % to 4.1 %
+(Talk) and from 18.8 % to 4.2 % (Music), and cuts that lose their
+subject on air from 6 to none in both.
+
+The reading of the specification: its peak pan speed (C.4, 0.25 to 0.5
+crop widths a second) is taken as a limit on how fast a shot reframes,
+not on how fast it may go with its subject; as a limit on all travel it
+leaves everyone who walks faster outside their shot, against C.3. The
+evaluation's default `max_pan_speed` is therefore 1.5 (0.5 and the pace
+carried); a show whose cameras carry nothing should be judged at 0.5 in
+its own thresholds file. The scorer measures the picture's speed, so it
+no longer tells a reframe that is too fast from a walk that is followed:
+a measure of the camera's speed across its subject is not built.
+
+What it costs and what is not done:
+
+1. The camera turns more often (table), and a sudden stop is overshot by
+   what the camera needs to stop: 0.055 crop widths from 0.3 a second,
+   0.11 from 0.6, 0.2 from the fastest pace carried. It then comes back.
+2. **Leaps in a row** (`pace.rs`): a box that leaps on every frame, or
+   creeps one way and is re-seated the other over and over, holds or
+   biases the reading, and a camera that carried a pace stands off its
+   subject by two thirds of a second of it for as long as that lasts.
+   Not seen on the clips (a camera's distance from a standing subject
+   did not grow on any). The cure to try: hold the reading to the
+   target's travel as a whole, leaps included, and measure it on the
+   clips before believing it.
+3. Against its subject's way a reframe is bounded by the two caps
+   together, not by the pan cap, and a crop that narrows quickly after a
+   stalled frame can be over the caps for a few frames (`axis.rs`, "Two
+   caps").
+4. A target shown twice (a source slower than the program, a tracker
+   that holds its box for a frame) reads as nothing and twice the pace:
+   the pace is still read, but a walk faster than one crop width a second
+   is then taken for leaps. The engine could tell the framer whether its
+   source had a new frame.
+5. Not built: look room ahead of a walker and a lead by their speed, a
+   pace kept up while the subject is not seen, a cap on the camera's
+   acceleration, a shortest hold at rest (all C.4).
+6. At the start and at each turn of a walk the camera is about a tenth
+   of a crop behind for a moment (the dead zone, then picking up the
+   pace). That is the director's line for a settled camera, so a take
+   that falls there may still wait its half second.
+
+Tests: `ac-framing` `spring.rs`, `pace/tests.rs`, `axis/tests.rs`,
+`controller/tests/follow.rs` with `follow/edge.rs` and `follow/lost.rs`;
+`ac-engine` `config/tests/framing.rs`, and the director's stage tests
+(`core/tests/turns.rs`, `turns/doubt.rs`) with both cameras. Of 105
+faults planted by hand in the new code, 104 fail a test and one is the
+same program (`/mnt/project-files/handover/mutate_follow.py`). The
+numbers above come from `follow16.py`, `stand12.py`, `stand13.py` and
+`same16.py` beside it, which read traces; `follow16.py` also holds a
+port of the axis for trying a rule on recorded targets before building
+it. The port is within a thousandth of a crop of the build's crops on
+the sermon and the band, and within a fortieth on the clip of people
+walking on, whose subjects sit on the picture's edges (a trace does not
+hold the zoom's speed, which a camera on an edge is given).
 
 ## The director's choice of shots, 2026-12-25
 
@@ -135,10 +247,11 @@ none). What is built now:
      against 9.0 %, as many losses on air, a person on air 11.9 %
      against 16.2 %) and a template that learns from fits of 0.65 (worse
      on every count: wide 14.4 %, 19 losses on air against 9).
-- Not done: the framer's lead for a steady walk (spec C.4), so a camera
-  that follows someone still counts as travelling and each take of it
-  waits its half second; a term for activity (who moves or speaks); turns
-  by subject rather than by shot.
+- Done since: a camera keeps up with someone who walks ("The camera's
+  following" above), so it no longer counts as travelling all the way
+  and their takes no longer wait; a take that falls on the start or a
+  turn of a walk still may. Not done: a term for activity (who moves or
+  speaks); turns by subject rather than by shot.
 
 ## Sound at the start of a session, 2026-12-25
 
