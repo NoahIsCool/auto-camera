@@ -283,7 +283,7 @@ fn the_scored_metrics_judge_the_step_against_the_defaults() {
         .collect();
     let r = report(&labels, &trace);
     // 10000 px/s^2 is past the 1200 px/s^2 PoC baseline; 5 crop widths/s
-    // past the 0.5 cap.
+    // past the 1.5 cap.
     let accel = r.metric("motion.peak_acceleration", None).unwrap();
     assert_eq!(accel.verdict, crate::report::Verdict::Fail);
     assert!((accel.value().unwrap() - 10_000.0).abs() < 1e-6);

@@ -168,8 +168,9 @@ fn a_source_without_a_detector_never_prepares() {
 
 #[test]
 fn a_single_subject_is_tracked_and_kept_in_frame() {
-    // The synthetic subject crosses the frame in four seconds, faster than
-    // a medium shot's pan speed cap follows; a full shot keeps up.
+    // The synthetic subject crosses the frame in four seconds. A full shot
+    // keeps up with that whether or not its camera carries their pace (a
+    // medium shot's pan speed cap alone would not).
     let mut c = config(1);
     c.queries[0].presets = Some(vec![PresetSpec::Size(ShotSize::Full)]);
     let mut rig = Rig::new(c);

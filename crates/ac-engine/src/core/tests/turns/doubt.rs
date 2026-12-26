@@ -18,11 +18,9 @@ fn on_stage_with(
     walk: impl Fn(u64) -> usize + Copy + Send + 'static,
     hidden: impl Fn(u64) -> bool + Copy + Send + 'static,
     found: impl Fn(u64) -> bool + Copy + Send + 'static,
+    camera: Camera,
 ) -> Rig {
-    let mut c = config(0);
-    c.discovery.rate_hz = 5.0;
-    c.director.mode = DirectorMode::Auto;
-    c.director.profile = ContentProfile::Music;
+    let c = staged(camera);
     let detector = ScriptedDetector::from_fn("stage", move |frame, _| {
         let seen = |bbox: Rect| Detection {
             query: QueryId("person".into()),
@@ -60,8 +58,8 @@ struct Minute {
 /// is left out of the frames `hidden` names, checking on every tick that
 /// both people are tracked, that nothing is taken while its subject is in
 /// doubt and that the director never falls back.
-fn minute(hidden: impl Fn(u64) -> bool + Copy + Send + 'static) -> Minute {
-    let mut rig = on_stage_with(|seq| pacing(seq, 30, 130, 1), hidden, |_| true);
+fn minute(camera: Camera, hidden: impl Fn(u64) -> bool + Copy + Send + 'static) -> Minute {
+    let mut rig = on_stage_with(|seq| pacing(seq, 30, 130, 1), hidden, |_| true, camera);
     let mut seen = Minute::default();
     for tick in 0..(60.0 * FPS) as usize {
         rig.step();
@@ -85,15 +83,29 @@ fn minute(hidden: impl Fn(u64) -> bool + Copy + Send + 'static) -> Minute {
     seen
 }
 
-#[test]
-fn a_walker_whose_tracker_blinks_has_the_turns_they_have_without() {
-    let clean = minute(|_| false);
-    // The show without blinks: the wide, then the two people's four shots
-    // in turn, eight seconds each. (The walker is in doubt for a few
-    // ticks even so, at the turns of their walk.)
-    let shots = |m: &Minute| m.takes.iter().map(|(_, s)| s.0.clone()).collect::<Vec<_>>();
+/// The frames of [`minute`] on which the walker's block is missing in the
+/// show with blinks: every other frame after the first two seconds, so
+/// that their shots score 0 on half the ticks of the show.
+fn blinks(seq: u64) -> bool {
+    seq > 60 && seq % 2 == 1
+}
+
+/// The shots a minute took, in order.
+fn shots(m: &Minute) -> Vec<&str> {
+    m.takes.iter().map(|(_, s)| s.0.as_str()).collect()
+}
+
+/// Asserts that the minute without blinks was the wide and then the two
+/// people's four shots in turn, and that the minute with blinks took the
+/// same shots in the same order though the walker's shots were in doubt
+/// on half its ticks. (With every tick of doubt taken at its word the
+/// walker's shots are out of the pool on the tick each choice is made,
+/// and again before any lead of theirs has lasted its hold.)
+fn have_the_same_turns(clean: &Minute, blinking: &Minute) {
+    // (The walker is in doubt for a few ticks even without blinks, at the
+    // turns of their walk.)
     assert_eq!(
-        shots(&clean),
+        shots(clean),
         [
             "cam/wide",
             "cam/2/medium",
@@ -107,17 +119,20 @@ fn a_walker_whose_tracker_blinks_has_the_turns_they_have_without() {
         ]
     );
     assert!(clean.in_doubt < 30, "{}", clean.in_doubt);
-    // The walker's block is missing from every other frame after the
-    // first two seconds: their shots score 0 on half the ticks of the
-    // show. No doubt lasts, so the show is the same, shot for shot, each
-    // take at most two ticks from where it was. (With every tick of doubt
-    // taken at its word the walker's shots are out of the pool on the
-    // tick each choice is made, and again before any lead of theirs has
-    // lasted its hold.)
-    let blinking = minute(|seq| seq > 60 && seq % 2 == 1);
     assert!(blinking.in_doubt > 800, "{}", blinking.in_doubt);
     assert!(blinking.doubted > 300, "{}", blinking.doubted);
-    assert_eq!(shots(&blinking), shots(&clean));
+    assert_eq!(shots(blinking), shots(clean));
+}
+
+#[test]
+fn a_walker_whose_tracker_blinks_has_the_turns_they_have_without() {
+    // Cameras that trail are on the move at every take of the walker's
+    // shots, with blinks and without, and are waited for alike: no doubt
+    // lasts, so the show is the same, shot for shot, each take at most
+    // two ticks from where it was.
+    let clean = minute(Camera::Trails, |_| false);
+    let blinking = minute(Camera::Trails, blinks);
+    have_the_same_turns(&clean, &blinking);
     for ((with, shot), (without, _)) in blinking.takes.iter().zip(&clean.takes) {
         assert!(
             with.abs_diff(*without) <= 2,
@@ -128,13 +143,39 @@ fn a_walker_whose_tracker_blinks_has_the_turns_they_have_without() {
 }
 
 #[test]
+fn a_followed_walker_whose_tracker_blinks_has_the_turns_they_have_without() {
+    // Cameras that follow are settled at most takes, and at a take that
+    // falls on a turn of the walk they are near the line: a tracker that
+    // sees the walker on every other frame puts its box a pixel from
+    // where the other puts it, and that take may wait for the camera when
+    // the other did not. So the shows have the same shots in the same
+    // order, and each stays on air as long in both to within the two
+    // ticks of a doubt and the half second a camera is waited for.
+    let clean = minute(Camera::Follows, |_| false);
+    let blinking = minute(Camera::Follows, blinks);
+    have_the_same_turns(&clean, &blinking);
+    let stays = |m: &Minute| -> Vec<usize> {
+        let ticks: Vec<usize> = m.takes.iter().map(|(tick, _)| *tick).collect();
+        ticks.windows(2).map(|pair| pair[1] - pair[0]).collect()
+    };
+    let wait = (0.5 * FPS) as usize;
+    for (with, without) in stays(&blinking).into_iter().zip(stays(&clean)) {
+        assert!(with.abs_diff(without) <= 2 + wait, "{with} and {without}");
+    }
+    // Followed, the walker's shots are not waited for at all without
+    // blinks: every shot has its eight seconds to the tick.
+    let shot = (8.0 * FPS) as usize;
+    assert!(stays(&clean)[1..].iter().all(|n| *n == shot), "{clean:?}");
+}
+
+#[test]
 fn a_walker_the_detector_no_longer_finds_is_doubted_and_then_passed_over() {
     // The detector finds the walker up to frame 198 and never again. The
     // tracker goes on following them as well as ever, but a tracker alone
     // is not believed for long: a template can follow a thing that is no
     // longer what the prompt asked for.
     let walk = |seq| pacing(seq, 30, 130, 1);
-    let mut rig = on_stage_with(walk, |_| false, |seq| seq < 200);
+    let mut rig = on_stage_with(walk, |_| false, |seq| seq < 200, Camera::Follows);
     rig.run(190);
     // So far the one who stands is on air and the walker's medium shot
     // is staged to follow.

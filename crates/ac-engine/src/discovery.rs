@@ -174,9 +174,10 @@ pub fn staleness(
 /// The boxes are marked [`Extent::Object`], so their shots keep the fill
 /// rule. The movers are coloured rectangles that cross the frame in four
 /// to seven seconds; cut at body lines as whole people, their shots would
-/// be zoom-limited and too tight to follow them under the pan speed cap,
-/// and the demo studio would no longer behave as it did. Scripts that
-/// stand in for people mark their boxes [`Extent::Person`] instead.
+/// be zoom-limited and so tight that a camera which carries nothing could
+/// not follow them under the pan speed cap, and the demo studio would no
+/// longer behave as it did. Scripts that stand in for people mark their
+/// boxes [`Extent::Person`] instead.
 pub fn synthetic_detector(pattern: SyntheticPattern, score: f32) -> ScriptedDetector {
     ScriptedDetector::from_fn("synthetic-ground-truth", move |frame, queries| {
         let truth = pattern.ground_truth(frame.pts);

@@ -1,0 +1,397 @@
+//! One axis of a framer: a spring behind a dead zone, between two walls,
+//! that carries its target's pace while it moves.
+//!
+//! A [`ShotFramer`](crate::ShotFramer) moves three numbers, the crop's
+//! centre across, its centre down and the logarithm of its width, each on
+//! an [`Axis`] of its own. An axis is shown a target every frame.
+//!
+//! # Whether to move at all
+//!
+//! An axis at rest starts to move when its target is further off than the
+//! *band* it is given, and a moving axis comes to rest once it is within
+//! [`RELEASE_RATIO`] of that band of its goal. While it moves, its goal is
+//! the target of the frame; at rest the goal stays where it was. Sway
+//! inside the band moves nothing, and the axis does not twitch at the
+//! band's edge.
+//!
+//! # Where it may be
+//!
+//! A [`Room`] is the stretch the source picture leaves the axis: a centre
+//! stays half a crop away from both edges, a width no wider than the
+//! widest crop. The walls act on the spring itself; why, and what the crop
+//! as a whole is promised, is in the controller's module docs
+//! ([`crate::controller`], "Picture edges").
+//!
+//! # Following
+//!
+//! A spring trails a goal that travels at `u` by `2u / y`
+//! ([`crate::spring`]), 0.65 s of travel at the default half-life. A
+//! speaker who walks at a fifth of the crop's width a second stands an
+//! eighth of the crop off the place their shot is composed for, on the
+//! side they are heading for, and one who walks faster than the pan cap
+//! walks out of their shot. So an axis that is given a [`Carry`] (the two
+//! centres; never the zoom) also *carries its target's pace* while it
+//! moves: its spring runs in the frame of a goal that travels at that pace
+//! ([`Spring::follow`]) and answers only to what is left, the error and
+//! the changes of pace.
+//!
+//! * **The pace** is read off the targets themselves ([`crate::pace`]):
+//!   believed slowly, let go of quickly, and blind to the leaps of a box
+//!   that a detector re-seats (one frame's step faster than [`LEAP`] crop
+//!   widths a second).
+//! * **Only a moving axis asks for it.** At rest the band rules as before:
+//!   sway moves nothing, and no tremble in the reading can. A moving axis
+//!   comes to rest when it is within the quarter of its band *and* the
+//!   pace reads slower than a plain spring could have followed within that
+//!   quarter (`band / 4 * y / 2`, 0.03 crop widths a second across). For a
+//!   target that stands this is the rule above; behind one that walks on
+//!   it keeps a camera that has caught up from stopping, only to start
+//!   again a moment later.
+//! * **Two caps.** The pace carried is at most [`Carry::most`]
+//!   ([`max_follow_speed`](crate::FramerConfig::max_follow_speed)), and
+//!   the axis never travels faster than that and its speed cap
+//!   ([`max_pan_speed`](crate::FramerConfig::max_pan_speed)) together
+//!   ([`Spring::follow`]). Going the target's way that leaves the spring
+//!   the speed cap for its own travel on top of the pace. The
+//!   specification's peak pan speed (C.4, 0.25 to 0.5 crop widths a
+//!   second) is read as that, a limit on how fast a shot *reframes*: as a
+//!   limit on all of a camera's travel it leaves everyone who walks
+//!   faster outside their shot, which the same specification does not
+//!   allow (C.3, head and torso inside the crop). Two things are looser
+//!   than that reading. Against the target's way the one bound is all
+//!   there is, so a target re-seated far behind a fast walker crosses the
+//!   crop faster than the speed cap (the picture itself then slows). And
+//!   both caps are counted in crop widths, so a crop that narrows faster
+//!   than the pace carried may fall (a stalled frame of half a second or
+//!   more, while zooming in on someone at the fastest pace) has the axis
+//!   over them for the few frames it takes to come down.
+//! * **Gradually.** The pace carried changes by at most [`Carry::slew`] a
+//!   second ([`PACE_SLEW`] crop widths a second, each second), at rest as
+//!   well, where it falls to nothing. The cap moves with what is carried,
+//!   and so never takes speed off a camera faster than that.
+//! * **Never back to where someone was.** A camera that loses its
+//!   subject at speed cannot stop on the spot, and a goal left where they
+//!   were last seen would have it run past the place and come back to it.
+//!   So while the subject is not seen the goal goes on at the pace the
+//!   spring is still told, and from the step on which the spring reaches
+//!   it, or runs past it, the goal is wherever the spring is: the camera
+//!   glides to a stop along their way, a quarter of a crop width on from
+//!   the fastest pace carried and a twentieth from a walk. A goal the
+//!   spring has yet to reach is gone to as ever, also one that lies behind
+//!   a camera on the move (a box re-seated on the last frame it was
+//!   seen): what is not done is to pass a place and return to it.
+//! * **Not into a wall.** The ideal crop of someone who walks out of the
+//!   picture stops dead at the picture's edge, at walking pace, and a
+//!   camera carried along with it would be stopped there by the wall
+//!   within one step. So an axis that carries is *eased* toward a wall
+//!   ([`Room::ease`]): a step toward a wall ends no nearer to it than a
+//!   camera would be that slows down by [`Carry::brake`] every second
+//!   ([`WALL_BRAKE`] crop widths a second) and comes to rest on the wall.
+//!   Such a camera arrives, exactly and after a finite time (a pan along
+//!   an edge rides the edge as before), and at any frame rate it is the
+//!   same approach. Taking speed off the pace carried instead (at most
+//!   the spring's rate times the room left) does not do: with its goal on
+//!   the wall, a spring so driven is underdamped at every gain, crosses
+//!   the wall and is stopped by it after all.
+//!
+//! What is not here: a camera that leads the walker (the specification's
+//! look room), a pace kept up while the subject is not seen (dead
+//! reckoning: the camera only glides to a stop), a cap on the camera's
+//! acceleration and a shortest hold at rest. And a
+//! target that is shown twice (a source slower than the program, a tracker
+//! that holds its box for a frame) reads as a step of nothing and a step
+//! of twice the size: the averages of [`crate::pace`] still read the pace,
+//! with a ripple, but the leaps begin at half the speed.
+//!
+//! What following does on recorded stages, and what it costs, is in the
+//! repository's HANDOFF.md ("The camera's following").
+//!
+//! # Invariants
+//!
+//! * An axis without a [`Carry`] is a plain spring behind a dead zone: it
+//!   carries nothing, and every step is the one it took before there was
+//!   following, to the last bit.
+//! * An axis that rests on its goal, carrying nothing, stays exactly where
+//!   it is for as long as its targets stay inside the band and no wall
+//!   pushes it, whatever their pace reads.
+//! * In one step the spring moves by at most `(max_speed + |carried|) *
+//!   dt` of its own; only a wall that closes in moves it further.
+//! * `carried` is finite: zero without a carry, and with one changed by
+//!   at most `slew * dt` in a step, toward a pace of at most `most` in
+//!   size. So it is never larger than the largest `most` it was asked
+//!   under: a `most` that falls faster than `slew` is come down to at
+//!   `slew`, not at once.
+//! * The goal of a moving axis that is shown a target is that target, and
+//!   the goal of an axis at rest that is shown one stays where it is. The
+//!   goal of an axis that is shown none and has a carry goes on by
+//!   `carried * dt` a step, and from the step on which the spring is on
+//!   it or has passed it, is where the spring is; with no carry it does
+//!   not move.
+//! * A step that an axis with a carry takes toward a wall, from `room`
+//!   short of where that wall stood, ends at least `brake * (T - dt)^2 /
+//!   2` short of where the wall stands now, `T = sqrt(2 * room / brake)`
+//!   being the time the gentlest stop from there takes; from `dt >= T` on
+//!   the wall is its to reach, and when the wall itself came nearer than
+//!   that the axis stays where it was. Easing only holds a step back,
+//!   never turns it round, and does nothing to a step away from a wall.
+//! * After every step the spring is inside the room it was given.
+
+use crate::pace::Pace;
+use crate::spring::Spring;
+
+/// Fraction of the engage band below which a moving axis comes to rest.
+pub(crate) const RELEASE_RATIO: f64 = 0.25;
+
+/// The speed of one frame's step of a target, in crop widths per second,
+/// beyond which the step is a leap and not travel; see "Following" in the
+/// module docs. Twice the fastest walk seen on recorded stages, and a
+/// fifteenth of a crop width within one frame at 30 frames a second.
+pub(crate) const LEAP: f64 = 2.0;
+
+/// The most the pace a centre carries changes, in crop widths per second
+/// each second; see "Following" in the module docs.
+pub(crate) const PACE_SLEW: f64 = 4.0;
+
+/// How fast a centre that carries its target's pace slows down before an
+/// edge of the picture, in crop widths per second each second; see
+/// "Following" in the module docs. Half a crop width of warning at the
+/// fastest a camera travels, a twentieth at a brisk walk.
+pub(crate) const WALL_BRAKE: f64 = 2.0;
+
+/// The stretch of one axis the source picture leaves the crop, with a wall
+/// at either end; see "Picture edges" in the controller's module docs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Room {
+    /// The lowest value allowed.
+    pub(crate) lo: f64,
+    /// The highest value allowed; never below `lo`.
+    pub(crate) hi: f64,
+    /// Speed at which both walls close in on the middle of the room, in
+    /// units per second: positive while the crop grows, negative while it
+    /// shrinks, zero for walls that stand.
+    pub(crate) closing: f64,
+}
+
+impl Room {
+    /// The room of the log-width: nothing wider than `widest`, the widest
+    /// crop the picture holds. There is no wall on the narrow side: how far
+    /// a shot may zoom in is the target's business ([`mod@crate::compose`]).
+    pub(crate) fn of_log_width(widest: f64) -> Self {
+        Self {
+            lo: f64::NEG_INFINITY,
+            hi: widest.ln(),
+            closing: 0.0,
+        }
+    }
+
+    /// The room of the centre of a crop that reaches `half` of the picture
+    /// to either side of it, while `half` grows by `closing` per second. A
+    /// crop as large as the picture has one place to be, the middle.
+    pub(crate) fn of_centre(half: f64, closing: f64) -> Self {
+        let half = half.min(0.5);
+        Self {
+            lo: half,
+            hi: 1.0 - half,
+            closing,
+        }
+    }
+
+    /// The value in the room nearest to `value`.
+    pub(crate) fn nearest(&self, value: f64) -> f64 {
+        value.max(self.lo).min(self.hi)
+    }
+
+    /// Slows the step `spring` took from `from` in `dt` seconds down to an
+    /// approach that can still stop at the wall ahead: seen from the wall,
+    /// no faster than something that loses `brake` units a second each
+    /// second and comes to rest on it, so that `brake * t * t / 2` of room
+    /// is left `t` seconds before it arrives.
+    ///
+    /// `was` are the walls, low and high, as they stood when the step
+    /// began. The approach is measured from those: a spring that was on a
+    /// wall is not held back from following it as it gives way, and one
+    /// that comes to a wall arrives on it in finite time, exactly. Only the
+    /// spring's own step toward a wall is slowed, never turned round; a
+    /// step that starts on or past a wall, and a wall that closes in on
+    /// the spring, are [`Self::confine`]'s business.
+    pub(crate) fn ease(
+        &self,
+        was: (f64, f64),
+        spring: &mut Spring,
+        from: f64,
+        brake: f64,
+        dt: f64,
+    ) {
+        if !(brake > 0.0 && dt > 0.0) {
+            return;
+        }
+        // Toward the high wall (1) or the low one (-1): the room that was
+        // left, and where that wall was and is.
+        let (toward, wall_was, wall) = if spring.value > from {
+            (1.0, was.1, self.hi)
+        } else {
+            (-1.0, was.0, self.lo)
+        };
+        let room = toward * (wall_was - from);
+        if !(room > 0.0 && room.is_finite()) {
+            return;
+        }
+        // How long the gentlest stop from the fastest approach takes.
+        let time = (2.0 * room / brake).sqrt();
+        if dt >= time {
+            return;
+        }
+        let left = time - dt;
+        let nearest = wall - toward * brake * left * left / 2.0;
+        if toward * (spring.value - nearest) <= 0.0 {
+            return;
+        }
+        if toward * (nearest - from) <= 0.0 {
+            // The wall closes in faster than that: stay, and let it come.
+            spring.value = from;
+            spring.velocity = 0.0;
+        } else {
+            let wall_speed = (wall - wall_was) / dt;
+            spring.value = nearest;
+            spring.velocity = toward * (brake * left + toward * wall_speed).max(0.0);
+        }
+    }
+
+    /// Puts `spring` back in the room if it left: at the wall it crossed,
+    /// travelling into that wall no faster than the wall itself moves.
+    pub(crate) fn confine(&self, spring: &mut Spring) {
+        if spring.value < self.lo {
+            spring.value = self.lo;
+            spring.velocity = spring.velocity.max(self.closing);
+        } else if spring.value > self.hi {
+            spring.value = self.hi;
+            spring.velocity = spring.velocity.min(-self.closing);
+        }
+    }
+}
+
+/// How an axis carries its target's pace on one step, in the axis's own
+/// units; see "Following" in the module docs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Carry {
+    /// The fastest pace carried, per second.
+    pub(crate) most: f64,
+    /// The speed of one frame's step of the target from which the step is
+    /// a leap, per second.
+    pub(crate) leap: f64,
+    /// The most the pace carried changes, per second each second.
+    pub(crate) slew: f64,
+    /// How fast the axis slows down before a wall, per second each second;
+    /// see [`Room::ease`].
+    pub(crate) brake: f64,
+}
+
+/// One axis with dead-zone hysteresis.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Axis {
+    /// The critically damped spring that moves the value.
+    pub(crate) spring: Spring,
+    /// Where the spring is heading; it follows the target only while moving.
+    pub(crate) goal: f64,
+    /// The target left the dead band and the axis is travelling to it.
+    pub(crate) moving: bool,
+    /// The target's pace, read off the targets of the frames so far.
+    pub(crate) pace: Pace,
+    /// The pace the spring was told on the last step, per second: zero for
+    /// an axis that carries none.
+    pub(crate) carried: f64,
+    /// The walls, low and high, of the room of the last step, and before
+    /// the first those of the room the axis was made in: where the walls
+    /// stand as the next step begins.
+    pub(crate) walls: (f64, f64),
+}
+
+impl Axis {
+    /// An axis at rest at `value`, in `room`.
+    pub(crate) fn new(value: f64, half_life: f64, max_speed: f64, room: &Room) -> Self {
+        Self {
+            spring: Spring::new(value, half_life, max_speed),
+            goal: value,
+            moving: false,
+            pace: Pace::new(),
+            carried: 0.0,
+            walls: (room.lo, room.hi),
+        }
+    }
+
+    /// Updates the goal if the target left the band, steps the spring and
+    /// keeps it in `room`. A moving axis comes to rest near its goal, or
+    /// near the wall of `room` that keeps it from its goal. With a `carry`
+    /// the moving axis also carries its target's pace, and comes to rest
+    /// only once that pace reads slow, and without a target it glides to
+    /// a stop and takes its goal along. See "Following" in the module docs.
+    pub(crate) fn step(
+        &mut self,
+        target: Option<f64>,
+        band: f64,
+        max_speed: f64,
+        carry: Option<Carry>,
+        dt: f64,
+        room: &Room,
+    ) {
+        // What the target's pace reads now, and how much of it is wanted.
+        let (mut reading, mut wanted) = (0.0, 0.0);
+        match target {
+            Some(target) => {
+                if let Some(carry) = carry {
+                    self.pace.observe(target, dt, carry.leap);
+                    reading = self.pace.get();
+                }
+                let error = (target - self.spring.value).abs();
+                if !self.moving && error > band {
+                    self.moving = true;
+                }
+                if self.moving {
+                    self.goal = target;
+                    wanted = carry.map_or(0.0, |c| reading.max(-c.most).min(c.most));
+                }
+            }
+            None => self.pace.lose(),
+        }
+        self.carried = match carry {
+            Some(carry) => {
+                let change = carry.slew * dt.max(0.0);
+                wanted.max(self.carried - change).min(self.carried + change)
+            }
+            None => 0.0,
+        };
+        // The goal of a subject that is not seen goes on at the pace the
+        // spring is told. `before` is where the spring stands to it as the
+        // step begins.
+        let from = self.spring.value;
+        let before = from - self.goal;
+        let unseen = carry.is_some() && target.is_none();
+        if unseen && dt > 0.0 {
+            self.goal += self.carried * dt;
+        }
+        self.spring.max_speed = max_speed;
+        self.spring.follow(self.goal, self.carried, dt);
+        if let Some(carry) = carry {
+            room.ease(self.walls, &mut self.spring, from, carry.brake, dt);
+        }
+        room.confine(&mut self.spring);
+        self.walls = (room.lo, room.hi);
+        // Nor is it gone back to: a spring that was on it, or ran past it
+        // on this step, keeps it.
+        let after = self.spring.value - self.goal;
+        if unseen && before * after <= 0.0 {
+            self.goal = self.spring.value;
+        }
+        let reachable = room.nearest(self.goal);
+        // The pace a plain spring trails by exactly the release distance:
+        // slower than this, the target is one to come to rest on.
+        let walking =
+            carry.is_some() && reading.abs() >= band * RELEASE_RATIO * self.spring.rate() / 2.0;
+        if self.moving && !walking && (reachable - self.spring.value).abs() < band * RELEASE_RATIO {
+            self.moving = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -23,7 +23,9 @@ fn the_defaults_are_the_specification_numbers() {
     assert_eq!(t.framing.min_joint_clearance, Some(0.04));
     // C.4 motion caps.
     assert_eq!(t.motion.max_peak_acceleration, Some(1200.0));
-    assert_eq!(t.motion.max_pan_speed, Some(0.5));
+    // The pan cap is C.4's 0.5 for a reframe on top of the pace a camera
+    // carries when it follows someone (1.0): see the default file.
+    assert_eq!(t.motion.max_pan_speed, Some(1.5));
     assert_eq!(t.motion.max_zoom_rate, Some(0.3));
     assert_eq!(t.motion.min_static_hold_s, Some(0.5));
     assert_eq!(t.motion.max_jitter_at_rest, Some(0.00185));

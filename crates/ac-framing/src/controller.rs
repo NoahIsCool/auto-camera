@@ -28,8 +28,16 @@
 //! * **Springs.** Centre x, centre y and log-width each follow their goal with
 //!   a [`Spring`]. Zoom works in log space so zooming in and out by the same
 //!   ratio feels equally fast.
-//! * **Loss.** When no observation arrives, the shot holds its last framing
-//!   instead of drifting.
+//! * **Following.** A spring alone trails whoever walks, by two thirds of
+//!   a second of their walk, and loses whoever walks faster than it may
+//!   pan. So a centre that moves also carries its subject's pace, read
+//!   off the ideal crops of the frames so far, and the spring answers
+//!   only to what is left; see below.
+//! * **Loss.** When no observation arrives, the shot keeps its framing
+//!   instead of drifting: a centre at rest stays, one on its way to where
+//!   the subject was last seen goes there, and one that carried their pace
+//!   glides to a stop along their way (a twentieth of the crop on from a
+//!   walk, a quarter from the fastest pace carried) and stays.
 //! * **Picture edges.** The crop always lies inside the source picture; see
 //!   below.
 //! * **Zoom honesty.** [`ShotFramer::current`] says whether the shot is held
@@ -42,6 +50,31 @@
 //!   detection near the ceiling therefore does not flip the "(limited)"
 //!   label on and off. A new framer starts from its initial crop's exact
 //!   verdict.
+//!
+//! # Following
+//!
+//! The rules live with the axis (the `axis` module's docs, "Following",
+//! and the `pace` module's for how the pace is read). In short:
+//!
+//! * The pace is believed slowly and let go of quickly, and a box that a
+//!   detector re-seats within one frame is a new place to go to, not a
+//!   sprint to keep up with.
+//! * Only a centre that already moves carries it, so sway inside the dead
+//!   zone still gives a static shot; and a centre that has caught up with
+//!   someone who walks on does not stop, to start again a moment later.
+//! * What is carried is at most [`FramerConfig::max_follow_speed`], and
+//!   a centre never travels faster than that and
+//!   [`FramerConfig::max_pan_speed`] together. Going its subject's way
+//!   that leaves the spring the pan speed of its own to reframe with, on
+//!   top of the pace: the specification's peak pan speed (C.4) is read as
+//!   that limit, on how fast a shot moves across its subject and not on
+//!   how fast it may go with them. (Against their way the one bound is
+//!   all there is: a box re-seated far behind a fast walker may cross the
+//!   crop faster than the pan speed, while the picture itself slows.)
+//!   What is carried changes gradually, and a centre that carries is
+//!   slowed before an edge of the picture instead of being stopped by it.
+//! * The zoom carries nothing, and with `max_follow_speed` at zero neither
+//!   do the centres: every step is then the one a spring alone takes.
 //!
 //! # Picture edges
 //!
@@ -101,18 +134,23 @@
 //!   wall allows: it comes to rest there, so small sway stays inside the
 //!   dead zone instead of being followed.
 //!
-//! A shot whose springs and goals stay inside the picture moves exactly as
-//! it would without walls. What is left: a centre that reaches a wall
-//! faster than the wall moves (a long reframe that zooms in toward an edge)
-//! slows to the wall's speed in one step, so the pan eases off abruptly
-//! where it used to show the outside of the picture.
+//! A shot whose springs and goals stay inside the picture, and that
+//! carries nothing, moves exactly as it would without walls. A centre that
+//! reaches a wall faster than the wall moves (a long reframe that zooms in
+//! toward an edge, someone who walks out of the picture) would slow to the
+//! wall's speed in one step, the pan easing off abruptly where it used to
+//! show the outside of the picture. A centre that follows is therefore
+//! slowed on its way in, so that it arrives on the wall at the wall's
+//! speed (`Room::ease` in the `axis` module). What is left is the centre
+//! of a camera that carries nothing (`max_follow_speed` at zero), which is
+//! stopped as described.
 
 use ac_core::{Extent, Point, Preset, Rect};
 use serde::{Deserialize, Serialize};
 
+use crate::axis::{Axis, Carry, LEAP, PACE_SLEW, Room, WALL_BRAKE};
 use crate::compose::{Composition, SubjectGeometry, compose_subject, height_per_width, max_width};
 use crate::person::HeadMemory;
-use crate::spring::Spring;
 
 /// Tuning for a [`ShotFramer`].
 ///
@@ -140,6 +178,16 @@ pub struct FramerConfig {
     /// boxes; a younger memory is their plain average ([`crate::person`]).
     #[serde(default = "default_head_half_life")]
     pub head_half_life: f64,
+    /// The fastest pace of its subject a pan or tilt carries, in crop
+    /// widths per second, on top of which it reframes at up to
+    /// `max_pan_speed`; see "Following" in the module docs. Zero (or
+    /// anything that is no positive number) carries none: the camera then
+    /// chases where its subject is, trails whoever walks and never travels
+    /// faster than `max_pan_speed`. More than 2 carries no more than 2: a
+    /// step of the subject's box faster than that is taken for a leap of
+    /// the box, not for travel.
+    #[serde(default = "default_max_follow_speed")]
+    pub max_follow_speed: f64,
 }
 
 /// Default [`FramerConfig::head_half_life`], in seconds.
@@ -148,6 +196,16 @@ const HEAD_HALF_LIFE: f64 = 5.0;
 /// [`HEAD_HALF_LIFE`], for serde.
 fn default_head_half_life() -> f64 {
     HEAD_HALF_LIFE
+}
+
+/// Default [`FramerConfig::max_follow_speed`], in crop widths per second:
+/// on recorded stages a close shot's subject walks at up to that (0.97 at
+/// the fastest seen), and a higher cap followed nobody better.
+const MAX_FOLLOW_SPEED: f64 = 1.0;
+
+/// [`MAX_FOLLOW_SPEED`], for serde.
+fn default_max_follow_speed() -> f64 {
+    MAX_FOLLOW_SPEED
 }
 
 impl Default for FramerConfig {
@@ -161,116 +219,14 @@ impl Default for FramerConfig {
             dead_zone_y: 0.05,
             dead_zone_zoom: 0.07,
             head_half_life: HEAD_HALF_LIFE,
+            max_follow_speed: MAX_FOLLOW_SPEED,
         }
     }
 }
-
-/// Fraction of the engage band below which a moving axis comes to rest.
-const RELEASE_RATIO: f64 = 0.25;
 
 /// Relative band around the zoom ceiling in which a shot's "limited by
 /// zoom" verdict keeps its last value; see the module docs.
 pub const LIMIT_HYSTERESIS: f64 = 0.05;
-
-/// The stretch of one axis the source picture leaves the crop, with a wall
-/// at either end; see "Picture edges" in the module docs.
-#[derive(Debug, Clone, Copy)]
-struct Room {
-    /// The lowest value allowed.
-    lo: f64,
-    /// The highest value allowed; never below `lo`.
-    hi: f64,
-    /// Speed at which both walls close in on the middle of the room, in
-    /// units per second: positive while the crop grows, negative while it
-    /// shrinks, zero for walls that stand.
-    closing: f64,
-}
-
-impl Room {
-    /// The room of the log-width: nothing wider than `widest`, the widest
-    /// crop the picture holds. There is no wall on the narrow side: how far
-    /// a shot may zoom in is the target's business ([`mod@crate::compose`]).
-    fn of_log_width(widest: f64) -> Self {
-        Self {
-            lo: f64::NEG_INFINITY,
-            hi: widest.ln(),
-            closing: 0.0,
-        }
-    }
-
-    /// The room of the centre of a crop that reaches `half` of the picture
-    /// to either side of it, while `half` grows by `closing` per second. A
-    /// crop as large as the picture has one place to be, the middle.
-    fn of_centre(half: f64, closing: f64) -> Self {
-        let half = half.min(0.5);
-        Self {
-            lo: half,
-            hi: 1.0 - half,
-            closing,
-        }
-    }
-
-    /// The value in the room nearest to `value`.
-    fn nearest(&self, value: f64) -> f64 {
-        value.max(self.lo).min(self.hi)
-    }
-
-    /// Puts `spring` back in the room if it left: at the wall it crossed,
-    /// travelling into that wall no faster than the wall itself moves.
-    fn confine(&self, spring: &mut Spring) {
-        if spring.value < self.lo {
-            spring.value = self.lo;
-            spring.velocity = spring.velocity.max(self.closing);
-        } else if spring.value > self.hi {
-            spring.value = self.hi;
-            spring.velocity = spring.velocity.min(-self.closing);
-        }
-    }
-}
-
-/// One axis with dead-zone hysteresis.
-#[derive(Debug, Clone, Copy)]
-struct Axis {
-    /// The critically damped spring that moves the value.
-    spring: Spring,
-    /// Where the spring is heading; it follows the target only while moving.
-    goal: f64,
-    /// The target left the dead band and the axis is travelling to it.
-    moving: bool,
-}
-
-impl Axis {
-    /// An axis at rest at `value`.
-    fn new(value: f64, half_life: f64, max_speed: f64) -> Self {
-        Self {
-            spring: Spring::new(value, half_life, max_speed),
-            goal: value,
-            moving: false,
-        }
-    }
-
-    /// Updates the goal if the target left the band, steps the spring and
-    /// keeps it in `room`. A moving axis comes to rest near its goal, or
-    /// near the wall of `room` that keeps it from its goal.
-    fn step(&mut self, target: Option<f64>, band: f64, max_speed: f64, dt: f64, room: &Room) {
-        if let Some(target) = target {
-            let error = (target - self.spring.value).abs();
-            if !self.moving && error > band {
-                self.moving = true;
-            }
-            if self.moving {
-                self.goal = target;
-            }
-        }
-        self.spring.max_speed = max_speed;
-        self.spring.step(self.goal, dt);
-        room.confine(&mut self.spring);
-        let reachable = room.nearest(self.goal);
-        if self.moving && (reachable - self.spring.value).abs() < band * RELEASE_RATIO {
-            self.moving = false;
-        }
-    }
-}
 
 /// Smooth framing state of one shot.
 #[derive(Debug, Clone)]
@@ -307,18 +263,27 @@ impl ShotFramer {
         source_aspect: f64,
         output_aspect: f64,
     ) -> Self {
-        let width = initial.width.min(max_width(source_aspect, output_aspect));
+        let widest = max_width(source_aspect, output_aspect);
+        let width = initial.width.min(widest);
         let half_w = width / 2.0;
         let half_h = half_w * height_per_width(source_aspect, output_aspect);
-        let x = Room::of_centre(half_w, 0.0).nearest(initial.center.x);
-        let y = Room::of_centre(half_h, 0.0).nearest(initial.center.y);
+        let across = Room::of_centre(half_w, 0.0);
+        let down = Room::of_centre(half_h, 0.0);
+        let x = across.nearest(initial.center.x);
+        let y = down.nearest(initial.center.y);
+        let (pan, zoom) = (config.pan_half_life, config.zoom_half_life);
         Self {
             config,
             source_aspect,
             output_aspect,
-            x: Axis::new(x, config.pan_half_life, f64::INFINITY),
-            y: Axis::new(y, config.pan_half_life, f64::INFINITY),
-            log_w: Axis::new(width.ln(), config.zoom_half_life, config.max_zoom_speed),
+            x: Axis::new(x, pan, f64::INFINITY, &across),
+            y: Axis::new(y, pan, f64::INFINITY, &down),
+            log_w: Axis::new(
+                width.ln(),
+                zoom,
+                config.max_zoom_speed,
+                &Room::of_log_width(widest),
+            ),
             limited_by_zoom: initial.limited_by_zoom,
             zoom_fit: initial.zoom_fit,
             head: HeadMemory::new(),
@@ -419,11 +384,20 @@ impl ShotFramer {
         let height = width * ratio;
         let pan_speed = self.config.max_pan_speed * width;
         let c = &self.config;
+        // Both centres follow by the same rule, in crop widths like the pan
+        // cap; the zoom carries nothing.
+        let carry = (c.max_follow_speed > 0.0).then_some(Carry {
+            most: c.max_follow_speed * width,
+            leap: LEAP * width,
+            slew: PACE_SLEW * width,
+            brake: WALL_BRAKE * width,
+        });
         // The zoom first: the width it leaves is the room the centre has.
         self.log_w.step(
             target.map(|t| t.width.ln()),
             (1.0 + c.dead_zone_zoom).ln(),
             c.max_zoom_speed,
+            None,
             dt,
             &Room::of_log_width(widest),
         );
@@ -433,6 +407,7 @@ impl ShotFramer {
             target.map(|t| t.center.x),
             c.dead_zone_x * width,
             pan_speed,
+            carry,
             dt,
             &Room::of_centre(half_w, closing),
         );
@@ -440,6 +415,7 @@ impl ShotFramer {
             target.map(|t| t.center.y),
             c.dead_zone_y * height,
             pan_speed,
+            carry,
             dt,
             &Room::of_centre(half_w * ratio, closing * ratio),
         );
