@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod framing;
 mod sidecar;
 mod tiles;
 

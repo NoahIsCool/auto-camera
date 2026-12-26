@@ -45,9 +45,15 @@ max_peak_acceleration = 1200.0
 # max_rms_acceleration = 400.0
 # max_peak_jerk = 20000.0
 # max_rms_jerk = 5000.0
-# C.4 peak pan speed 0.25-0.5 crop widths/s: no shot pans faster than the
-# top of the range.
-max_pan_speed = 0.5
+# C.4 peak pan speed 0.25-0.5 crop widths/s, read as the speed of a
+# reframe: how fast a shot moves across its subject. A camera also carries
+# its subject's own pace, up to `framing.max_follow_speed` (1.0 unless a
+# show sets it), or it would lose whoever walks faster than the cap (C.3:
+# head and torso inside the crop on 99% of on-air frames). So no shot
+# travels faster than the top of the range and that pace together. For a
+# show whose cameras carry nothing (`max_follow_speed = 0`) the limit is
+# 0.5.
+max_pan_speed = 1.5
 # C.4 zoom rate cap 0.15-0.3 log-width/s: the top of the range.
 max_zoom_rate = 0.3
 # C.4 minimum static hold after settle 0.5-1.0 s: the bottom of the range.

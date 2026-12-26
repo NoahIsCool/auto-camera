@@ -42,7 +42,9 @@ where
     serde_json::from_value(base).map_err(|e| e.to_string())
 }
 
-/// Checks that every framing parameter is a positive finite number.
+/// Checks that every framing parameter is a positive finite number, but
+/// for `max_follow_speed`, which may also be zero: a camera that carries
+/// nothing of its subject's pace.
 pub(super) fn validate_framing(f: &FramerConfig) -> Result<(), String> {
     let values = [
         ("pan_half_life", f.pan_half_life),
@@ -58,6 +60,12 @@ pub(super) fn validate_framing(f: &FramerConfig) -> Result<(), String> {
         if !(v.is_finite() && v > 0.0) {
             return Err(format!("framing.{name} must be a positive number, got {v}"));
         }
+    }
+    let follow = f.max_follow_speed;
+    if !(follow.is_finite() && follow >= 0.0) {
+        return Err(format!(
+            "framing.max_follow_speed must be zero or a positive number, got {follow}"
+        ));
     }
     Ok(())
 }

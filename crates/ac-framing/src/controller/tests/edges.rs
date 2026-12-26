@@ -3,7 +3,9 @@
 //! edges" in the controller's module docs.
 
 use super::*;
+use crate::axis::RELEASE_RATIO;
 use crate::compose::{height_per_width, max_width};
+use crate::spring::Spring;
 
 /// One frame at 60 Hz, in seconds.
 const DT: f64 = 1.0 / 60.0;
@@ -246,15 +248,6 @@ fn the_crop_is_never_wider_than_the_picture() {
         assert!(c.width <= 1.0 && overhang(c, A, A) < ROUNDING, "frame {i}");
     }
     assert_eq!(f.current(), wide);
-}
-
-/// A linear congruential generator: the next state after `state`, and a
-/// number in `0.0..1.0` drawn from it.
-fn draw(state: &mut u64) -> f64 {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    (*state >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// A crop inside the picture, as [`crate::compose`] makes them, drawn from

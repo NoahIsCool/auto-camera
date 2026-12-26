@@ -1,18 +1,25 @@
 //! What the director puts on air, through the whole core, on a stage where
 //! one person stands and one walks: both have as many turns, their shots
-//! in turn (the walker a little less time, since a take of a camera on
-//! the move waits up to half a second); the walker's shots count in full
-//! while their cameras follow; and when the walker runs out of a shot
-//! that is on air, the director cuts back to the wide. [`doubt`] has the
-//! same stage with a tracker that blinks.
+//! in turn; the walker's shots count in full while their cameras follow;
+//! and when the walker runs out of a shot that is on air, the director
+//! cuts back to the wide. [`doubt`] has the same stage with a tracker that
+//! blinks.
 //!
 //! The stage is drawn: smooth noise with two textured blocks the template
 //! tracker follows, so the walker is followed frame by frame by a real
-//! tracker and framed by cameras that trail them by the lag of their
-//! springs. That lag is the point. Quality was once the tracker's fit
-//! times how close a camera is to its ideal framing, and a camera that
-//! follows someone is never close: the walker's shots scored a half of
-//! the stander's and were not shown.
+//! tracker and framed by real cameras, of either kind ([`Camera`]):
+//!
+//! * The camera that carries its subject's pace (the default) keeps the
+//!   walker in the middle of their shots, is settled all but a moment at
+//!   each turn of the walk, and holds a runner the other one loses.
+//! * The camera that carries nothing (`framing.max_follow_speed = 0`)
+//!   trails the walker by the lag of its springs, and on this stage that
+//!   lag is the point. Quality was once the tracker's fit times how close
+//!   a camera is to its ideal framing, and a camera that trails someone is
+//!   never close: the walker's shots scored a half of the stander's and
+//!   were not shown. The lag is still there for whoever turns following
+//!   off or runs faster than a camera may follow, and a take of a camera
+//!   on the move waits up to half a second for it.
 
 use std::collections::BTreeMap;
 
@@ -80,15 +87,35 @@ fn stage(seq: u64, x: usize) -> VideoFrame {
     VideoFrame::new(cam(), seq, pts, W, H, data.into()).unwrap()
 }
 
-/// A rig on the stage with the director in Auto mode on the music profile
-/// (2.5 s at least on a shot, 8 s at most), whose detector finds the
-/// walker (subject 1, at `walk(seq)` pixels on frame `seq`) and the one
-/// who stands (subject 2) five times a second.
-fn on_stage(walk: impl Fn(u64) -> usize + Copy + Send + 'static) -> Rig {
+/// The two kinds of camera a stage is shot with; see the module docs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Camera {
+    /// Carries its subject's pace: the default framing.
+    Follows,
+    /// Carries nothing (`framing.max_follow_speed = 0`): it trails a
+    /// walker by the lag of its springs.
+    Trails,
+}
+
+/// The configuration of the stage: the director in Auto mode on the music
+/// profile (2.5 s at least on a shot, 8 s at most), a detector that looks
+/// five times a second, and cameras of kind `camera`.
+fn staged(camera: Camera) -> StudioConfig {
     let mut c = config(0);
     c.discovery.rate_hz = 5.0;
     c.director.mode = DirectorMode::Auto;
     c.director.profile = ContentProfile::Music;
+    if camera == Camera::Trails {
+        c.framing.max_follow_speed = 0.0;
+    }
+    c
+}
+
+/// A rig on the stage ([`staged`]), whose detector finds the walker
+/// (subject 1, at `walk(seq)` pixels on frame `seq`) and the one who
+/// stands (subject 2).
+fn on_stage(walk: impl Fn(u64) -> usize + Copy + Send + 'static, camera: Camera) -> Rig {
+    let c = staged(camera);
     let detector = ScriptedDetector::from_fn("stage", move |frame, _| {
         let seen = |bbox: Rect| Detection {
             query: QueryId("person".into()),
@@ -109,103 +136,167 @@ fn subject_of(id: &ShotId) -> Option<u32> {
     id.0.split('/').nth(1)?.parse().ok()
 }
 
-#[test]
-fn a_person_who_walks_has_as_many_turns_as_one_who_stands() {
-    // The walker paces a third of the picture at a pixel a frame: a tenth
-    // of the picture a second, which both their cameras can follow.
-    let mut rig = on_stage(|seq| pacing(seq, 30, 130, 1));
-    let ticks = (110.0 * FPS) as usize;
-    let mut on_air: BTreeMap<ShotId, usize> = BTreeMap::new();
-    let mut takes: Vec<ShotId> = Vec::new();
-    let (mut walker_on_air, mut walker_in_full, mut lagging) = (0, 0, 0);
-    let mut waited = 0;
-    for tick in 0..ticks {
-        rig.step();
-        let snap = rig.snapshot();
-        assert_eq!(snap.subjects.len(), if tick == 0 { 0 } else { 2 }, "{tick}");
-        let decision = rig.core.decision();
-        assert_ne!(decision.reason, Reason::Fallback, "tick {tick}");
-        waited += usize::from(matches!(decision.reason, Reason::Settling { .. }));
-        if let Some(take) = &decision.take {
-            takes.push(take.shot.clone());
-        }
-        let Some(program) = snap.switcher.program.clone() else {
-            continue;
+/// What a show on the stage put on air while the walker paced.
+#[derive(Debug, Default)]
+struct Show {
+    /// How long the show ran, in ticks.
+    ticks: usize,
+    /// The ticks each shot was on air.
+    on_air: BTreeMap<ShotId, usize>,
+    /// Every take's shot, in order.
+    takes: Vec<ShotId>,
+    /// The ticks a shot of the walker was on air.
+    walker_on_air: usize,
+    /// Of those, the ticks it showed the walker in full.
+    walker_in_full: usize,
+    /// Of those, the ticks its camera was not settled: under the
+    /// switcher's line of 0.6, a tenth of the shot from where it would be.
+    lagging: usize,
+    /// The ticks a take waited for a camera on the move.
+    waited: usize,
+}
+
+impl Show {
+    /// Runs 110 seconds of the stage shot with cameras of kind `camera`,
+    /// the walker pacing a third of the picture at a pixel a frame (a
+    /// tenth of the picture a second, which a camera of either kind can
+    /// pan), checking on every tick that both people are listed and that
+    /// the director never falls back.
+    fn of_pacing(camera: Camera) -> Self {
+        let mut rig = on_stage(|seq| pacing(seq, 30, 130, 1), camera);
+        let mut show = Show {
+            ticks: (110.0 * FPS) as usize,
+            ..Show::default()
         };
-        if subject_of(&program) == Some(1) {
-            let view = snap.shot(&program).unwrap();
-            walker_on_air += 1;
-            walker_in_full += usize::from(view.quality == 1.0);
-            lagging += usize::from(view.settled < 0.6);
+        for tick in 0..show.ticks {
+            rig.step();
+            let snap = rig.snapshot();
+            assert_eq!(snap.subjects.len(), if tick == 0 { 0 } else { 2 }, "{tick}");
+            let decision = rig.core.decision();
+            assert_ne!(decision.reason, Reason::Fallback, "tick {tick}");
+            show.waited += usize::from(matches!(decision.reason, Reason::Settling { .. }));
+            if let Some(take) = &decision.take {
+                show.takes.push(take.shot.clone());
+            }
+            let Some(program) = snap.switcher.program.clone() else {
+                continue;
+            };
+            if subject_of(&program) == Some(1) {
+                let view = snap.shot(&program).unwrap();
+                show.walker_on_air += 1;
+                show.walker_in_full += usize::from(view.quality == 1.0);
+                show.lagging += usize::from(view.settled < 0.6);
+            }
+            *show.on_air.entry(program).or_default() += 1;
         }
-        *on_air.entry(program).or_default() += 1;
+        show
     }
-    let of = |subject: Option<u32>| -> usize {
-        on_air
-            .iter()
-            .filter(|(id, _)| subject_of(id) == subject)
-            .map(|(_, n)| n)
-            .sum()
-    };
-    let (walker, stander, wide) = (of(Some(1)), of(Some(2)), of(None));
-    assert_eq!(walker + stander + wide, ticks);
-    // The wide opens the show and is not needed again.
-    assert!(wide < ticks / 10, "{on_air:?}");
-    // The two people share the rest turn about: wherever in a round the
-    // run ends, neither has had more than one turn more than the other,
-    // and the walker has at least two fifths of the time the two of them
-    // are on air (with the old score the walker had next to none).
-    let subject_takes: Vec<&ShotId> = takes.iter().filter(|s| subject_of(s).is_some()).collect();
-    let turns = |subject: u32| {
-        subject_takes
-            .iter()
-            .filter(|s| subject_of(s) == Some(subject))
-            .count()
-    };
-    assert!(turns(1).abs_diff(turns(2)) <= 1, "{takes:?}");
-    assert!(walker * 5 >= (walker + stander) * 2, "{on_air:?}");
-    // All four of their shots were on air, several times each (a shot
-    // stays eight seconds in the music profile), taken in turn: no shot
-    // comes round again before the other three have.
-    let shot = (8.0 * FPS) as usize;
-    assert_eq!(on_air.len(), 5, "{on_air:?}");
-    assert!(
-        on_air
-            .iter()
-            .all(|(id, n)| subject_of(id).is_none() || *n > 2 * shot),
-        "{on_air:?}"
-    );
-    assert!(subject_takes.len() >= 12, "{takes:?}");
-    for round in subject_takes.windows(4) {
-        let mut distinct = round.to_vec();
-        distinct.sort();
-        distinct.dedup();
-        assert_eq!(distinct.len(), 4, "{takes:?}");
+
+    /// The ticks the shots of `subject` were on air (`None`: the wide).
+    fn air(&self, subject: Option<u32>) -> usize {
+        let theirs = |(id, _): &(&ShotId, &usize)| subject_of(id) == subject;
+        self.on_air.iter().filter(theirs).map(|(_, n)| n).sum()
     }
-    // On air, the walker's shots showed the walker in full all but a
-    // moment at each turn of the walk, though their cameras trail them:
-    // well under settled most of the time, which once cost these shots
-    // their place.
-    assert!(
-        walker_in_full * 100 >= walker_on_air * 97,
-        "{walker_in_full} of {walker_on_air}"
-    );
-    assert!(lagging * 2 > walker_on_air, "{lagging} of {walker_on_air}");
-    // Takes of a camera on the move wait their half second, no more.
-    assert!(
-        waited > 0 && waited <= turns(1) * 15,
-        "{waited} for {}",
-        turns(1)
-    );
+
+    /// The takes of subjects' shots, in order.
+    fn subject_takes(&self) -> Vec<&ShotId> {
+        let framed = |s: &&ShotId| subject_of(s).is_some();
+        self.takes.iter().filter(framed).collect()
+    }
+
+    /// How many times a shot of `subject` was taken.
+    fn turns(&self, subject: u32) -> usize {
+        let theirs = |s: &&ShotId| subject_of(s) == Some(subject);
+        self.takes.iter().filter(theirs).count()
+    }
+
+    /// Asserts what holds of the show whichever camera shot it: the two
+    /// people have their turns in turn, and the walker's shots show the
+    /// walker.
+    fn is_shared_turn_about(&self) {
+        let (on_air, takes) = (&self.on_air, &self.takes);
+        let (walker, stander, wide) = (self.air(Some(1)), self.air(Some(2)), self.air(None));
+        assert_eq!(walker + stander + wide, self.ticks);
+        // The wide opens the show and is not needed again.
+        assert!(wide < self.ticks / 10, "{on_air:?}");
+        // The two people share the rest turn about: wherever in a round
+        // the run ends, neither has had more than one turn more than the
+        // other, and the walker has at least two fifths of the time the
+        // two of them are on air (with the old score the walker had next
+        // to none).
+        assert!(self.turns(1).abs_diff(self.turns(2)) <= 1, "{takes:?}");
+        assert!(walker * 5 >= (walker + stander) * 2, "{on_air:?}");
+        // All four of their shots were on air, several times each (a shot
+        // stays eight seconds in the music profile), taken in turn: no
+        // shot comes round again before the other three have.
+        let shot = (8.0 * FPS) as usize;
+        assert_eq!(on_air.len(), 5, "{on_air:?}");
+        assert!(
+            on_air
+                .iter()
+                .all(|(id, n)| subject_of(id).is_none() || *n > 2 * shot),
+            "{on_air:?}"
+        );
+        let subject_takes = self.subject_takes();
+        assert!(subject_takes.len() >= 12, "{takes:?}");
+        for round in subject_takes.windows(4) {
+            let mut distinct = round.to_vec();
+            distinct.sort();
+            distinct.dedup();
+            assert_eq!(distinct.len(), 4, "{takes:?}");
+        }
+        // On air, the walker's shots showed the walker in full all but a
+        // moment at each turn of the walk.
+        assert!(
+            self.walker_in_full * 100 >= self.walker_on_air * 97,
+            "{} of {}",
+            self.walker_in_full,
+            self.walker_on_air
+        );
+    }
 }
 
 #[test]
-fn the_director_cuts_back_to_the_wide_when_a_person_runs_out_of_their_shot() {
-    // The walker stands at the left until frame 150 and then runs to the
-    // right at six pixels a frame, more than half the picture a second:
-    // nearly three times what their medium shot can pan.
-    let run = |seq: u64| (40 + 6 * seq.saturating_sub(150) as usize).min(240);
-    let mut rig = on_stage(run);
+fn a_person_who_walks_has_as_many_turns_as_one_who_stands() {
+    let show = Show::of_pacing(Camera::Follows);
+    show.is_shared_turn_about();
+    // Their cameras follow them: settled but for a moment at each turn of
+    // the walk, when the camera has still to learn that they walk the
+    // other way.
+    let (lagging, on_air) = (show.lagging, show.walker_on_air);
+    assert!(lagging > 0 && lagging * 6 < on_air, "{lagging} of {on_air}");
+    // So a take of the walker's shots seldom waits: under a third of the
+    // half seconds the takes might have waited.
+    let (waited, turns) = (show.waited, show.turns(1));
+    assert!(waited * 3 <= turns * 15, "{waited} for {turns}");
+}
+
+#[test]
+fn a_person_whose_camera_trails_them_has_as_many_turns_too() {
+    let show = Show::of_pacing(Camera::Trails);
+    show.is_shared_turn_about();
+    // On air the walker's shots showed the walker in full though their
+    // cameras trailed them: well under settled most of the time, which
+    // once cost these shots their place.
+    let (lagging, on_air) = (show.lagging, show.walker_on_air);
+    assert!(lagging * 2 > on_air, "{lagging} of {on_air}");
+    // Takes of a camera on the move wait their half second, no more.
+    let (waited, turns) = (show.waited, show.turns(1));
+    assert!(waited > 0 && waited <= turns * 15, "{waited} for {turns}");
+}
+
+/// The walker's left edge on frame `seq` of a run: they stand at the left
+/// until frame 150 and then run to the right at `speed` pixels a frame,
+/// 200 pixels in all.
+fn run(seq: u64, speed: usize) -> usize {
+    (40 + speed * seq.saturating_sub(150) as usize).min(240)
+}
+
+/// Asserts that a walker who runs at `speed` pixels a frame ([`run`])
+/// leaves their medium shot, on air and shot by a camera of kind `camera`,
+/// behind, and that the director then cuts back to the wide.
+fn is_outrun(camera: Camera, speed: usize) {
+    let mut rig = on_stage(move |seq| run(seq, speed), camera);
     // The show so far: the wide, then the walker's medium shot (the first
     // listed) from the end of the wide's minimum dwell.
     rig.run(149);
@@ -241,6 +332,70 @@ fn the_director_cuts_back_to_the_wide_when_a_person_runs_out_of_their_shot() {
     let (lost_at, wide_at) = (lost_at.expect("lost"), wide_at.expect("the wide"));
     assert!(lost_at < 150 + 60, "lost within two seconds: {lost_at}");
     assert_eq!(wide_at, lost_at + 15, "half a second after");
+}
+
+#[test]
+fn the_director_cuts_back_to_the_wide_when_a_person_runs_out_of_their_shot() {
+    // Six pixels a frame is more than half the picture a second: nearly
+    // three times what a medium shot that carries nothing can pan.
+    is_outrun(Camera::Trails, 6);
+}
+
+#[test]
+fn a_person_too_fast_to_be_followed_runs_out_of_their_shot_all_the_same() {
+    // Twelve pixels a frame is two and a quarter widths of their medium
+    // shot a second: more than a camera may carry and pan together (1.4),
+    // and more than it takes for travel at all (2), so the camera pans
+    // after them as one that carries nothing would.
+    is_outrun(Camera::Follows, 12);
+}
+
+#[test]
+fn a_camera_that_follows_keeps_the_runner_a_trailing_camera_loses() {
+    // The run the trailing camera loses: six pixels a frame, 1.125 widths
+    // of the medium shot a second, which a camera that carries up to one
+    // width a second and pans 0.4 beyond that can stay with.
+    let mut rig = on_stage(|seq| run(seq, 6), Camera::Follows);
+    rig.run(149);
+    let (medium, close) = (shot("cam/1/medium"), shot("cam/1/close"));
+    assert_eq!(rig.core.switcher().program(), Some(&medium));
+    let mut behind: f64 = 0.0;
+    let (mut close_lost_at, mut close_back_at) = (None, None);
+    for tick in 150..300 {
+        rig.step();
+        let snap = rig.snapshot();
+        // The shot stays on air and shows all of them on every frame.
+        assert_ne!(rig.core.decision().reason, Reason::Fallback, "tick {tick}");
+        assert_eq!(snap.switcher.program, Some(medium.clone()), "tick {tick}");
+        let view = snap.shot(&medium).unwrap();
+        assert_eq!(view.quality, 1.0, "tick {tick}");
+        let (seen, crop) = (snap.subjects[0].bbox, view.crop);
+        assert!(snap.subjects[0].confidence > 0.8, "tick {tick}");
+        assert!(
+            crop.x <= seen.x && seen.x + seen.w <= crop.x + crop.w,
+            "tick {tick}: {seen:?} in {crop:?}"
+        );
+        let centre = |r: Rect| r.x + r.w / 2.0;
+        behind = behind.max((centre(seen) - centre(crop)) / crop.w);
+        // Their close shot is two thirds as wide, so the same run is 1.7
+        // of its widths a second: more than its camera may carry and pan
+        // together.
+        let quality = snap.shot(&close).unwrap().quality;
+        if quality < 0.3 {
+            close_lost_at.get_or_insert(tick);
+        } else if close_lost_at.is_some() && quality == 1.0 {
+            close_back_at.get_or_insert(tick);
+        }
+    }
+    // The camera gives them a third of the shot's width at most (they are
+    // in the picture up to 0.425 from its middle); the trailing camera
+    // was a whole width behind by the end of the run.
+    assert!(behind > 0.2 && behind < 0.35, "{behind}");
+    // The close shot loses them on the way and has them again within two
+    // thirds of a second of their stop at frame 184.
+    let (lost, back) = (close_lost_at.expect("lost"), close_back_at.expect("back"));
+    assert!((155..184).contains(&lost), "{lost}");
+    assert!((184..204).contains(&back), "{back}");
 }
 
 mod doubt;

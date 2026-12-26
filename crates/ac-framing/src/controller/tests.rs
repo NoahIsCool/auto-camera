@@ -6,9 +6,11 @@
 use ac_core::ShotSize;
 
 use super::*;
+use crate::axis::RELEASE_RATIO;
 
 mod bottom_cut;
 mod edges;
+mod follow;
 mod slack;
 
 /// 16:9, in and out.
@@ -22,6 +24,15 @@ fn at(x: f64, y: f64, width: f64) -> Composition {
         limited_by_zoom: false,
         zoom_fit: f64::INFINITY,
     }
+}
+
+/// A linear congruential generator: the next state after `state`, and a
+/// number in `0.0..1.0` drawn from it.
+fn draw(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Steps `framer` toward `target` for `seconds` at 60 Hz.
