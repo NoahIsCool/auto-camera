@@ -1,7 +1,13 @@
 //! Tests for the pace of a target: a steady walk, tremble, a leap, a stop,
-//! a turn, frame rates and what is no sample.
+//! a turn, frame rates and what is no sample. A target that stays, a
+//! source with a clock of its own and leaps that come again have files of
+//! their own.
 
 use super::*;
+
+mod leaps;
+mod rates;
+mod stays;
 
 /// The gate the tests use, in units a second.
 const GATE: f64 = 2.0;
@@ -217,22 +223,44 @@ fn a_frame_without_a_target_forgets_the_pace() {
 }
 
 #[test]
-fn a_step_that_took_no_time_is_no_sample() {
+fn a_frame_that_took_no_time_is_passed_over() {
     let dt = 1.0 / 30.0;
+    for no_time in [0.0, -dt, f64::NAN, f64::NEG_INFINITY] {
+        // On a walk, and after a stop that has been counted as one.
+        for stood in [false, true] {
+            let mut p = Pace::new();
+            let at = walk(&mut p, 0.0, 0.3, 1.0, 30.0);
+            if stood {
+                p.observe(at, dt, GATE);
+                p.observe(at, dt, GATE);
+            }
+            assert_eq!(p.standing, stood);
+            let before = p;
+            // Neither the same target nor a new one in no time is
+            // anything.
+            p.observe(at, no_time, GATE);
+            p.observe(at + 0.01, no_time, GATE);
+            p.observe(at + 5.0, no_time, GATE);
+            assert_eq!(p, before, "{no_time} {stood}");
+            // What such a frame showed is read with the next one that
+            // took time, as if it had not been.
+            let mut twin = before;
+            p.observe(at + 0.01, dt, GATE);
+            twin.observe(at + 0.01, dt, GATE);
+            assert_eq!(p, twin, "{no_time} {stood}");
+        }
+    }
+    // The first target of all is kept whatever its frame's time.
     for no_time in [0.0, -dt, f64::NAN] {
         let mut p = Pace::new();
-        let at = walk(&mut p, 0.0, 0.3, 1.0, 30.0);
-        let before = p.get();
-        p.observe(at + 0.01, no_time, GATE);
-        assert_eq!(p.get(), before, "{no_time}");
-        // Its place is kept: the next step is measured from it.
-        p.observe(at + 0.01, dt, GATE);
-        assert!(p.get() < before, "{no_time}");
+        p.observe(0.3, no_time, GATE);
+        p.observe(0.31, dt, GATE);
+        assert!((p.slow - 0.3 * (1.0 - (-dt / SLOW).exp())).abs() < 1e-12);
     }
 }
 
 #[test]
-fn a_target_that_is_no_number_is_no_sample() {
+fn a_target_that_is_no_number_is_passed_over_and_its_time_counts() {
     let dt = 1.0 / 30.0;
     for (bad, gate) in [
         (f64::NAN, GATE),
@@ -242,14 +270,82 @@ fn a_target_that_is_no_number_is_no_sample() {
     ] {
         let mut p = Pace::new();
         let at = walk(&mut p, 0.0, 0.3, 1.0, 30.0);
-        let before = p.get();
-        p.observe(bad, dt, gate);
-        assert_eq!(p.get(), before);
-        // Nor is the step back from it.
+        let mut before = p;
+        // Nothing of it is kept but its frame's time, however often it
+        // comes: equal infinities are not a target that stays.
+        for frames in 1..=3 {
+            p.observe(bad, dt, gate);
+            before.idle += dt;
+            assert_eq!(p, before, "{bad} {frames}");
+        }
+        // The walker is then read where they are, three frames and one
+        // on, as one step over the four.
+        p.observe(at + 0.3 * 4.0 * dt, dt, gate);
+        let gained = (0.3 - before.slow) * (1.0 - (-4.0 * dt / SLOW).exp());
+        assert!((p.slow - before.slow - gained).abs() < 1e-12, "{bad}");
+        assert_eq!(p.undone, 0.0);
+
+        // After a stop it changes nothing either: the target still
+        // stands, and its next change is read over its own frame.
+        let mut p = Pace::new();
+        let at = walk(&mut p, 0.0, 0.3, 1.0, 30.0);
         p.observe(at, dt, gate);
-        assert_eq!(p.get(), before);
-        p.observe(at + 0.3 * dt, dt, gate);
-        assert!(p.get().is_finite() && p.get() > before);
+        assert!(p.standing);
+        let mut before = p;
+        for frames in 1..=3 {
+            p.observe(bad, dt, gate);
+            before.idle += dt;
+            assert_eq!(p, before, "{bad} {frames} stood");
+        }
+        p.observe(at + 0.01, dt, gate);
+        let gained = (0.3 - before.slow) * (1.0 - (-dt / SLOW).exp());
+        assert!((p.slow - before.slow - gained).abs() < 1e-12, "{bad}");
+    }
+    // A first target that is no number is not a first target.
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut p = Pace::new();
+        p.observe(bad, dt, GATE);
+        assert_eq!(p, Pace::new());
+        p.observe(0.3, dt, GATE);
+        p.observe(0.31, dt, GATE);
+        assert!(p.get() > 0.0 && p.get().is_finite());
+    }
+}
+
+#[test]
+fn a_step_whose_speed_no_number_can_hold_is_no_sample() {
+    let dt = 1.0 / 30.0;
+    for gate in [GATE, f64::INFINITY] {
+        let mut p = Pace::new();
+        let at = walk(&mut p, 0.0, 0.3, 1.0, 30.0);
+        let before = p;
+        // From one end of the numbers to the other and back: each target
+        // is a number, its step or its speed is none. Only the place is
+        // kept.
+        for wild in [f64::MAX, -f64::MAX, at + 0.01] {
+            p.observe(wild, dt, gate);
+            let kept = Pace {
+                last: Some(wild),
+                ..before
+            };
+            assert_eq!(p, kept, "{wild} {gate}");
+        }
+        // A step in a frame of next to no time: the frame is one, and
+        // its time a beat, but the step is no sample.
+        let instant = f64::MIN_POSITIVE * f64::EPSILON;
+        assert!(instant > 0.0);
+        p.observe(at + 0.02, instant, gate);
+        let kept = Pace {
+            last: Some(at + 0.02),
+            beats: [dt, dt, instant],
+            ..before
+        };
+        assert_eq!(p, kept, "{gate}");
+        // The walk is read on from there.
+        p.observe(at + 0.03, dt, gate);
+        let gained = (0.3 - before.slow) * (1.0 - (-dt / SLOW).exp());
+        assert!((p.slow - before.slow - gained).abs() < 1e-12, "{gate}");
+        assert_eq!(p.undone, 0.0);
     }
 }
 

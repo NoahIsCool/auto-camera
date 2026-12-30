@@ -108,7 +108,13 @@ fn a_last_sight_behind_a_camera_on_the_move_is_turned_round_for() {
     // their box is re-seated 0.3 crop widths to the left of the camera.
     // That place was not passed: the camera slows down, turns and goes
     // to it, as a camera that carries nothing does.
-    for (config, coast) in [(FramerConfig::default(), 0.5 * 0.5 / 8.0), (plain(), 0.0)] {
+    //
+    // The re-seat itself takes from the pace: a leap of 0.3 against it
+    // leaves less than half of it read, so what is carried has fallen for
+    // a frame already when they are lost.
+    let slowed = 0.5 - PACE_SLEW / 30.0;
+    for (config, v) in [(FramerConfig::default(), slowed), (plain(), 0.0)] {
+        let coast = v * v / (2.0 * PACE_SLEW);
         let start = at(0.3, 0.5, W);
         let mut f = ShotFramer::new(config, start, A, A);
         walk(&mut f, start, (0.5, 0.0), 2.0, 30.0);
@@ -124,7 +130,7 @@ fn a_last_sight_behind_a_camera_on_the_move_is_turned_round_for() {
         // no further: the camera never passed it.
         let goal = (f.x.goal - seen.center.x) / W;
         assert!(goal >= 0.0 && goal <= coast, "{goal}");
-        assert!(goal >= coast - 0.5 / 30.0, "{goal}");
+        assert!(goal >= coast - v / 30.0, "{goal}");
         // The camera ran on a little, came back all the way and did not
         // pass the place by more than a hair.
         let end = f.current().center.x;

@@ -523,3 +523,5 @@ fn what_is_carried_changes_gradually_and_a_wall_is_never_come_upon_at_speed() {
 
 mod edge;
 mod lost;
+mod noise;
+mod slow;
