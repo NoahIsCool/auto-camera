@@ -98,8 +98,11 @@
 //! second at its fastest, where the plain camera reaches 0.17), and ends
 //! on the place all the same. On every third frame anything under a
 //! fifth of the crop passes for a step, on every fifth anything under a
-//! third. Only the times of the source's frames could tell the two
-//! apart, and the reader is not given them.
+//! third. Nothing in the one step tells the two apart: a sprinter shown
+//! on every third frame is as far on by the next. Only what follows does
+//! (a re-seated box stays, a sprinter goes on), and the slow average is
+//! what waits for that: it has taken a quarter of such a step's speed
+//! when the next frame is shown, and gives it back if the box stays.
 //!
 //! # Leaps
 //!

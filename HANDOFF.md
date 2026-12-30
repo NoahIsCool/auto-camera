@@ -166,9 +166,12 @@ What it costs and what is not done:
    beat of three frames one of under a fifth of the crop passes for a
    step (one of 0.15: the camera moves at up to 0.33 crop widths a
    second where the spring alone moves at 0.17, and ends 0.006 past its
-   place); the spring's goal is as old as the frame shown. The cure of
-   all three is the engine telling the framer when its source had a new
-   frame, in place of the test for an equal target.
+   place); the spring's goal is as old as the frame shown. The engine
+   telling the framer when its source had a new frame, in place of the
+   test for an equal target, would cure the first and the last of
+   these. The re-seat it would not: in one step a sprinter shown on
+   every third frame moves as far, and only the frames after tell them
+   apart.
 5. Not built: look room ahead of a walker and a lead by their speed, a
    pace kept up while the subject is not seen, a cap on the camera's
    acceleration, a shortest hold at rest (all C.4).
