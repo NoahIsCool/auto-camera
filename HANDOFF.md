@@ -1,6 +1,6 @@
 # Handoff (temporary)
 
-Updated 2026-12-26. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2026-12-30. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
@@ -23,6 +23,13 @@ module docs give each rule and its reason):
   slow (0.35 s) and a fast (0.12 s) average of the frames' steps when
   they agree in direction, nothing when they do not; a step faster than
   two crop widths a second (a box the detector re-seats) is left out.
+  Three rules more, for rows of targets that fooled that reading (limits
+  2 and 4 below): a target that stays is waited for as long as its
+  source's beat, and its step read over the time it took; a leap
+  against the pace ages it, and the reading is held to the target's
+  travel as a whole, leaps included; a fast average that has just
+  turned round reads as nothing. A frame with no time and a target that
+  is no number are passed over.
 - What is carried is at most `framing.max_follow_speed` (new key, crop
   widths a second, default 1.0) and changes by at most 4 a second each
   second. The pan cap bounds the spring's own travel on top of it.
@@ -63,6 +70,41 @@ demo stage (two minutes, Auto) the wide falls from 30.4 % to 4.1 %
 (Talk) and from 18.8 % to 4.2 % (Music), and cuts that lose their
 subject on air from 6 to none in both.
 
+The second pull request (how the pace is read: limits 2 and 4 below),
+2026-12-30, the camera as first merged before and the new reading after.
+On the three clips, by the port on their recorded targets: for people at
+the full rate nothing changes (behind a moving subject 0.041 and 0.041
+on the sermon, 0.073 and 0.075 on the clip of people walking on, 0.055
+and 0.054 on the band, and as many turns); for the things on the
+sermon's stage the camera turns back after a re-seated box 13 times
+instead of 30; and with the walk-on clip's targets shown on every third
+frame, as from a source at ten frames a second, people are 0.088 behind
+instead of 0.164 and too little in the crop 4.4 % of the time instead
+of 8.2 %. Those are the port's numbers for the reading as first
+written, which remembered two beats and not three and was not yet
+reviewed. The reading as merged has run on the demo stage (next
+paragraph) and not yet on the clips: replaying them with it is the
+first thing to do next (`follow20.py` gives the port's numbers, and
+`--ports` checks the port against the build's own crops).
+
+On the demo stage both builds ran in the evaluation runner, which gives
+them the same tracking tick for tick (the demo studio with `mode =
+"auto"`, `eval-runner --config ... --seconds 120 --latency-ticks N` for
+N of 1, 2, 3, 4 and 6, both director profiles). A shot is without a
+picture for half a second or more, its box outside the crop, 28 times
+instead of 42. Of the spells that long on air, 3 of 39 begin with the
+camera behind a moving box instead of 10 of 41; the rest begin with a
+subject the tracker does not vouch for, or with a box that leaps. The
+programs lose a subject on air as often (36 of 107 cuts, 34 of 109).
+
+**Do not compare two builds on the live demo** (`--demo --headless`):
+its tracking depends on the tick a discovery answers in, which is the
+threads' timing and differs from run to run and from build to build. A
+Talk run of the new build there had one cut that lost its subject where
+the build before had none, and it was the tracking's run, not the
+camera: in the runner, at the latency whose tracking that run had, both
+builds have that cut.
+
 The reading of the specification: its peak pan speed (C.4, 0.25 to 0.5
 crop widths a second) is taken as a limit on how fast a shot reframes,
 not on how fast it may go with its subject; as a limit on all travel it
@@ -78,23 +120,58 @@ What it costs and what is not done:
 1. The camera turns more often (table), and a sudden stop is overshot by
    what the camera needs to stop: 0.055 crop widths from 0.3 a second,
    0.11 from 0.6, 0.2 from the fastest pace carried. It then comes back.
-2. **Leaps in a row** (`pace.rs`): a box that leaps on every frame, or
-   creeps one way and is re-seated the other over and over, holds or
-   biases the reading, and a camera that carried a pace stands off its
-   subject by two thirds of a second of it for as long as that lasts.
-   Not seen on the clips (a camera's distance from a standing subject
-   did not grow on any). The cure to try: hold the reading to the
-   target's travel as a whole, leaps included, and measure it on the
-   clips before believing it.
+2. **Leaps in a row** (`pace.rs`, "Leaps"), cured in a second pull
+   request: a box that leaps on every frame, or creeps one way and is
+   re-seated the other over and over, held or biased the reading, and
+   the camera stood two thirds of a second of the pace off its subject
+   for as long as that lasted. Now, after a walk at half a crop a
+   second, a flicker of a tenth of the crop has the camera run on 0.14
+   and back within 0.05 in two seconds (it stood 0.3 off); a creep of a
+   tenth in six frames and back, 0.02 off (0.31); a box that steps back
+   and forth under the leap line lets it rest (it never did). The
+   price, each row with a test of its own: one re-seat backward in a
+   walk slows the camera for a second or two (0.014 crop widths behind
+   two seconds after a re-seat of a tenth, 0.046 after one of 0.3); a
+   leap far against the pace silences it for longer (two crop widths
+   against 0.3 a second: 1.9 s); a leap is held for a second or two
+   against a walk the other way that begins after it (0.04 further
+   behind a second into the walk); and a walk that goes on under a box
+   that leaps on every other frame loses its pace within two seconds
+   and is followed by the spring alone (at half a crop a second under a
+   flicker of a tenth: 0.09 behind after one second and 0.39 after
+   four, still 0.3 nearer than the camera that carries nothing). Not
+   built for that last one: a pace aged toward the rate the leaps
+   themselves leave, in place of toward nothing. It is the thing to try
+   if footage shows such a walk.
 3. Against its subject's way a reframe is bounded by the two caps
-   together, not by the pan cap, and a crop that narrows quickly after a
-   stalled frame can be over the caps for a few frames (`axis.rs`, "Two
-   caps").
-4. A target shown twice (a source slower than the program, a tracker
-   that holds its box for a frame) reads as nothing and twice the pace:
-   the pace is still read, but a walk faster than one crop width a second
-   is then taken for leaps. The engine could tell the framer whether its
-   source had a new frame.
+   together, not by the pan cap (`axis.rs`, "Two caps"). Since the
+   second pull request what is carried is held to its cap on every
+   frame, after its change is bounded and not before: a crop that
+   narrows quickly after a stalled frame takes it down at once, where it
+   was over the cap for a few frames.
+4. **A source slower than the program** (`pace.rs`, "A target that
+   stays"), cured with it: a target that is exactly the one before read
+   as nothing and then as twice the pace, so that a walk shown on every
+   third frame was all leaps and was lost. Such a target is now waited
+   for as long as the longest of its last three times between changes
+   (a quarter of a second at most), and its step read over the time it
+   took: a walk at 0.8 crop widths a second, shown on every third frame,
+   is followed 0.04 behind, 0.03 of it the age of what is shown, and a
+   walk from a camera at 25 frames a second under a program at 60 (new
+   targets after two, two, three, two and three frames) is read within
+   6 % of its speed. Left: the first change of a walk, and a time longer
+   than the three before it, are read frame by frame as before (27
+   frames a second under 60: a walk reads up to 28 % slow); a re-seat
+   that a slower source shows is waited for like a step, so that over a
+   beat of three frames one of under a fifth of the crop passes for a
+   step (one of 0.15: the camera moves at up to 0.33 crop widths a
+   second where the spring alone moves at 0.17, and ends 0.006 past its
+   place); the spring's goal is as old as the frame shown. The engine
+   telling the framer when its source had a new frame, in place of the
+   test for an equal target, would cure the first and the last of
+   these. The re-seat it would not: in one step a sprinter shown on
+   every third frame moves as far, and only the frames after tell them
+   apart.
 5. Not built: look room ahead of a walker and a lead by their speed, a
    pace kept up while the subject is not seen, a cap on the camera's
    acceleration, a shortest hold at rest (all C.4).
@@ -103,16 +180,22 @@ What it costs and what is not done:
    pace). That is the director's line for a settled camera, so a take
    that falls there may still wait its half second.
 
-Tests: `ac-framing` `spring.rs`, `pace/tests.rs`, `axis/tests.rs`,
-`controller/tests/follow.rs` with `follow/edge.rs` and `follow/lost.rs`;
-`ac-engine` `config/tests/framing.rs`, and the director's stage tests
-(`core/tests/turns.rs`, `turns/doubt.rs`) with both cameras. Of 105
-faults planted by hand in the new code, 104 fail a test and one is the
-same program (`/mnt/project-files/handover/mutate_follow.py`). The
-numbers above come from `follow16.py`, `stand12.py`, `stand13.py` and
-`same16.py` beside it, which read traces; `follow16.py` also holds a
+Tests: `ac-framing` `spring.rs`, `pace/tests.rs` with `tests/stays.rs`,
+`tests/leaps.rs` and `tests/rates.rs`, `axis/tests.rs`,
+`controller/tests/follow.rs` with `follow/edge.rs`, `follow/lost.rs`,
+`follow/noise.rs` and `follow/slow.rs`; `ac-engine`
+`config/tests/framing.rs`, and the director's stage tests
+(`core/tests/turns.rs`, `turns/doubt.rs`) with both cameras. Of 199
+faults planted by hand in this code, 198 fail a test and one is the same
+program (`/mnt/project-files/handover/mutate_follow.py`). An independent
+review of the second pull request found nine things: each is either
+changed in the code or a limit above with a test of its own. The numbers
+above come from `follow16.py`, `stand12.py`, `stand13.py`, `stand14.py`
+and `same16.py` beside it, which read traces; `follow16.py` also holds a
 port of the axis for trying a rule on recorded targets before building
-it. The port is within a thousandth of a crop of the build's crops on
+it, and `follow20.py` the port with the later rules as built, each of
+which can be switched off.
+The port is within a thousandth of a crop of the build's crops on
 the sermon and the band, and within a fortieth on the clip of people
 walking on, whose subjects sit on the picture's edges (a trace does not
 hold the zoom's speed, which a camera on an edge is given).

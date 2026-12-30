@@ -36,9 +36,10 @@
 //! the changes of pace.
 //!
 //! * **The pace** is read off the targets themselves ([`crate::pace`]):
-//!   believed slowly, let go of quickly, and blind to the leaps of a box
-//!   that a detector re-seats (one frame's step faster than [`LEAP`] crop
-//!   widths a second).
+//!   believed slowly, let go of quickly, not fooled by the leaps of a box
+//!   that a detector re-seats (a step faster than [`LEAP`] crop widths a
+//!   second), and read over the time a target took to change, so that a
+//!   source slower than the program is not someone who stops and sprints.
 //! * **Only a moving axis asks for it.** At rest the band rules as before:
 //!   sway moves nothing, and no tremble in the reading can. A moving axis
 //!   comes to rest when it is within the quarter of its band *and* the
@@ -57,18 +58,18 @@
 //!   second) is read as that, a limit on how fast a shot *reframes*: as a
 //!   limit on all of a camera's travel it leaves everyone who walks
 //!   faster outside their shot, which the same specification does not
-//!   allow (C.3, head and torso inside the crop). Two things are looser
-//!   than that reading. Against the target's way the one bound is all
+//!   allow (C.3, head and torso inside the crop). One thing is looser
+//!   than that reading: against the target's way the one bound is all
 //!   there is, so a target re-seated far behind a fast walker crosses the
-//!   crop faster than the speed cap (the picture itself then slows). And
-//!   both caps are counted in crop widths, so a crop that narrows faster
-//!   than the pace carried may fall (a stalled frame of half a second or
-//!   more, while zooming in on someone at the fastest pace) has the axis
-//!   over them for the few frames it takes to come down.
+//!   crop faster than the speed cap (the picture itself then slows).
 //! * **Gradually.** The pace carried changes by at most [`Carry::slew`] a
 //!   second ([`PACE_SLEW`] crop widths a second, each second), at rest as
 //!   well, where it falls to nothing. The cap moves with what is carried,
-//!   and so never takes speed off a camera faster than that.
+//!   and so never takes speed off a camera faster than that. Only the cap
+//!   on the pace itself is kept at once: both caps are counted in crop
+//!   widths, and a crop that narrows faster than the pace may fall (a
+//!   stalled frame of half a second or more, while zooming in on someone
+//!   at the fastest pace) takes what is carried down with it.
 //! * **Never back to where someone was.** A camera that loses its
 //!   subject at speed cannot stop on the spot, and a goal left where they
 //!   were last seen would have it run past the place and come back to it.
@@ -97,11 +98,10 @@
 //! What is not here: a camera that leads the walker (the specification's
 //! look room), a pace kept up while the subject is not seen (dead
 //! reckoning: the camera only glides to a stop), a cap on the camera's
-//! acceleration and a shortest hold at rest. And a
-//! target that is shown twice (a source slower than the program, a tracker
-//! that holds its box for a frame) reads as a step of nothing and a step
-//! of twice the size: the averages of [`crate::pace`] still read the pace,
-//! with a ripple, but the leaps begin at half the speed.
+//! acceleration and a shortest hold at rest. And the goal of a moving axis
+//! is the target it is shown, also on a frame for which a slower source
+//! had nothing new: the pace is read over that frame ([`crate::pace`], "A
+//! target that stays"), but the spring chases a goal that is a frame old.
 //!
 //! What following does on recorded stages, and what it costs, is in the
 //! repository's HANDOFF.md ("The camera's following").
@@ -116,11 +116,9 @@
 //!   pushes it, whatever their pace reads.
 //! * In one step the spring moves by at most `(max_speed + |carried|) *
 //!   dt` of its own; only a wall that closes in moves it further.
-//! * `carried` is finite: zero without a carry, and with one changed by
-//!   at most `slew * dt` in a step, toward a pace of at most `most` in
-//!   size. So it is never larger than the largest `most` it was asked
-//!   under: a `most` that falls faster than `slew` is come down to at
-//!   `slew`, not at once.
+//! * `carried` is finite: zero without a carry, and with one never
+//!   larger than `most` in size, and changed by at most `slew * dt` in a
+//!   step except where `most` itself fell further than that.
 //! * The goal of a moving axis that is shown a target is that target, and
 //!   the goal of an axis at rest that is shown one stays where it is. The
 //!   goal of an axis that is shown none and has a carry goes on by
@@ -142,10 +140,11 @@ use crate::spring::Spring;
 /// Fraction of the engage band below which a moving axis comes to rest.
 pub(crate) const RELEASE_RATIO: f64 = 0.25;
 
-/// The speed of one frame's step of a target, in crop widths per second,
-/// beyond which the step is a leap and not travel; see "Following" in the
-/// module docs. Twice the fastest walk seen on recorded stages, and a
-/// fifteenth of a crop width within one frame at 30 frames a second.
+/// The speed of a step of a target, over the time it took and in crop
+/// widths per second, beyond which the step is a leap and not travel; see
+/// "Following" in the module docs. Twice the fastest walk seen on recorded
+/// stages, and a fifteenth of a crop width within one frame at 30 frames a
+/// second.
 pub(crate) const LEAP: f64 = 2.0;
 
 /// The most the pace a centre carries changes, in crop widths per second
@@ -276,8 +275,8 @@ impl Room {
 pub(crate) struct Carry {
     /// The fastest pace carried, per second.
     pub(crate) most: f64,
-    /// The speed of one frame's step of the target from which the step is
-    /// a leap, per second.
+    /// The speed of a step of the target, over the time it took, from
+    /// which the step is a leap, per second.
     pub(crate) leap: f64,
     /// The most the pace carried changes, per second each second.
     pub(crate) slew: f64,
@@ -348,7 +347,7 @@ impl Axis {
                 }
                 if self.moving {
                     self.goal = target;
-                    wanted = carry.map_or(0.0, |c| reading.max(-c.most).min(c.most));
+                    wanted = reading;
                 }
             }
             None => self.pace.lose(),
@@ -356,7 +355,11 @@ impl Axis {
         self.carried = match carry {
             Some(carry) => {
                 let change = carry.slew * dt.max(0.0);
-                wanted.max(self.carried - change).min(self.carried + change)
+                let slewed = wanted.max(self.carried - change).min(self.carried + change);
+                // Never more than this step may carry: that caps what is
+                // wanted, and what was carried before, should the cap
+                // itself have fallen by more than the change allowed.
+                slewed.max(-carry.most).min(carry.most)
             }
             None => 0.0,
         };

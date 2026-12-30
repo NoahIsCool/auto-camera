@@ -58,7 +58,9 @@
 //!
 //! * The pace is believed slowly and let go of quickly, and a box that a
 //!   detector re-seats within one frame is a new place to go to, not a
-//!   sprint to keep up with.
+//!   sprint to keep up with. A source slower than the program is read as
+//!   the walk it shows, and a box that flickers, or creeps and is put
+//!   back over and over, as the little it travels.
 //! * Only a centre that already moves carries it, so sway inside the dead
 //!   zone still gives a static shot; and a centre that has caught up with
 //!   someone who walks on does not stop, to start again a moment later.

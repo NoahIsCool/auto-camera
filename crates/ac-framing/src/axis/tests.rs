@@ -326,3 +326,43 @@ fn the_goal_of_a_subject_not_seen_stays_with_a_spring_that_was_on_it() {
     assert!(axis.spring.value > 0.5);
     assert_eq!(axis.goal, 0.5);
 }
+
+#[test]
+fn what_is_carried_is_never_more_than_the_step_may_carry() {
+    let room = Room::of_centre(0.1, 0.0);
+    let carry = |most: f64| Carry {
+        most,
+        leap: 2.0,
+        slew: 4.0,
+        brake: 2.0,
+    };
+    let dt = 0.01;
+    for way in [1.0, -1.0] {
+        // Travelling to a target and carrying 0.5, the most it may: the
+        // pace is unread yet, and nothing is wanted.
+        let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
+        (axis.moving, axis.carried) = (true, 0.5 * way);
+        // A step that may carry as much lets go of it gradually.
+        let mut gradual = axis;
+        gradual.step(Some(0.5), 0.02, 0.4, Some(carry(0.5)), dt, &room);
+        assert!((gradual.carried - 0.46 * way).abs() < 1e-12, "{way}");
+        // One that may carry a fifth of it, as when the crop has narrowed
+        // (the caps are in crop widths), carries no more than that at
+        // once: the cap is a cap, whatever the step before was let.
+        let mut capped = axis;
+        capped.step(Some(0.5), 0.02, 0.4, Some(carry(0.1)), dt, &room);
+        assert_eq!(capped.carried, 0.1 * way, "{way}");
+        // The spring was told that pace and no other.
+        let mut told = axis.spring;
+        told.follow(0.5, 0.1 * way, dt);
+        assert_eq!(capped.spring, told, "{way}");
+        // A cap that falls by less than the slew changes nothing.
+        let mut loose = axis;
+        loose.step(Some(0.5), 0.02, 0.4, Some(carry(0.47)), dt, &room);
+        assert!((loose.carried - 0.46 * way).abs() < 1e-12, "{way}");
+        // And a cap of nothing carries nothing.
+        let mut none = axis;
+        none.step(Some(0.5), 0.02, 0.4, Some(carry(0.0)), dt, &room);
+        assert_eq!(none.carried, 0.0, "{way}");
+    }
+}
