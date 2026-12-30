@@ -49,17 +49,12 @@ use ac_sources::{
     AudioInputConfig, Clock, SourceConfig, WallClock, WavEncoding, fake_sample, write_fake_wav,
 };
 
-use common::{WAIT, have, studio, temp_path};
+use common::{WAIT, have, start_real_time, studio, temp_path};
 
 /// Sample frames per block of a 48 kHz file input: blocks are cut (and
 /// dropped by the pacer) whole, so a jump in the program audio can only be
 /// at a multiple of this.
 const BLOCK: u64 = 480;
-
-/// Starts `config` paced by the wall clock; see the module docs.
-fn start_real_time(config: StudioConfig) -> Engine {
-    Engine::start_with(config, EngineOptions::default()).expect("engine starts")
-}
 
 /// A fresh folder for one test.
 fn folder(name: &str) -> PathBuf {
@@ -70,7 +65,8 @@ fn folder(name: &str) -> PathBuf {
 
 /// Writes, in `dir`, an ffmpeg that also writes program audio as it
 /// arrives (input 1, raw `f32` stereo) to the returned capture file. A
-/// listing or probe (`-encoders`, `-h`, `-version`) runs ffmpeg as it is.
+/// listing or probe (`-encoders`, `-h`, `-version`, a test run of a
+/// `lavfi` picture) runs ffmpeg as it is.
 fn capturing_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
     capturing(dir, "")
 }
@@ -80,7 +76,7 @@ fn capturing_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
 fn capturing(dir: &Path, more: &str) -> (PathBuf, PathBuf) {
     let (wrapper, capture) = (dir.join("ffmpeg"), dir.join("program.f32"));
     let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in -encoders|-h|-version) exec ffmpeg \"$@\" ;; esac\ndone\n\
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in -encoders|-h|-version|lavfi) exec ffmpeg \"$@\" ;; esac\ndone\n\
          exec ffmpeg \"$@\" -map 1:a:0 -c:a pcm_f32le -f f32le -y '{}' {more}\n",
         capture.display()
     );

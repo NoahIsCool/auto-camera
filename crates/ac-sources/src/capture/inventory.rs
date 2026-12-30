@@ -272,12 +272,12 @@ mod tests {
             eprintln!("skipping: ffmpeg/ffprobe not found");
             return;
         }
-        // Off macOS the answer is that avfoundation is unknown, which the
-        // parser turns into its error; either way the text is stderr's.
+        // Off macOS the answer is that avfoundation is unknown, or, from
+        // an ffmpeg built without any input that lists devices, that the
+        // `list_devices` option is: the parser turns either into its
+        // error. Whatever ffmpeg answers, the text is stderr's.
         let text = SystemInventory::new(&tools).ffmpeg_devices().unwrap();
-        assert!(
-            text.contains("avfoundation") || text.contains("AVFoundation"),
-            "{text}"
-        );
+        let named = ["avfoundation", "AVFoundation", "list_devices"];
+        assert!(named.iter().any(|name| text.contains(name)), "{text}");
     }
 }

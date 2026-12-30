@@ -5,6 +5,42 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## The newest ffmpeg and the Mac checks, 2026-12-30
+
+**With ffmpeg 9.1 the app had no output.** ffmpeg 9.1 refuses a queue
+length before an input (`-thread_queue_size`), which the encoder's
+command line set for both of its inputs. ffmpeg ended before it opened
+anything, the app showed its last line ("Error opening input files:
+Invalid argument"), and nothing was recorded or streamed. Homebrew
+installs 9.1 today, and so `scripts/install-mac.sh` does on a new machine.
+The development Mac had 7.1 when it last ran the app, which takes the
+option and, like every release from 7.0 to 9.0, does nothing with it
+(only up to 6.1 did it size the queue of an input's thread). The encoder
+now asks its ffmpeg first, by a one-frame test run with the option in
+place, and leaves it out where it is refused
+(`ac-output/src/abilities.rs`). The whole suite passes with Ubuntu's
+ffmpeg 6.1.1 and with a 9.1 built from ffmpeg's source, and
+`ac-output/tests/versions.rs` fails on either with the cure taken out.
+
+**Why nobody saw it.** GitHub ran the macOS legs of its checks, the only
+ones with a newer ffmpeg, on pushes to main alone, and each of them failed
+from the production pass on, unread. The pull requests of a public
+repository run them now (`ci.yml`, `# OS_MATRIX`). After a merge, read
+main's run all the same.
+
+**A test that asked more of the machine than the engine does.** The first
+failure on those legs was not ffmpeg's. On the tests' clock, four times
+real time, `a_faster_source_is_decimated_from_frames_collected_between_ticks`
+(`ac-engine/tests/alignment.rs`) needs the engine awake between ticks
+8 ms apart, and GitHub's macOS machines end a sleep only about every
+17 ms. It runs in real time now. The tests' clock can be given such a
+timer on any machine (`AC_TEST_COARSE_TIMER_MS=17`, docs/testing.md):
+with it the failure came back at a desk, and the engine's other tests
+pass on it as they were.
+
+Not done: the app shows only the last error line of an ffmpeg that ends,
+and here the reason stood one line before it.
+
 ## The camera's following, 2026-12-26
 
 A shot's camera trailed anyone who walks. A framer axis is a critically

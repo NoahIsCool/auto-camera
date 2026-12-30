@@ -24,6 +24,25 @@ fn config() -> OutputConfig {
     }
 }
 
+/// An ffmpeg that takes neither mux statistics nor queue lengths before
+/// an input.
+const NONE: Abilities = Abilities {
+    mux_stats: false,
+    input_queues: false,
+};
+
+/// An ffmpeg that writes mux statistics.
+const STATS: Abilities = Abilities {
+    mux_stats: true,
+    input_queues: false,
+};
+
+/// An ffmpeg that takes a queue length before an input.
+const QUEUES: Abilities = Abilities {
+    mux_stats: false,
+    input_queues: true,
+};
+
 /// The value following `flag`, asserting the flag occurs exactly once.
 fn value<'a>(args: &'a [String], flag: &str) -> &'a str {
     let hits: Vec<usize> = (0..args.len()).filter(|&i| args[i] == flag).collect();
@@ -41,7 +60,7 @@ fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
 
 #[test]
 fn video_input_is_constant_rate_raw_rgba_on_stdin() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, NONE);
     assert_eq!(value(&args, "-pixel_format"), "rgba");
     assert_eq!(value(&args, "-video_size"), "1280x720");
     assert_eq!(value(&args, "-framerate"), "60");
@@ -53,7 +72,7 @@ fn video_input_is_constant_rate_raw_rgba_on_stdin() {
 
 #[test]
 fn x264_is_low_latency_with_fixed_gop_and_no_b_frames() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, NONE);
     assert_eq!(value(&args, "-c:v"), "libx264");
     assert_eq!(value(&args, "-preset"), "veryfast");
     assert_eq!(value(&args, "-tune"), "zerolatency");
@@ -69,7 +88,7 @@ fn x264_is_low_latency_with_fixed_gop_and_no_b_frames() {
 
 #[test]
 fn videotoolbox_is_realtime_without_x264_options() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::VideoToolbox, None, false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::VideoToolbox, None, NONE);
     assert_eq!(value(&args, "-c:v"), "h264_videotoolbox");
     assert_eq!(value(&args, "-realtime"), "1");
     assert_eq!(value(&args, "-bf"), "0");
@@ -80,7 +99,7 @@ fn videotoolbox_is_realtime_without_x264_options() {
 
 #[test]
 fn picture_is_tagged_bt709_limited_range() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::VideoToolbox, None, false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::VideoToolbox, None, NONE);
     let vf = value(&args, "-vf");
     assert!(vf.contains("out_color_matrix=bt709"), "{vf}");
     assert!(vf.contains("out_range=tv"), "{vf}");
@@ -97,7 +116,7 @@ fn picture_is_tagged_bt709_limited_range() {
 #[test]
 fn audio_input_and_encode_when_configured() {
     let url = "tcp://127.0.0.1:5000";
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, Some(url), false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, Some(url), NONE);
     assert_eq!(values(&args, "-i"), ["pipe:0", url]);
     assert_eq!(values(&args, "-f")[..2], ["rawvideo", "f32le"]);
     assert_eq!(values(&args, "-ar"), ["44100", "48000"]);
@@ -119,7 +138,7 @@ fn no_audio_without_format_or_input() {
         ..config()
     };
     for (c, input) in [(&silent, url), (&config(), None)] {
-        let args = build_ffmpeg_args(c, &EncoderChoice::Libx264, input, false);
+        let args = build_ffmpeg_args(c, &EncoderChoice::Libx264, input, NONE);
         assert_eq!(values(&args, "-i"), ["pipe:0"]);
         assert_eq!(values(&args, "-map"), ["0:v:0"]);
         assert!(args.contains(&"-an".to_owned()));
@@ -129,7 +148,7 @@ fn no_audio_without_format_or_input() {
 
 #[test]
 fn tee_records_first_and_isolates_rtmp() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, NONE);
     assert_eq!(values(&args, "-f").last(), Some(&"tee"));
     let tee = args.last().unwrap();
     let (mp4, rtmp) = tee.split_once('|').unwrap();
@@ -159,26 +178,26 @@ fn tee_records_first_and_isolates_rtmp() {
 
 #[test]
 fn stderr_is_tagged_and_unfolded() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, NONE);
     assert_eq!(value(&args, "-loglevel"), "repeat+level+info");
     assert!(args.contains(&"-nostats".to_owned()));
 }
 
 #[test]
 fn mux_statistics_only_when_supported_and_streaming() {
-    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, true);
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, STATS);
     assert_eq!(value(&args, "-stats_mux_pre"), "pipe:1");
     assert_eq!(value(&args, "-stats_mux_pre_fmt"), "mux {sidx} {t} {size}");
     // An output option: before the tee output, which stays last.
     let at = args.iter().position(|a| a == "-stats_mux_pre").unwrap();
     assert!(at < args.iter().position(|a| a == "tee").unwrap());
     assert!(args.last().unwrap().contains("rtmp://"));
-    let unsupported = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, false);
+    let unsupported = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, NONE);
     let record_only = OutputConfig {
         rtmp_url: None,
         ..config()
     };
-    let not_streaming = build_ffmpeg_args(&record_only, &EncoderChoice::Libx264, None, true);
+    let not_streaming = build_ffmpeg_args(&record_only, &EncoderChoice::Libx264, None, STATS);
     for args in [unsupported, not_streaming] {
         assert!(!args.contains(&"-stats_mux_pre".to_owned()));
         assert!(!args.contains(&"-stats_mux_pre_fmt".to_owned()));
@@ -295,6 +314,58 @@ fn gop_follows_keyframe_seconds() {
         keyframe_seconds: 1,
         ..config()
     };
-    let args = build_ffmpeg_args(&c, &EncoderChoice::Libx264, None, false);
+    let args = build_ffmpeg_args(&c, &EncoderChoice::Libx264, None, NONE);
     assert_eq!(value(&args, "-g"), "30");
+}
+
+#[test]
+fn queue_lengths_stand_before_each_input_only_where_ffmpeg_takes_them() {
+    let url = "tcp://127.0.0.1:5000";
+    // Up to ffmpeg 9.0: a short queue for the video, a long one for the
+    // audio, each before its own input (an input option belongs to the
+    // next `-i`).
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, Some(url), QUEUES);
+    assert_eq!(values(&args, "-thread_queue_size"), ["4", "128"]);
+    let at = |flag: &str, nth: usize| {
+        let mut places = (0..args.len()).filter(|&i| args[i] == flag);
+        places.nth(nth).unwrap()
+    };
+    assert!(at("-thread_queue_size", 0) < at("-i", 0));
+    assert!(at("-i", 0) < at("-thread_queue_size", 1));
+    assert!(at("-thread_queue_size", 1) < at("-i", 1));
+    let silent = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, QUEUES);
+    assert_eq!(values(&silent, "-thread_queue_size"), ["4"]);
+
+    // ffmpeg 9.1 refuses the option there and ends: it is nowhere in the
+    // command line, and nothing else differs.
+    let without = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, Some(url), NONE);
+    assert!(!without.contains(&"-thread_queue_size".to_owned()));
+    let mut rest = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == "-thread_queue_size" {
+            words.next();
+        } else {
+            rest.push(word.clone());
+        }
+    }
+    assert_eq!(without, rest);
+}
+
+#[test]
+fn what_ffmpeg_takes_is_asked_part_by_part() {
+    // The default is the command line every ffmpeg takes.
+    assert_eq!(Abilities::default(), NONE);
+    let both = Abilities {
+        mux_stats: true,
+        input_queues: true,
+    };
+    let args = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, both);
+    assert_eq!(value(&args, "-stats_mux_pre"), "pipe:1");
+    assert_eq!(value(&args, "-thread_queue_size"), "4");
+    // Neither part brings the other.
+    let stats = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, STATS);
+    assert!(!stats.contains(&"-thread_queue_size".to_owned()));
+    let queues = build_ffmpeg_args(&config(), &EncoderChoice::Libx264, None, QUEUES);
+    assert!(!queues.contains(&"-stats_mux_pre".to_owned()));
 }

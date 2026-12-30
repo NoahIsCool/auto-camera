@@ -21,7 +21,8 @@ use ac_core::SourceId;
 use ac_media::{AudioBlock, VideoFrame};
 use ac_output::{AudioFormat, Encoder, OutputConfig, OutputError, Push};
 
-/// How the fake ffmpeg behaves after the encoder probe.
+/// How the fake ffmpeg behaves once the start's questions are answered
+/// (it lists libx264, and takes a queue length before an input).
 #[derive(Clone, Copy)]
 enum Fake {
     /// Never reads its input and never exits on its own.
@@ -40,7 +41,8 @@ fn fake_config(fake: Fake, name: &str) -> (OutputConfig, PathBuf) {
     };
     let body = format!(
         "#!/bin/sh\ncase \" $* \" in *\" -encoders \"*) \
-         echo ' V....D libx264   libx264 H.264'; exit 0;; esac\n{behaviour}\n"
+         echo ' V....D libx264   libx264 H.264'; exit 0;; esac\n\
+         case \" $* \" in *\" -f lavfi \"*) exit 0;; esac\n{behaviour}\n"
     );
     std::fs::write(&script, body).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

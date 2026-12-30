@@ -1,8 +1,8 @@
 //! The ffmpeg command line for one program encode.
 //!
 //! [`build_ffmpeg_args`] is a pure function of the config, the resolved
-//! encoder, the audio input URL and whether ffmpeg can write mux
-//! statistics, so the whole contract with ffmpeg is unit-tested here
+//! encoder, the audio input URL and what the ffmpeg at hand takes
+//! ([`Abilities`]), so the whole contract with ffmpeg is unit-tested here
 //! without running it. The command has four parts:
 //!
 //! 1. **Reporting.** `-progress pipe:1` writes `key=value` blocks to stdout
@@ -19,9 +19,13 @@
 //!    configured, is `f32le` from the audio URL. Both use the minimum probe
 //!    (`-probesize 32 -analyzeduration 0`): the formats are fully specified,
 //!    and the default 5 s analysis would hold ffmpeg on the audio input while
-//!    the video pipe backs up. Small thread queues push back-pressure into
-//!    this crate's queues, where drops are counted, instead of buffering
-//!    seconds of frames inside ffmpeg.
+//!    the video pipe backs up. Where ffmpeg takes a queue length before
+//!    an input (`-thread_queue_size`: up to 9.0, and with an effect only
+//!    up to 6.1; see [`crate::abilities`]), small queues push
+//!    back-pressure into this crate's queues, where drops are counted,
+//!    instead of buffering seconds of frames inside ffmpeg. A newer ffmpeg
+//!    has short queues of its own there, of a length nobody can set, and
+//!    refuses the option: it is left out.
 //! 3. **Encode.** `scale` converts full-range RGB to limited-range BT.709
 //!    `yuv420p` (swscale defaults to the BT.601 matrix); the stream is tagged
 //!    BT.709 both in the codec parameters and, via `h264_metadata`, in the SPS
@@ -114,6 +118,7 @@
 //! paths get a `file:` prefix so a `:` in a file name is never taken for a
 //! protocol.
 
+use crate::abilities::Abilities;
 use crate::config::{EncoderChoice, OutputConfig};
 use crate::progress::MUX_STATS_FORMAT;
 
@@ -145,10 +150,12 @@ const AUDIO_PACKETS_PER_SECOND: u32 = 47;
 /// lines, and the info-level reconnection messages (see the module docs).
 const LOG_LEVEL: &str = "repeat+level+info";
 
-/// Video packets buffered by ffmpeg's input thread.
+/// Video packets buffered by ffmpeg's input thread, where ffmpeg takes a
+/// queue length before an input ([`Abilities::input_queues`]).
 const VIDEO_THREAD_QUEUE: &str = "4";
 
-/// Audio packets (about 21 ms each) buffered by ffmpeg's input thread.
+/// Audio packets (about 21 ms each) buffered by ffmpeg's input thread,
+/// where ffmpeg takes a queue length before an input.
 const AUDIO_THREAD_QUEUE: &str = "128";
 
 /// Filter converting full-range RGB to limited-range BT.709 4:2:0
@@ -247,15 +254,17 @@ pub fn tee_outputs(config: &OutputConfig) -> String {
 ///
 /// Audio is encoded only when both `config.audio` and `audio_input` (an
 /// ffmpeg input URL such as `tcp://127.0.0.1:5000`) are present; otherwise
-/// the program is video-only (`-an`). Mux statistics are written when
-/// `mux_stats` (this ffmpeg supports them) and the config streams. The
-/// config should have passed [`OutputConfig::validate`]; this function
-/// never panics either way.
+/// the program is video-only (`-an`). `abilities` says which parts this
+/// ffmpeg takes: mux statistics are written when it can and the config
+/// streams, and each input's queue length is set when it takes one there.
+/// With none ([`Abilities::default`]) the command line is one every ffmpeg
+/// takes. The config should have passed [`OutputConfig::validate`]; this
+/// function never panics either way.
 pub fn build_ffmpeg_args(
     config: &OutputConfig,
     encoder: &EncoderChoice,
     audio_input: Option<&str>,
-    mux_stats: bool,
+    abilities: Abilities,
 ) -> Vec<String> {
     let audio = config.audio.zip(audio_input);
     let gop = config.gop_frames().to_string();
@@ -268,7 +277,9 @@ pub fn build_ffmpeg_args(
     a.put(&["-progress", "pipe:1", "-stats_period", STATS_PERIOD]);
 
     // Input 0: raw RGBA video at a constant frame rate.
-    a.put(&["-thread_queue_size", VIDEO_THREAD_QUEUE]);
+    if abilities.input_queues {
+        a.put(&["-thread_queue_size", VIDEO_THREAD_QUEUE]);
+    }
     a.put(&["-probesize", "32", "-analyzeduration", "0"]);
     a.put(&["-f", "rawvideo", "-pixel_format", "rgba"]);
     let size = format!("{}x{}", config.width, config.height);
@@ -277,7 +288,9 @@ pub fn build_ffmpeg_args(
 
     // Input 1: interleaved f32 audio.
     if let Some((format, url)) = audio {
-        a.put(&["-thread_queue_size", AUDIO_THREAD_QUEUE]);
+        if abilities.input_queues {
+            a.put(&["-thread_queue_size", AUDIO_THREAD_QUEUE]);
+        }
         a.put(&["-probesize", "32", "-analyzeduration", "0"]);
         a.put(&["-f", "f32le", "-ar", &format.sample_rate.to_string()]);
         a.put(&["-ac", &format.channels.to_string(), "-i", url]);
@@ -315,7 +328,7 @@ pub fn build_ffmpeg_args(
     }
 
     a.put(&["-flags", "+global_header", "-max_muxing_queue_size", "1024"]);
-    if mux_stats && config.rtmp_url.is_some() {
+    if abilities.mux_stats && config.rtmp_url.is_some() {
         a.put(&["-stats_mux_pre", "pipe:1"]);
         a.put(&["-stats_mux_pre_fmt", MUX_STATS_FORMAT]);
     }

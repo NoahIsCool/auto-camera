@@ -4,7 +4,9 @@
 //!
 //! Asked for its encoders (or its help) it answers like an ffmpeg with
 //! libx264; while the `hold-probe` file exists it keeps that answer back,
-//! as an ffmpeg that hangs would. Run as an encoder it numbers the run (the
+//! as an ffmpeg that hangs would. Asked whether it takes a queue length
+//! before an input (a test run of a `lavfi` picture) it does, and that
+//! run is not counted. Run as an encoder it numbers the run (the
 //! `runs` file holds the newest number), writes `run <n>` into the
 //! recording the tee names, so that every run leaves a file of its own,
 //! prints the `stderr` file if the test wrote one, and then reads its input
@@ -35,6 +37,7 @@ case " $* " in
     while [ -e "$dir/hold-probe" ]; do sleep 0.02; done
     echo ' V....D libx264   libx264 H.264'; exit 0;;
   *" -h "*) exit 0;;
+  *" -f lavfi "*) exit 0;;
 esac
 n=$(($(cat "$dir/runs" 2>/dev/null || echo 0) + 1))
 echo "$n" > "$dir/runs"

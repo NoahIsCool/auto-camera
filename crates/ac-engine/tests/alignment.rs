@@ -4,9 +4,10 @@
 //! buffer is filled between ticks too, a stalled source is shown stale in
 //! the snapshot, and the snapshot carries what the runtime reports.
 //!
-//! These runs are paced in real time, so they check the wiring and what the
-//! base engine could not do; the exact cadence (one repeat per 1,001 ticks,
-//! no double skips) is checked on simulated clocks next to the buffer.
+//! These runs are paced in real time (sped up, but for the one that says
+//! why it is not), so they check the wiring and what the base engine could
+//! not do; the exact cadence (one repeat per 1,001 ticks, no double skips)
+//! is checked on simulated clocks next to the buffer.
 
 mod common;
 
@@ -21,7 +22,7 @@ use ac_engine::{
 use ac_media::{SourceInfo, SourceState};
 use ac_sources::SourceConfig;
 
-use common::{WAIT, have, start, studio, temp_path};
+use common::{WAIT, have, start, start_real_time, studio, temp_path};
 
 /// The shot with `id`.
 fn shot(id: &str) -> ShotId {
@@ -94,6 +95,16 @@ fn a_second_source_is_presented_tracked_and_put_on_air() {
 /// frames in between are passed over by the buffer only because the engine
 /// collects frames between ticks; collected at the ticks alone, they would
 /// be lost in the mailbox before the buffer saw them, and none skipped.
+///
+/// In real time, where this file's other runs are sped up. The engine is
+/// awake between two ticks only on a machine that ends a sleep within the
+/// time between them: 33 ms in a show, 8 ms on the sped-up clock. A
+/// machine whose timer looks about every 17 ms (GitHub's macOS runners)
+/// then collects at the ticks alone, whatever the engine does: 5 frames
+/// passed over for 150 shown were counted there, and one for 150 here on
+/// the sped-up clock with such a timer ([`common::COARSE_TIMER`]). At the
+/// engine's own rates the same timer leaves 126 passed over for 150, and
+/// one of 25 ms still 51.
 #[test]
 fn a_faster_source_is_decimated_from_frames_collected_between_ticks() {
     let mut config = with_source(
@@ -107,7 +118,7 @@ fn a_faster_source_is_decimated_from_frames_collected_between_ticks() {
         },
     );
     config.detector = DetectorSettings::None;
-    let engine = start(config);
+    let engine = start_real_time(config);
     let h = engine.handle();
     let snap = h
         .wait_until(WAIT, |s| {

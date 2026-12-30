@@ -3,13 +3,14 @@
 //! # Lifecycle
 //!
 //! [`ProgramEncoder::start`] validates the config, resolves the H.264
-//! encoder from `ffmpeg -encoders`, asks `ffmpeg -h long` whether it can
-//! write mux statistics (when the encode streams;
-//! [`mux_stats_supported`]), binds the loopback audio listener (when audio
-//! is configured), takes a free name for the recording (the wanted one, or
-//! a numbered sibling when it exists: [`crate::record_path`]; the last
-//! step that can fail before ffmpeg, so an earlier failure leaves no file
-//! behind), spawns ffmpeg and starts four threads (video writer, audio
+//! encoder from `ffmpeg -encoders`, asks ffmpeg which parts of the command
+//! line it takes (mux statistics, when the encode streams, and queue
+//! lengths before an input: [`crate::abilities`]), binds the loopback
+//! audio listener (when audio is configured), takes a free name for the
+//! recording (the wanted one, or a numbered sibling when it exists:
+//! [`crate::record_path`]; the last step that can fail before ffmpeg, so
+//! an earlier failure leaves no file behind), spawns ffmpeg and starts
+//! four threads (video writer, audio
 //! writer, progress reader, stderr reader, which owns the stream monitor
 //! and watches for the recording being given up, or failing as the only
 //! destination) and, for a recording, a fifth, the size reader: the only
@@ -55,9 +56,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::OutputError;
+use crate::abilities::{Abilities, encoder_works, input_queues_supported, mux_stats_supported};
 use crate::args::{
     RTMP_IO_TIMEOUT_SECONDS, build_ffmpeg_args, isolated_recording_slave, rtmp_slave_index,
 };
@@ -204,65 +206,6 @@ pub fn detect_encoder(ffmpeg: &Path, requested: Encoder) -> Result<EncoderChoice
     })
 }
 
-/// True when `ffmpeg` can write per-packet mux statistics
-/// (`-stats_mux_pre`, ffmpeg 6.0 and newer), from which the stream's
-/// bitrate is measured: its `-h long` listing names the option.
-pub fn mux_stats_supported(ffmpeg: &Path) -> bool {
-    Command::new(ffmpeg)
-        .args(["-hide_banner", "-h", "long"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|out| lists_option(&String::from_utf8_lossy(&out.stdout), "-stats_mux_pre"))
-}
-
-/// True when an ffmpeg help listing has a line for `option`, such as
-/// `-stats_mux_pre      write packets stats before muxing` (ffmpeg 6) or
-/// `-stats_mux_pre[:<stream_spec>]  write packets stats before muxing`
-/// (7.0 and newer, which append what the option can be specified for).
-fn lists_option(help: &str, option: &str) -> bool {
-    help.lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .any(|name| name.split('[').next() == Some(option))
-}
-
-/// Longest a test encode may take before it counts as failed.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// True when `ffmpeg` can encode a few frames of a small test picture with
-/// `choice`, using the same realtime option as a real session. It takes a
-/// fraction of a second; a hung probe is killed after ten seconds.
-pub fn encoder_works(ffmpeg: &Path, choice: EncoderChoice) -> bool {
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"])
-        .args(["-f", "lavfi", "-i", "color=c=gray:s=256x144:r=30"])
-        .args(["-frames:v", "3", "-c:v", choice.ffmpeg_name()]);
-    if choice == EncoderChoice::VideoToolbox {
-        cmd.args(["-realtime", "1"]);
-    }
-    let child = cmd
-        .args(["-f", "null", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return false;
-    };
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(EXIT_POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
-}
-
 /// Spawns a named thread.
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, OutputError> {
     Ok(thread::Builder::new().name(name.into()).spawn(f)?)
@@ -293,11 +236,15 @@ impl ProgramEncoder {
             None => None,
         };
         let streaming = config.rtmp_url.is_some();
-        let mux_stats = streaming && mux_stats_supported(&config.ffmpeg);
+        let abilities = Abilities {
+            // Only a stream's bitrate is measured from them.
+            mux_stats: streaming && mux_stats_supported(&config.ffmpeg),
+            input_queues: input_queues_supported(&config.ffmpeg),
+        };
         if let Some(wanted) = &config.record_path {
             config.record_path = Some(record_path::reserve(wanted)?);
         }
-        let args = build_ffmpeg_args(&config, &encoder, audio_url.as_deref(), mux_stats);
+        let args = build_ffmpeg_args(&config, &encoder, audio_url.as_deref(), abilities);
         let spawned = Command::new(&config.ffmpeg)
             .args(&args)
             .stdin(Stdio::piped())
