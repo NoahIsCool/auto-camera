@@ -40,14 +40,21 @@ the server 8.1. To run the tests against another, put it first on the
 PATH=/opt/ffmpeg-9.1/bin:$PATH AC_REQUIRE_FFMPEG=1 cargo test --workspace
 ```
 
-GitHub's macOS machines end a sleep only about every 17 ms, and the
-engine's tests run on a clock four times faster than real time, where
-every wait is a quarter as long. To give that clock such a timer on any
-machine (`ac-engine/tests/common`):
+GitHub's macOS machines end a sleep late, by about 18 ms going by the
+counts of an engine test there, and most engine tests run on a clock four
+times faster than real time, where such a sleep is four times as late to
+the engine. On Linux any command can be given such a timer, with every
+sleep and timed wait up to that many milliseconds late:
 
 ```sh
-AC_TEST_COARSE_TIMER_MS=17 cargo test -p ac-engine --tests
+python3 -B scripts/coarse_timer.py 34 cargo test --workspace
 ```
+
+The suite passes with 17, 25, 34 and 50. Look for a failure seen only on
+those machines this way first, hold a new test that waits on time to
+twice their lateness, and run an engine that must keep time closely
+(sound without a gap, frames a few milliseconds apart) in real time
+(`start_real_time`).
 
 ## End to end
 

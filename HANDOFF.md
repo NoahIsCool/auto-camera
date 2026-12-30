@@ -31,12 +31,29 @@ main's run all the same.
 **A test that asked more of the machine than the engine does.** The first
 failure on those legs was not ffmpeg's. On the tests' clock, four times
 real time, `a_faster_source_is_decimated_from_frames_collected_between_ticks`
-(`ac-engine/tests/alignment.rs`) needs the engine awake between ticks
-8 ms apart, and GitHub's macOS machines end a sleep only about every
-17 ms. It runs in real time now. The tests' clock can be given such a
-timer on any machine (`AC_TEST_COARSE_TIMER_MS=17`, docs/testing.md):
-with it the failure came back at a desk, and the engine's other tests
-pass on it as they were.
+(`ac-engine/tests/alignment.rs`) needed the engine awake between two
+frames 4 ms apart, and GitHub's macOS machines end a sleep ten or twenty
+milliseconds late. It runs in real time now, at a third of a show's
+rates, and passes with sleeps up to 50 ms late. `scripts/coarse_timer.py`
+gives any command such a timer on Linux (docs/testing.md): with 17 ms the
+failure came back at a desk, and its counts put those machines at about
+18 ms.
+
+**Six more tests leaned on a quick timer.** They showed when the whole
+suite ran with sleeps 25, 34 and 50 ms late, and none was a fault of the
+app's. The stalled-source test waited for a third of a clip that lasts
+half a second sped up. The sound tests' checker
+(`ac-engine/tests/audio_input.rs`) held the program's audio to whole
+blocks, where the pacer has cut to the frame since October, and the hitch
+test counted the silence that a session begins with when its first tick
+ran late. The window tests' `operated` (`ui/shell/tests.rs`) took the
+first snapshot that had the first of three commands' marks, which can be
+a tick before the last one's. The reader of a sound input on a clock that
+does not pace it looked every 2 ms and found the queue full
+(`ac-sources/src/audio_input/tests.rs`). The program's meter test
+(`ac-engine/tests/loudness.rs`) ran sped up, where a sleep 25 ms late is
+100 ms late to the engine, all that the sound pacer rides out; it runs in
+real time now. The suite passes with 17, 25, 34 and 50.
 
 Not done: the app shows only the last error line of an ffmpeg that ends,
 and here the reason stood one line before it.

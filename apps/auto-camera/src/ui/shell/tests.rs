@@ -189,8 +189,19 @@ const TYPED: &str = "rtmp://typed.example/app/typed-key";
 /// panics when it never does.
 fn operated(h: &mut Harness<'_, Shell>) -> Arc<EngineSnapshot> {
     let handle = app(h).handle();
-    let snap = handle.wait_until(Duration::from_secs(10), |s| s.queries.len() == 2);
-    let snap = snap.unwrap_or_else(|| panic!("{:?}", handle.snapshot().queries));
+    // The commands reach the engine one by one, and a tick can fall
+    // between any two of them: a snapshot with the first one's mark need
+    // not have the last one's yet.
+    let snap = handle.wait_until(Duration::from_secs(10), |s| {
+        s.queries.len() == 2
+            && s.director.mode == DirectorMode::Auto
+            && s.switcher.transition.kind == TransitionKind::Dip
+    });
+    let snap = snap.unwrap_or_else(|| {
+        let now = handle.snapshot();
+        let (mode, transition) = (now.director.mode, now.switcher.transition);
+        panic!("{:?} {mode:?} {transition:?}", now.queries)
+    });
     let names: Vec<&str> = snap.queries.iter().map(|q| q.name.as_str()).collect();
     assert_eq!(names, ["Speaker", "Drummer"]);
     assert_eq!(snap.director.mode, DirectorMode::Auto);

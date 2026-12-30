@@ -64,10 +64,6 @@ pub fn studio(subjects: u32) -> StudioConfig {
 /// How much faster than real time the clock of [`fast_time`] runs.
 pub const SPEED: u32 = 4;
 
-/// Set to a number of milliseconds to give every [`FastClock`] a timer
-/// that coarse; see there.
-pub const COARSE_TIMER: &str = "AC_TEST_COARSE_TIMER_MS";
-
 /// Real time sped up by a whole factor ([`SPEED`] for most tests, 1 for
 /// those that say why they need real time).
 ///
@@ -76,48 +72,28 @@ pub const COARSE_TIMER: &str = "AC_TEST_COARSE_TIMER_MS";
 /// late in media time and be dropped as too old. Scaling real time keeps the
 /// workers fast relative to the media clock while the tests stay quick.
 ///
-/// # A coarse timer
-///
-/// A sleep ends when the machine's timer next looks, and how often that is
-/// differs: a machine at a desk usually ends a sleep within a millisecond
-/// of its time, a virtual one may look only every ten or twenty. GitHub's
-/// macOS runners seem to look about every 17 ms: an engine run there
-/// passed over 5 frames of a fast source for 150 shown, and a grid of
-/// that width gives 1 for 150 where a fine timer gives 149. Sped up four
-/// times, every wait of the engine is a quarter of what it is in a show,
-/// so a test that needs the engine awake between two ticks asks for a
-/// timer four times finer than the engine itself does, and fails on such
-/// a machine for no fault of the engine's.
-///
-/// With [`COARSE_TIMER`] set, every sleep of this clock ends on the next
-/// point of a grid that many milliseconds apart, the same grid for every
-/// thread of an engine, as a timer's interrupts are. That reproduces such
-/// a machine anywhere (the sources sleep on the engine's clock too), so a
-/// failure seen only there can be had at a desk, and a test can be held
-/// against a coarse timer before it meets one (docs/testing.md).
+/// Sped up, every wait of the engine is a quarter of what it is in a show,
+/// so a test that needs the engine awake between two events a few
+/// milliseconds apart asks for a timer four times finer than the engine
+/// itself does. A machine whose sleeps end late (a virtual one may end
+/// them ten or twenty milliseconds late) fails such a test for no fault
+/// of the engine's: it belongs in real time ([`real_time`]), at rates a
+/// late sleep cannot blur. `scripts/coarse_timer.py` gives a test run
+/// such a timer on Linux (docs/testing.md).
 #[derive(Debug)]
 pub struct FastClock {
     /// The instant that reads as zero.
     origin: Instant,
     /// How much faster than real time the clock runs.
     speed: u32,
-    /// How far apart a coarse timer's looks are, when one is asked for.
-    grid: Option<Duration>,
 }
 
 impl FastClock {
-    /// A clock reading zero now that runs `speed` times real time, with
-    /// the timer [`COARSE_TIMER`] asks for.
+    /// A clock reading zero now that runs `speed` times real time.
     fn at(speed: u32) -> Self {
-        let grid = std::env::var(COARSE_TIMER)
-            .ok()
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .filter(|&ms| ms > 0)
-            .map(Duration::from_millis);
         Self {
             origin: Instant::now(),
             speed,
-            grid,
         }
     }
 }
@@ -128,15 +104,7 @@ impl Clock for FastClock {
     }
 
     fn sleep(&self, duration: Duration) {
-        let real = duration / self.speed;
-        let Some(grid) = self.grid else {
-            return std::thread::sleep(real);
-        };
-        // The first look of the timer at or after the time the sleep ends.
-        let due = self.origin.elapsed() + real;
-        let looks = due.as_nanos().div_ceil(grid.as_nanos());
-        let wake = Duration::from_nanos((looks * grid.as_nanos()) as u64);
-        std::thread::sleep(wake.saturating_sub(self.origin.elapsed()));
+        std::thread::sleep(duration / self.speed);
     }
 }
 

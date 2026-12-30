@@ -2,6 +2,15 @@
 //! whose embedded audio is a known tone is the program audio of a
 //! recording, and the snapshot's meter reads the paced audio the encoder
 //! is given. Skipped when ffmpeg is not installed.
+//!
+//! The engine runs in real time ([`start_real_time`]), not on the tests'
+//! sped-up clock. Whatever silence the pacer fills in is in the reading,
+//! and the test allows a third of a second of it in the first three. Sped
+//! up four times, a machine whose sleeps end 25 ms late is 100 ms late to
+//! the engine, which is all the pacer rides out: the reading was 0.56 dB
+//! short in one run of three with such sleeps, and short in both runs with
+//! 50 ms. In real time it holds with sleeps up to 100 ms late
+//! (`scripts/coarse_timer.py`).
 
 mod common;
 
@@ -12,7 +21,7 @@ use ac_core::ShotId;
 use ac_engine::{DetectorSettings, EngineCommand, EngineSnapshot, OutputState};
 use ac_sources::SourceConfig;
 
-use common::{WAIT, have, start, studio, temp_path};
+use common::{WAIT, have, start_real_time, studio, temp_path};
 
 /// Crest of the clip's tone, in dBFS: on both channels, so it reads this
 /// many LUFS too.
@@ -72,7 +81,7 @@ fn the_snapshot_meters_the_program_audio() {
     config.detector = DetectorSettings::None;
     config.queries.clear();
     config.output.audio_source = Some("stage".into());
-    let engine = start(config);
+    let engine = start_real_time(config);
     let h = engine.handle();
     let wide = ShotId("stage/wide".into());
     let idle = h
