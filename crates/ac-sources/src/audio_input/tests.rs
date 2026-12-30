@@ -334,11 +334,18 @@ fn a_supervised_input_missing_at_start_goes_on_air_when_it_opens() {
         Some("cannot open source: board.wav does not exist")
     );
     assert_eq!(input.info(), &offline(), "the caller's description");
+    // This clock does not pace the input: it plays as fast as its thread
+    // runs and has filled its queue some tens of milliseconds after it
+    // opens, and from then on the oldest blocks are dropped. So the reader
+    // waits on the input, not on a timer: one that looked every 2 ms found
+    // block 14 first where sleeps end 50 ms late.
     let mut got = Vec::new();
-    assert!(eventually(|| {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while got.len() < 10 && Instant::now() < deadline {
+        input.wait(ms(2));
         got.extend(input.drain());
-        got.len() >= 10
-    }));
+    }
+    assert!(got.len() >= 10, "{} blocks", got.len());
     assert_eq!(input.state(), SourceState::Running);
     assert_eq!(input.error(), None);
     assert_eq!(input.current_info().format, Some((44_100, 16)), "learned");

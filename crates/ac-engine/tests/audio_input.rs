@@ -24,7 +24,8 @@
 //! One engine runs on a wall clock that holds its engine thread up now and
 //! then ([`Hitching`]), the board's input keeping real time meanwhile: an
 //! engine that runs late must not cost the program any of the board's
-//! audio (the pacer's counters say so, read from the last snapshot).
+//! audio (the pacer's counters say so, read once the session's start is
+//! over and again from the last snapshot).
 
 #![cfg(unix)]
 
@@ -42,24 +43,20 @@ use std::time::Duration;
 use ac_core::ShotId;
 use ac_engine::{
     AlarmCause, Alarms, AudioInputEntry, DetectorSettings, Engine, EngineCommand, EngineHandle,
-    EngineOptions, OutputState, StudioConfig,
+    EngineOptions, EngineSnapshot, OutputState, StudioConfig,
 };
 use ac_media::{ChannelPick, SourceState};
 use ac_sources::{
     AudioInputConfig, Clock, SourceConfig, WallClock, WavEncoding, fake_sample, write_fake_wav,
 };
 
-use common::{WAIT, have, studio, temp_path};
+use common::{WAIT, have, start_real_time, studio, temp_path};
 
-/// Sample frames per block of a 48 kHz file input: blocks are cut (and
-/// dropped by the pacer) whole, so a jump in the program audio can only be
-/// at a multiple of this.
+/// Sample frames per block of a 48 kHz file input. The pacer fills a gap
+/// between two blocks and cuts late audio from its oldest frames on, so
+/// the program audio breaks off only where a block ends
+/// ([`check_program`]).
 const BLOCK: u64 = 480;
-
-/// Starts `config` paced by the wall clock; see the module docs.
-fn start_real_time(config: StudioConfig) -> Engine {
-    Engine::start_with(config, EngineOptions::default()).expect("engine starts")
-}
 
 /// A fresh folder for one test.
 fn folder(name: &str) -> PathBuf {
@@ -70,7 +67,8 @@ fn folder(name: &str) -> PathBuf {
 
 /// Writes, in `dir`, an ffmpeg that also writes program audio as it
 /// arrives (input 1, raw `f32` stereo) to the returned capture file. A
-/// listing or probe (`-encoders`, `-h`, `-version`) runs ffmpeg as it is.
+/// listing or probe (`-encoders`, `-h`, `-version`, a test run of a
+/// `lavfi` picture) runs ffmpeg as it is.
 fn capturing_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
     capturing(dir, "")
 }
@@ -80,7 +78,7 @@ fn capturing_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
 fn capturing(dir: &Path, more: &str) -> (PathBuf, PathBuf) {
     let (wrapper, capture) = (dir.join("ffmpeg"), dir.join("program.f32"));
     let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in -encoders|-h|-version) exec ffmpeg \"$@\" ;; esac\ndone\n\
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in -encoders|-h|-version|lavfi) exec ffmpeg \"$@\" ;; esac\ndone\n\
          exec ffmpeg \"$@\" -map 1:a:0 -c:a pcm_f32le -f f32le -y '{}' {more}\n",
         capture.display()
     );
@@ -136,6 +134,14 @@ fn board(path: &Path, channels: Option<Vec<u16>>, channel_count: Option<u16>) ->
 /// audio input deliver, then stops the output; returns the last
 /// snapshot's loudness sample peak.
 fn record_program(h: &EngineHandle, record: &Path, seconds: u64) -> f64 {
+    let running = start_program(h, record);
+    finish_program(h, running.output.frames_pushed, seconds)
+}
+
+/// Starts recording the program to `record` once the source and every
+/// audio input deliver; returns the first snapshot with the encoder
+/// running.
+fn start_program(h: &EngineHandle, record: &Path) -> Arc<EngineSnapshot> {
     let wide = ShotId("stage/wide".into());
     h.wait_until(WAIT, |s| {
         s.shot(&wide).is_some_and(|v| v.available)
@@ -149,10 +155,14 @@ fn record_program(h: &EngineHandle, record: &Path, seconds: u64) -> f64 {
         record_path: Some(record.into()),
     })
     .unwrap();
-    let running = h
-        .wait_until(WAIT, |s| s.output.state == OutputState::Running)
-        .expect("the encoder starts");
-    let first = running.output.frames_pushed;
+    h.wait_until(WAIT, |s| s.output.state == OutputState::Running)
+        .expect("the encoder starts")
+}
+
+/// Lets the running output push `seconds` of program more than the
+/// `first` frames it had pushed, then stops it; returns the last
+/// snapshot's loudness sample peak.
+fn finish_program(h: &EngineHandle, first: u64, seconds: u64) -> f64 {
     let live = h
         .wait_until(WAIT, |s| {
             s.output.frames_pushed >= first + seconds * 30
@@ -198,15 +208,24 @@ fn frame_of(channel: u16, v: f32, frames: u64) -> Option<u64> {
 /// Checks that every frame of `capture` that is not inserted silence is
 /// frame `n` of a looping `frames`-frame file, its channel `left` on the
 /// left and `right` on the right, bit for bit, and that the audio runs on
-/// frame by frame except where whole blocks were left out. Returns how
-/// many frames were audio.
+/// frame by frame but for a few breaks. Returns how many frames were
+/// audio.
+///
+/// A break is where the pacer filled a gap or cut audio that came late.
+/// The audio before one ends with a whole block: silence goes in between
+/// two ticks' blocks, and a cut takes the oldest frames of what comes
+/// after it. Where the audio takes up again is held to no block's edge,
+/// because the pacer cuts to the frame, and a session whose first tick
+/// ran late begins with silence as long as it was late. A machine that
+/// keeps time shows neither; on one whose sleeps end 25 ms late
+/// (`scripts/coarse_timer.py`) some sessions start that way.
 fn check_program(capture: &[(f32, f32)], left: u16, right: u16, frames: u64) -> u64 {
     let mut previous: Option<u64> = None;
     let (mut audio, mut jumps) = (0, 0);
     for (i, &(l, r)) in capture.iter().enumerate() {
         if (l, r) == (0.0, 0.0) {
             // Silence the pacer inserted (the fake signal never has both
-            // channels at zero), between whole blocks.
+            // channels at zero), after a whole block.
             if let Some(p) = previous.take() {
                 assert!(
                     (p + 1).is_multiple_of(BLOCK),
@@ -227,15 +246,14 @@ fn check_program(capture: &[(f32, f32)], left: u16, right: u16, frames: u64) -> 
             Some(p) if (p + 1) % frames == n => {}
             Some(p) => {
                 assert!(
-                    (p + 1).is_multiple_of(BLOCK) && n.is_multiple_of(BLOCK),
-                    "a cut inside a block at {i}"
+                    (p + 1).is_multiple_of(BLOCK),
+                    "audio breaks off inside a block at {i}"
                 );
                 jumps += 1;
             }
-            None => assert!(
-                n.is_multiple_of(BLOCK),
-                "audio resumes inside a block at {i}"
-            ),
+            // The first audio, or the first after silence: wherever the
+            // pacer's cut ended.
+            None => {}
         }
         previous = Some(n);
         audio += 1;
@@ -573,6 +591,11 @@ impl Clock for Hitching {
 /// engine that is late, not the audio, and so no silence goes in to give
 /// it back. The 25 fps video source keeps this audio-pacing measurement
 /// independent of the 30 Hz engine's phase lock.
+///
+/// Counted from two seconds into the session. Its start has rules of its
+/// own, and silence is one of them: a session whose first tick ran more
+/// than 20 ms late (in a hitch, or on a machine whose sleeps end late)
+/// begins with silence as long, which the pacer's own tests hold it to.
 #[test]
 fn an_engine_that_hitches_drops_none_of_the_boards_audio() {
     if !have("ffmpeg") {
@@ -598,17 +621,29 @@ fn an_engine_that_hitches_drops_none_of_the_boards_audio() {
         subjects: 1,
     };
     let engine = Engine::start_with(config, options).expect("engine starts");
-    let before = clock.hitches();
-    record_program(&engine.handle(), &dir.join("program.mp4"), 8);
-    let hitches = clock.hitches() - before;
+    let h = engine.handle();
+    let first = start_program(&h, &dir.join("program.mp4"))
+        .output
+        .frames_pushed;
+    let settled = h
+        .wait_until(WAIT, |s| s.output.frames_pushed >= first + 2 * 30)
+        .expect("the session runs");
+    let was = settled.output.audio.expect("program audio");
+    let before = (clock.hitches(), settled.timing.late_ticks);
+    finish_program(&h, settled.output.frames_pushed, 8);
+    let hitches = clock.hitches() - before.0;
     let report = engine.shutdown().unwrap();
     let snap = &report.final_snapshot;
     let audio = snap.output.audio.expect("program audio");
     assert!(
-        hitches >= 3 && snap.timing.late_ticks >= 3,
+        hitches >= 3 && snap.timing.late_ticks >= before.1 + 3,
         "{hitches}, {:?}",
         snap.timing
     );
-    assert_eq!((audio.dropped, audio.silence), (0, 0), "{audio:?}");
+    assert_eq!(
+        (audio.dropped - was.dropped, audio.silence - was.silence),
+        (0, 0),
+        "{was:?} {audio:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

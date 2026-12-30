@@ -4,9 +4,10 @@
 //! buffer is filled between ticks too, a stalled source is shown stale in
 //! the snapshot, and the snapshot carries what the runtime reports.
 //!
-//! These runs are paced in real time, so they check the wiring and what the
-//! base engine could not do; the exact cadence (one repeat per 1,001 ticks,
-//! no double skips) is checked on simulated clocks next to the buffer.
+//! These runs are paced in real time (sped up, but for the one that says
+//! why it is not), so they check the wiring and what the base engine could
+//! not do; the exact cadence (one repeat per 1,001 ticks, no double skips)
+//! is checked on simulated clocks next to the buffer.
 
 mod common;
 
@@ -21,7 +22,7 @@ use ac_engine::{
 use ac_media::{SourceInfo, SourceState};
 use ac_sources::SourceConfig;
 
-use common::{WAIT, have, start, studio, temp_path};
+use common::{WAIT, have, start, start_real_time, studio, temp_path};
 
 /// The shot with `id`.
 fn shot(id: &str) -> ShotId {
@@ -90,10 +91,22 @@ fn a_second_source_is_presented_tracked_and_put_on_air() {
     assert!(!report.final_snapshot.running);
 }
 
-/// A 60 fps source into the 30 fps program is shown every other frame. The
+/// A source at twice the program's rate is shown every other frame. The
 /// frames in between are passed over by the buffer only because the engine
 /// collects frames between ticks; collected at the ticks alone, they would
 /// be lost in the mailbox before the buffer saw them, and none skipped.
+///
+/// In real time and at a third of a show's rates (20 frames a second into
+/// a program of 10), where this file's other runs are sped up. The engine
+/// collects a frame between two ticks only on a machine that ends a sleep
+/// within the time between two frames of the source: 17 ms for a 60 fps
+/// source in a show, 4 ms for one on the sped-up clock, 50 ms here. As
+/// first written (60 into 30, sped up) this test failed on GitHub's macOS
+/// runners, whose sleeps end late: 5 frames were passed over for 150
+/// shown, as 1 to 3 are here when every sleep ends up to 17 ms late
+/// (`scripts/coarse_timer.py`). As it is now, 48 to 50 are passed over
+/// for 50 with sleeps up to 25 ms late and 30 to 37 with 50 ms, and none
+/// by an engine made to collect at the ticks alone.
 #[test]
 fn a_faster_source_is_decimated_from_frames_collected_between_ticks() {
     let mut config = with_source(
@@ -102,16 +115,17 @@ fn a_faster_source_is_decimated_from_frames_collected_between_ticks() {
         SourceConfig::Synthetic {
             width: 320,
             height: 180,
-            fps: 60.0,
+            fps: 20.0,
             subjects: 1,
         },
     );
+    config.output.fps = 10;
     config.detector = DetectorSettings::None;
-    let engine = start(config);
+    let engine = start_real_time(config);
     let h = engine.handle();
     let snap = h
         .wait_until(WAIT, |s| {
-            s.sources[1].presentation.is_some_and(|p| p.new >= 150)
+            s.sources[1].presentation.is_some_and(|p| p.new >= 50)
         })
         .expect("the fast source is presented");
     let fast = &snap.sources[1];
@@ -165,8 +179,11 @@ fn a_source_whose_frames_stop_is_shown_stale_and_not_repeated() {
     config.detector = DetectorSettings::None;
     let engine = start(config);
     let h = engine.handle();
+    // A few of the clip's 60 frames, not a good part of them: sped up it
+    // lasts half a second, of which a machine whose sleeps end 17 ms late
+    // shows 26 to 31 frames and one with 34 ms 15 to 20.
     h.wait_until(WAIT, |s| {
-        s.sources[1].presentation.is_some_and(|p| p.new >= 20)
+        s.sources[1].presentation.is_some_and(|p| p.new >= 5)
     })
     .expect("the clip plays");
     let stalled = h

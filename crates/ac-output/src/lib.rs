@@ -84,6 +84,7 @@
 //!   complaint (see [`stream`]).
 //! * The frame rate is a whole number (no 29.97).
 
+pub mod abilities;
 pub mod args;
 pub mod config;
 pub mod encoder;
@@ -100,14 +101,12 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+pub use abilities::{Abilities, encoder_works, input_queues_supported, mux_stats_supported};
 pub use args::build_ffmpeg_args;
 pub use config::{
     AudioFormat, Encoder, EncoderChoice, OutputConfig, choose_encoder, choose_working_encoder,
 };
-pub use encoder::{
-    DEFAULT_FINISH_TIMEOUT, EncoderStats, ProgramEncoder, Push, detect_encoder, encoder_works,
-    mux_stats_supported,
-};
+pub use encoder::{DEFAULT_FINISH_TIMEOUT, EncoderStats, ProgramEncoder, Push, detect_encoder};
 pub use keep_awake::{AwakeMode, Caffeinate, KeepAwake, NotHeld, caffeinate_args};
 pub use progress::Progress;
 pub use stream::{StreamHealth, StreamState};

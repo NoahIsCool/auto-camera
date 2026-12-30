@@ -61,44 +61,78 @@ pub fn studio(subjects: u32) -> StudioConfig {
     c
 }
 
-/// How much faster than real time [`FastClock`] runs.
+/// How much faster than real time the clock of [`fast_time`] runs.
 pub const SPEED: u32 = 4;
 
-/// Real time sped up by [`SPEED`].
+/// Real time sped up by a whole factor ([`SPEED`] for most tests, 1 for
+/// those that say why they need real time).
 ///
 /// A fully virtual clock would let the engine run unpaced while the discovery
 /// workers still run in real time, so every detection would arrive "seconds"
 /// late in media time and be dropped as too old. Scaling real time keeps the
 /// workers fast relative to the media clock while the tests stay quick.
+///
+/// Sped up, every wait of the engine is a quarter of what it is in a show,
+/// so a test that needs the engine awake between two events a few
+/// milliseconds apart asks for a timer four times finer than the engine
+/// itself does. A machine whose sleeps end late (a virtual one may end
+/// them ten or twenty milliseconds late) fails such a test for no fault
+/// of the engine's: it belongs in real time ([`real_time`]), at rates a
+/// late sleep cannot blur. `scripts/coarse_timer.py` gives a test run
+/// such a timer on Linux (docs/testing.md).
 #[derive(Debug)]
 pub struct FastClock {
     /// The instant that reads as zero.
     origin: Instant,
+    /// How much faster than real time the clock runs.
+    speed: u32,
+}
+
+impl FastClock {
+    /// A clock reading zero now that runs `speed` times real time.
+    fn at(speed: u32) -> Self {
+        Self {
+            origin: Instant::now(),
+            speed,
+        }
+    }
 }
 
 impl Clock for FastClock {
     fn now(&self) -> Duration {
-        self.origin.elapsed() * SPEED
+        self.origin.elapsed() * self.speed
     }
 
     fn sleep(&self, duration: Duration) {
-        std::thread::sleep(duration / SPEED);
+        std::thread::sleep(duration / self.speed);
     }
 }
 
-/// Options with a fresh [`FastClock`].
+/// Options with a fresh [`FastClock`] at [`SPEED`].
 pub fn fast_time() -> EngineOptions {
     EngineOptions {
-        clock: Arc::new(FastClock {
-            origin: Instant::now(),
-        }),
+        clock: Arc::new(FastClock::at(SPEED)),
         ..EngineOptions::default()
     }
 }
 
-/// Starts `config` on a [`FastClock`].
+/// Options with a fresh [`FastClock`] that keeps real time.
+pub fn real_time() -> EngineOptions {
+    EngineOptions {
+        clock: Arc::new(FastClock::at(1)),
+        ..EngineOptions::default()
+    }
+}
+
+/// Starts `config` on a [`FastClock`] at [`SPEED`].
 pub fn start(config: StudioConfig) -> Engine {
     Engine::start_with(config, fast_time()).expect("engine starts")
+}
+
+/// Starts `config` in real time, for a test that says why it cannot be
+/// sped up.
+pub fn start_real_time(config: StudioConfig) -> Engine {
+    Engine::start_with(config, real_time()).expect("engine starts")
 }
 
 /// Set (to anything but `0`) to make tests that need ffmpeg fail when it is

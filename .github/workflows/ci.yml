@@ -31,18 +31,25 @@ env:
 # Every job has a timeout, so a hung test or encoder fails instead of
 # holding a runner for GitHub's six-hour default.
 #
-# macOS minutes count ten times against the account's Actions allowance
-# (they were about 87% of October's use), so a pull request runs the
-# check, onnx and release jobs on Linux only. Pushes to main, manual runs
-# (workflow_dispatch) and pull requests labelled `macos-ci` add the macOS
-# legs. The three matrices carry the same expression, marked `# OS_MATRIX`.
+# The app is made for the Mac first, so the check, onnx and release jobs
+# have a macOS leg, with Homebrew's ffmpeg, which is the newest release
+# (the Linux legs have Ubuntu's older one). While the repository is public
+# every pull request runs those legs: standard runners cost a public
+# repository nothing, and run on main alone they failed after every merge
+# without holding one up (ffmpeg 9.1 had begun to refuse an option of the
+# encoder's command line, so the app had no output). In a private
+# repository macOS minutes count ten times against the account's Actions
+# allowance (they were about 87% of October's use), so there a pull
+# request runs Linux only unless it is labelled `macos-ci`; pushes to main
+# and manual runs (workflow_dispatch) always add the macOS legs. The three
+# matrices carry the same expression, marked `# OS_MATRIX`.
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-ci')) && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }} # OS_MATRIX
+        os: ${{ fromJSON((github.event_name != 'pull_request' || !github.event.repository.private || contains(github.event.pull_request.labels.*.name, 'macos-ci')) && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }} # OS_MATRIX
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -65,16 +72,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # The CoreAudio device backend (ac-sources' `coreaudio-hw` feature)
-      # compiles only for macOS, and a pull request without the `macos-ci`
-      # label runs no macOS leg, so the Linux leg lints it for Apple
+      # compiles only for macOS, and a pull request in a private
+      # repository runs no macOS leg, so the Linux leg lints it for Apple
       # Silicon. Clippy does not link, and cpal's CoreAudio bindings need no
       # macOS SDK.
       - name: Clippy of the CoreAudio backend for aarch64-apple-darwin
         if: runner.os == 'Linux'
         run: cargo clippy --locked --target aarch64-apple-darwin -p ac-sources --features coreaudio-hw --all-targets -- -D warnings
       # Includes ac-sidecar's tests against sidecars/sam3-mlx/server.py on
-      # its fake backend, which need the runner's python3.
-      - run: cargo test --locked
+      # its fake backend, which need the runner's python3. Without
+      # --no-fail-fast a run ends at the first test binary with a failure:
+      # on macOS, where no desk stands in for the runner, one such test
+      # kept every binary after it from running for a week.
+      - run: cargo test --locked --no-fail-fast
         env:
           AC_REQUIRE_X11: ${{ runner.os == 'Linux' && '1' || '' }}
       # The SAM sidecar's own tests: standard library only; the MLX tests
@@ -107,7 +117,7 @@ jobs:
             done
           done
           ! command -v ffmpeg && ! command -v ffprobe
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
 
   # CLAUDE.md: a module over ~600 lines is a smell. Fail any non-test Rust
   # module over 600 lines; the script's docs say what counts as a test
@@ -122,6 +132,9 @@ jobs:
       # The server's soak verdict (scripts/server-ci/nightly/soak_verdict.py):
       # standard library only, like the step above.
       - run: python3 -B -m unittest discover -s scripts -p test_soak_verdict.py
+      # The coarse timer for test runs (scripts/coarse_timer.py,
+      # docs/testing.md).
+      - run: python3 -B -m unittest discover -s scripts -p test_coarse_timer.py
 
   # The fuzz targets (fuzz/, docs/testing.md) are a workspace of their own,
   # run with cargo-fuzz on nightly, so no other job builds them. This one
@@ -160,7 +173,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-ci')) && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }} # OS_MATRIX
+        os: ${{ fromJSON((github.event_name != 'pull_request' || !github.event.repository.private || contains(github.event.pull_request.labels.*.name, 'macos-ci')) && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }} # OS_MATRIX
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -261,7 +274,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-ci')) && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }} # OS_MATRIX
+        os: ${{ fromJSON((github.event_name != 'pull_request' || !github.event.repository.private || contains(github.event.pull_request.labels.*.name, 'macos-ci')) && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }} # OS_MATRIX
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

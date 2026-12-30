@@ -13,6 +13,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc::{Sender, channel};
+use std::time::Instant;
 
 use super::*;
 use crate::stream::StreamState;
@@ -21,12 +22,14 @@ use crate::transport::SIZE_JOIN_LIMIT;
 /// Generous bound for something that is expected at once.
 const SOON: Duration = Duration::from_secs(10);
 
-/// The stand-in for ffmpeg: it answers the two probes of a start, writes
+/// The stand-in for ffmpeg: it answers the three questions of a start
+/// (its encoders, its help, a queue length before an input), writes
 /// twenty progress blocks as ffmpeg writes them for a tee (half a second
 /// of media each) and then reads its input until that closes.
 const FFMPEG: &str = r#"#!/bin/sh
 case " $* " in *" -encoders "*) echo ' V....D libx264   libx264 H.264'; exit 0;; esac
 case " $* " in *" -h "*) exit 0;; esac
+case " $* " in *" -f lavfi "*) exit 0;; esac
 i=1
 while [ "$i" -le 20 ]; do
   printf 'frame=%d\nfps=30\nbitrate=N/A\ntotal_size=N/A\nout_time_us=%d\nprogress=continue\n' \

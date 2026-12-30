@@ -8,7 +8,7 @@ gates"); this page lists the layers beyond them.
 
 | Where | When | What |
 | --- | --- | --- |
-| GitHub Actions (`.github/workflows/ci.yml`) | every pull request and push to `main` | fmt, clippy (also for the Mac target), the workspace tests with ffmpeg and the window on an X server, the ONNX build, MSRV, module size, licences and advisories, Ruff, the release demo |
+| GitHub Actions (`.github/workflows/ci.yml`) | every pull request and push to `main` | fmt, clippy (also for the Mac target), the workspace tests with ffmpeg and the window on an X server, the ONNX build, MSRV, module size, licences and advisories, Ruff, the release demo; the tests, the ONNX build and the demo on Linux and on macOS |
 | The project's server (Linux, an NVIDIA GPU) | every new head of `main` and of each open pull request whose branch is in this repository, polled every 10 minutes | the manual gates of HANDOFF.md, plus the release demo, Ruff and cargo-deny |
 | The server, nightly at 02:00 its time | the head of `main` | the heavy tiers below: fuzzing, coverage, mutation runs, the soak, the detector on the GPU |
 | The development Mac | by hand | the window, CoreAudio, VideoToolbox, the footage measurements |
@@ -26,6 +26,35 @@ python3 -B ~/repos/ac-ci/ac-ci.py verdict <sha>
 
 It prints one line per run: PASS or FAIL, when, which gates failed, and
 which load-sensitive gates needed their one retry.
+
+## Other ffmpegs, slower timers
+
+The app runs the ffmpeg it finds, and ffmpeg's command line changes
+between releases: 9.1 refuses an option every release before it took, and
+an encode with that option never starts. GitHub's Linux legs have
+Ubuntu's ffmpeg (6.1), its macOS legs Homebrew's (the newest release) and
+the server 8.1. To run the tests against another, put it first on the
+`PATH`:
+
+```sh
+PATH=/opt/ffmpeg-9.1/bin:$PATH AC_REQUIRE_FFMPEG=1 cargo test --workspace
+```
+
+GitHub's macOS machines end a sleep late, by about 18 ms going by the
+counts of an engine test there, and most engine tests run on a clock four
+times faster than real time, where such a sleep is four times as late to
+the engine. On Linux any command can be given such a timer, with every
+sleep and timed wait up to that many milliseconds late:
+
+```sh
+python3 -B scripts/coarse_timer.py 34 cargo test --workspace
+```
+
+The suite passes with 17, 25, 34 and 50. Look for a failure seen only on
+those machines this way first, hold a new test that waits on time to
+twice their lateness, and run an engine that must keep time closely
+(sound without a gap, frames a few milliseconds apart) in real time
+(`start_real_time`).
 
 ## End to end
 
