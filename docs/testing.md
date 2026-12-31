@@ -40,19 +40,30 @@ the server 8.1. To run the tests against another, put it first on the
 PATH=/opt/ffmpeg-9.1/bin:$PATH AC_REQUIRE_FFMPEG=1 cargo test --workspace
 ```
 
-GitHub's macOS machines end a sleep late, by about 18 ms going by the
-counts of an engine test there, and most engine tests run on a clock four
-times faster than real time, where such a sleep is four times as late to
-the engine. On Linux any command can be given such a timer, with every
-sleep and timed wait up to that many milliseconds late:
+GitHub's macOS machines end a sleep late: by about 18 ms going by the
+counts of an engine test there, and by over 50 ms when they are busy (a
+loop that sleeps 20 ms came round four times in 300 ms). Most engine tests
+run on a clock four times faster than real time, where such a sleep is
+four times as late to the engine. On Linux any command can be given such
+a timer, with every sleep and timed wait up to that many milliseconds
+late:
 
 ```sh
 python3 -B scripts/coarse_timer.py 34 cargo test --workspace
 ```
 
 The suite passes with 17, 25, 34 and 50. Look for a failure seen only on
-those machines this way first, hold a new test that waits on time to
-twice their lateness, and run an engine that must keep time closely
+those machines this way first, and try more than one lateness: the loop
+above failed with 70 and not with 50. Two tests have a limit of ffmpeg's
+own near there, the silent ingests of `ac-output/tests/stream.rs`. An
+ffmpeg that is told to end while its stream waits on an ingest drops
+the packets queued for the stream with a 10 ms sleep each, and once
+that takes longer than the 2 s between two attempts it begins another
+attempt and is killed at the finish's limit of 8 s (it ends in 5.1 s
+with a quick timer, 6.0 s with 50, 7 to over 8 s with 70 and 13 s with
+100). Hold a new test that waits on time
+to twice their lateness, give one that needs a number of sleeps within a
+time 400 ms for each, and run an engine that must keep time closely
 (sound without a gap, frames a few milliseconds apart) in real time
 (`start_real_time`).
 

@@ -3,6 +3,13 @@
 //! fails only on an output that failed for good or that is still down when
 //! its time is up. The snapshots are made by hand, so no encoder has to
 //! die for these.
+//!
+//! The run looks at a snapshot every 20 ms of real time and lasts as long
+//! as it is told, whatever it sees. A script of several snapshots
+//! therefore needs time for as many looks, and a look takes as long as
+//! the machine's sleeps do: on a hosted macOS runner under load, four
+//! looks took 300 ms. A test whose run must see its whole script gives it
+//! [`PER_LOOK`] a snapshot and checks that it did ([`run_through`]).
 
 use super::*;
 use ac_engine::OutputRestart;
@@ -29,9 +36,18 @@ fn failed(why: &str) -> OutputState {
     OutputState::Failed(why.to_owned())
 }
 
+/// Time a run gets for each snapshot of a script it must see whole: twenty
+/// times the interval between two looks, and five times the slowest look
+/// seen on a hosted runner.
+const PER_LOOK: Duration = Duration::from_millis(400);
+
 /// A phase 5 of `seconds` over `script`, one snapshot a look and the last
-/// one from then on; returns how it ended and what was sampled.
-fn run_over(script: &[Arc<EngineSnapshot>], seconds: f64) -> (Result<(), String>, Sampler) {
+/// one from then on; returns how it ended, what was sampled, and how
+/// often it looked.
+fn looks_over(
+    script: &[Arc<EngineSnapshot>],
+    seconds: f64,
+) -> (Result<(), String>, Sampler, usize) {
     let mut sampler = Sampler::default();
     let mut looks = 0;
     let next = || {
@@ -40,6 +56,29 @@ fn run_over(script: &[Arc<EngineSnapshot>], seconds: f64) -> (Result<(), String>
         snap
     };
     let ended = run_for(next, &mut sampler, seconds, &QuitSignal::new());
+    (ended, sampler, looks)
+}
+
+/// A phase 5 of `seconds` over `script`, however much of it the run sees
+/// in that time; returns how it ended and what was sampled.
+fn run_over(script: &[Arc<EngineSnapshot>], seconds: f64) -> (Result<(), String>, Sampler) {
+    let (ended, sampler, _) = looks_over(script, seconds);
+    (ended, sampler)
+}
+
+/// A phase 5 over all of `script`, with [`PER_LOOK`] for each of its
+/// snapshots; returns how it ended and what was sampled. A run that did
+/// not get to the last snapshot in that time is the machine's doing, and
+/// is told as that.
+fn run_through(script: &[Arc<EngineSnapshot>]) -> (Result<(), String>, Sampler) {
+    let seconds = PER_LOOK.as_secs_f64() * script.len() as f64;
+    let (ended, sampler, looks) = looks_over(script, seconds);
+    assert!(
+        looks >= script.len(),
+        "the run saw {looks} of {} snapshots in {seconds} s and ended with {ended:?}: it ended \
+         early, or this machine is too slow for the test",
+        script.len()
+    );
     (ended, sampler)
 }
 
@@ -88,7 +127,7 @@ fn a_run_waits_while_the_engine_starts_the_output_again() {
         output(OutputState::Starting, again),
         output(OutputState::Running, again),
     ];
-    let (ended, sampler) = run_over(&script, 0.3);
+    let (ended, sampler) = run_through(&script);
     assert_eq!(ended, Ok(()));
     assert_eq!(sampler.restarts, 1);
     assert_eq!(sampler.restart_error.as_deref(), Some("ffmpeg exited"));
@@ -134,7 +173,7 @@ fn an_output_that_failed_for_good_ends_the_run_at_once() {
 fn a_run_that_ends_with_the_output_still_down_fails() {
     // Waiting for its second restart when the time is up.
     let waiting = output(failed("the disk is gone"), Some((2, "the disk is gone")));
-    let (ended, sampler) = run_over(&[output(OutputState::Running, None), waiting], 0.15);
+    let (ended, sampler) = run_through(&[output(OutputState::Running, None), waiting]);
     assert_eq!(
         ended.unwrap_err(),
         "the output was down when the run ended: it stopped by itself (the disk is gone), and \

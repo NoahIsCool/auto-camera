@@ -55,6 +55,16 @@ does not pace it looked every 2 ms and found the queue full
 100 ms late to the engine, all that the sound pacer rides out; it runs in
 real time now. The suite passes with 17, 25, 34 and 50.
 
+**The Mac checks ran, once.** GitHub started no job for four hours that
+day and then cancelled most macOS ones for want of machines (such a job
+has no steps, and its annotation says so). What ran: the release and
+model legs pass on main with ffmpeg 9.1, and the test leg ran in full on
+the tree that is main, with one test failing. A headless test gave a
+scripted run 0.3 s for five looks at 20 ms, and four fitted
+(`apps/auto-camera/src/headless/tests/restarts.rs`). It failed the same
+way at a desk with sleeps 70 ms late, not with 50, and now has 400 ms a
+look and says so when a run did not see its script.
+
 **What ffmpeg ended on.** The app reported an ffmpeg that ended with its
 last error line, and here the reason stood two lines before it. It now
 keeps the error lines that came in one go (within 10 s of the first: all
