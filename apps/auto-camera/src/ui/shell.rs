@@ -71,22 +71,9 @@
 //!
 //! # Closing
 //!
-//! Closing shuts the engine down in order, which ends the stream and
-//! finishes the recording, and which waits up to half a minute for an
-//! engine of which a part hangs. The window does not answer meanwhile, so
-//! it says so first, the way a restart does ([`busy`]): the frame in which
-//! the console lets a close request through (nothing live to ask about, or
-//! the close guard's question answered) holds that request back, covers
-//! itself with the closing notice and asks for another frame; that one
-//! shuts the engine down, lets the studio go and asks the window to close,
-//! which then goes through, since no console is left to ask about it.
-//! From the first of those frames on the window is leaving
-//! ([`Shell::closing`]): a close request that comes again is not held
-//! back again and starts no second shutdown, and no other job is begun.
-//!
-//! What the system ends without asking the window (the Dock's Quit on the
-//! Mac, logging out; see [`super`]) comes with no frame to say anything
-//! in: eframe calls `on_exit`, which shuts the engine down all the same.
+//! Closing shuts the engine down in order, behind a notice, and a window
+//! that the operator closed in mid-show stays up to say how the output
+//! ended when that needs a look: see [`leaving`].
 //!
 //! # Invariants
 //!
@@ -98,13 +85,13 @@
 //! * A failed Apply leaves the studio file byte for byte as it was.
 //! * There is a trouble card only while no studio runs: whatever starts a
 //!   studio takes the card away.
-//! * The window always has a way on: the console, a form, or the card.
-//! * A close request is held back at most once, for the one frame that
-//!   paints the closing notice, and the engine is shut down once.
+//! * The window always has a way on: the console, a form, or a card (the
+//!   trouble card, or on the way out the farewell card).
 
 mod busy;
 mod card;
 mod forms;
+mod leaving;
 mod open;
 mod recover;
 mod restart;
@@ -116,6 +103,7 @@ use std::sync::mpsc::Sender;
 use ac_engine::{Engine, EngineOptions, StudioConfig};
 use eframe::egui;
 
+use self::leaving::Parting;
 use super::app::OperatorApp;
 use super::close_guard;
 use super::header;
@@ -213,8 +201,11 @@ pub struct Shell {
     job: Pending,
     /// A close request went through: the engine is shut down at the start
     /// of the next frame, behind the closing notice, and the window closes
-    /// after it. Never unset.
+    /// after it, unless it stays to say how the output ended. Never unset.
     leaving: bool,
+    /// The card on which the window stays up to say how the output ended
+    /// in the studio that closing shut down ([`leaving`]).
+    parting: Option<Parting>,
     /// The studio file Sources and Settings write, or why the window
     /// cannot change it.
     file: Result<PathBuf, String>,
@@ -240,6 +231,7 @@ impl std::fmt::Debug for Shell {
             .field("fresh", &self.fresh)
             .field("job", &self.job)
             .field("leaving", &self.leaving)
+            .field("parting", &self.parting)
             .field("file", &self.file)
             .field("setup", &self.setup)
             .finish()
@@ -260,6 +252,7 @@ impl Shell {
             fresh: false,
             job: Pending::default(),
             leaving: false,
+            parting: None,
             file: Ok(setup.launch.config.clone()),
             setup,
             quit,
@@ -364,7 +357,7 @@ impl Shell {
         let change = match job {
             Job::Apply(change) => change,
             Job::Retry => return recover::take(self, Way::Retry, ctx.input(|i| i.time)),
-            Job::Close => return self.stop(),
+            Job::Close => return self.leave(ctx),
         };
         match self.open(&change, ctx) {
             Ok(()) => self.close_forms(),
@@ -383,7 +376,8 @@ impl Shell {
     }
 
     /// Draws one frame into `ui`: the console, a form over it, or, in a
-    /// window without a studio, a form or the trouble card alone.
+    /// window without a studio, a form or the trouble card alone; on
+    /// the way out, the farewell card in place of either.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         theme::ensure(&ctx);
@@ -415,11 +409,17 @@ impl Shell {
             None => {}
         }
         self.pressed(sources, settings, &ctx);
-        let card = match &self.trouble {
-            Some(trouble) if self.studio.is_none() && !form => {
-                Some(dialog(ui, "trouble", false, |ui| trouble.show(ui)).0)
+        let card = if self.parting.is_some() {
+            // On its way out the window shows this card and no other.
+            self.say_farewell(ui);
+            Some(None)
+        } else {
+            match &self.trouble {
+                Some(trouble) if self.studio.is_none() && !form => {
+                    Some(dialog(ui, "trouble", false, |ui| trouble.show(ui)).0)
+                }
+                _ => None,
             }
-            _ => None,
         };
         let answer = match card {
             // The card filled this frame; a form it opened is drawn from
@@ -452,35 +452,17 @@ impl Shell {
                 busy::veil(&ctx, busy::notice(job, self.studio.is_some()));
                 ctx.request_repaint();
             }
-            // The engine is down, and the window is on its way out.
-            None if self.leaving => busy::veil(&ctx, busy::notice(&Job::Close, false)),
+            // The engine is down, and the window is on its way out,
+            // unless it stays to say how the output ended.
+            None if self.leaving && self.parting.is_none() => {
+                busy::veil(&ctx, busy::notice(&Job::Close, false));
+            }
             None => {}
         }
         let title = self.title();
         if title != self.titled {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.titled = title;
-        }
-    }
-
-    /// Arranges the way out once the console has let a close request
-    /// through in this frame (`passed`); see the module docs. The first
-    /// such request is held back for this one frame, which paints the
-    /// closing notice, and the shutdown is asked of the next. A window
-    /// that is leaving holds nothing back again and begins no other job:
-    /// once its engine is down it asks to be closed until it has gone.
-    fn closing(&mut self, passed: bool, frame: u64, ctx: &egui::Context) {
-        if self.leaving {
-            // Whatever else was asked of it in this frame is not begun.
-            self.job.only_close();
-            if !self.job.waits() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ctx.request_repaint();
-            }
-        } else if passed {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.leaving = true;
-            self.job.ask(Job::Close, frame);
         }
     }
 
@@ -494,21 +476,6 @@ impl Shell {
                 .app
                 .raise(text.to_owned(), true, ctx.input(|i| i.time));
         }
-    }
-
-    /// Stops the engine, if one runs (idempotent).
-    pub fn shutdown(&mut self) {
-        if let Some(studio) = &mut self.studio {
-            studio.app.shutdown();
-        }
-    }
-
-    /// Stops the engine, if one runs, and lets the studio go, which waits
-    /// for a show still being saved: all that a window on its way out
-    /// waits for (idempotent).
-    fn stop(&mut self) {
-        self.shutdown();
-        self.studio = None;
     }
 }
 
@@ -538,7 +505,9 @@ impl eframe::App for Shell {
     /// here, which waits for a show still being saved; then the window
     /// says how it ended. A quit the system asked for (the Dock's Quit on
     /// the Mac) ends the process right after this call, without dropping
-    /// the shell, so nothing may be left to its drop.
+    /// the shell, so nothing may be left to its drop. How the output
+    /// ended is then on stderr, and the log has its own lines of it:
+    /// there is no frame left to say it in.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop();
         // Options no engine took still hold the trace's and the detection

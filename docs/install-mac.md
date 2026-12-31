@@ -107,12 +107,16 @@ The demo is a synthetic camera with three moving subjects, so it shows the
 window, the switcher and the director without any setup. It is not changed
 from the window.
 
-To quit, close the window, or press Cmd-Q or Cmd-W. While the stream or
-the recording is running, Auto Camera asks first, so a stray key cannot end
-a show; either way it ends the stream and finishes the recording before it
-goes, and the window says "Closing Auto Camera…" while it does. The menu
-bar has no Auto Camera menu. Quit in the Dock's menu works too, but does
-not ask.
+To quit, close the window, or press Cmd-Q or Cmd-W. While the stream or the
+recording is running, Auto Camera asks first, so a stray key cannot end a
+show; either way it ends the stream and finishes the recording before it
+goes, and the window says "Closing Auto Camera…" while it does. If the show
+did not end cleanly (the output failed, a file needs a look, the show is in
+several files) and the Output panel has not shown you that already, the
+window stays up to say so until you press Quit Auto Camera or close it once
+more. The menu bar has no Auto Camera menu. Quit in the Dock's menu works
+too, but does not ask and shows no such card: how the show ended is in the
+log then.
 
 `target/release/auto-camera --check` lists every missing file, tool or
 folder without starting anything, and exits 2 when there is a problem.
@@ -169,8 +173,10 @@ detector to be ready.
   Quit (Cmd-Q) and start Auto Camera again. Closing can take up to half a
   minute this once, while Auto Camera waits for the engine to let go of the
   recording. The window says "Closing Auto Camera…" for that time: wait for
-  it rather than using Force Quit. If the banner goes away by itself, the
-  engine was only held up for a moment and is running again.
+  it rather than using Force Quit. The recording is finished as Auto Camera
+  quits, and nothing has checked it: play its end before you rely on it.
+  If the banner goes away by itself, the engine was only held up for a
+  moment and is running again.
 - **"The studio did not open"** or **"The studio did not start"** in the
   window: the card says why, in a grey box, and offers what can be done
   about it. Settings… turns the detector off or chooses another when the

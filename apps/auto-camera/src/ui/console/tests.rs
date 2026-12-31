@@ -7,6 +7,7 @@
 //! them to a live core instead, to see what goes on air.
 
 mod alarms;
+mod in_sight;
 mod operator;
 mod settle;
 mod studio;

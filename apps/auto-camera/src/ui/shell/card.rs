@@ -3,8 +3,9 @@
 //!
 //! # Theory
 //!
-//! The source picker, the Settings panel and the trouble card each draw
-//! their own content into whatever `Ui` they are given; where that `Ui`
+//! The source picker, the Settings panel, the trouble card and the
+//! farewell card each draw their own content into whatever `Ui` they
+//! are given; where that `Ui`
 //! is, is decided here ([`dialog`]). Over a running studio it is a modal,
 //! which dims the console and takes its clicks, and which a click beside
 //! it or Escape dismisses; [`dialog`] only reports that, and whether it
@@ -17,6 +18,8 @@
 //!
 //! * At most one card is drawn in a frame of a window without a studio:
 //!   each fills the window's centre, so two would lie on each other.
+//!   The shell's frame chooses one: the farewell card on the way out,
+//!   else a form or the trouble card.
 
 use eframe::egui;
 
