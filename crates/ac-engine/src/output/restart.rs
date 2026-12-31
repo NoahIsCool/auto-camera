@@ -9,7 +9,9 @@
 //! when the encoder stops by itself it starts a new one for the same
 //! destinations. That is a new session: its recording takes the next free
 //! name beside the earlier one (nothing is overwritten, see
-//! [`ac_output::record_path`]) and its stream connects afresh.
+//! [`ac_output::record_path`]) and its stream connects afresh. The view
+//! lists every file the show is in, with how each ended
+//! ([`super::parts`]).
 //!
 //! Restarts back off ([`delay`]): the first comes [`FIRST_DELAY`] after
 //! the stop, each further one after twice the wait before, up to
@@ -149,8 +151,14 @@ impl OutputController {
     /// The session ended with `why` without being asked to: its start
     /// failed, or its encoder stopped by itself. It is `Failed`, and a
     /// restart is planned when one is worth it (see the module docs).
+    ///
+    /// `why` is shown as it is given, so it holds no secret: a start's
+    /// errors name a setting and never hold the stream's address, and
+    /// what ffmpeg wrote has passed the stream key's filter where it was
+    /// put into words ([`super::ended`]). A filter over the whole reason
+    /// would blank the engine's own words for a key that is one of them.
     pub(super) fn session_failed(&mut self, why: &str) {
-        let why = ac_output::config::redact(why, self.rtmp_url.as_deref());
+        let why = why.to_owned();
         let established =
             self.state == OutputState::Running && self.ran() >= self.ticks_in(ESTABLISHED_AFTER);
         let retry = self.wanted.is_some() && (self.recovery.is_some() || established);

@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ac_audio::LoudnessReading;
@@ -24,6 +25,7 @@ use ac_switcher::{Queued, SwitchError, Transition};
 
 use crate::audio::AudioPacerStats;
 use crate::catalog::ShotStatus;
+use crate::output::parts::RecordingPart;
 use crate::presentation::PresentationStats;
 use crate::schedule::TickTimer;
 use crate::vision::VisionStats;
@@ -405,26 +407,32 @@ pub struct OutputView {
     pub rtmp_url: Option<String>,
     /// The recording: the path asked for while the session starts, and
     /// from then on the file really recorded to, which is a numbered
-    /// sibling (`show-2.mp4`) when the name asked for existed already.
+    /// sibling (`show-2.mp4`) when the name asked for existed already;
+    /// `None` again once that file proved empty and was removed.
     pub record_path: Option<PathBuf>,
     /// Why the recording stopped while the stream goes on, in the
-    /// operator's words ("the disk is full"): ffmpeg gave the file up and
-    /// writes it no more this session, so [`Self::record_path`] holds only
-    /// what was recorded until then. That can come as late as the finish,
-    /// when the recording's end cannot be written; the session is then
-    /// `Failed`, with this reason in its own (an ffmpeg that fails there
-    /// without a word leaves this `None`). `None` while the recording is
-    /// written and for a session that does not record; kept after the
-    /// session ends, until the next start.
+    /// operator's words ("the disk is full"): ffmpeg gave the file up, so
+    /// [`Self::record_path`] holds only what was recorded until then, or
+    /// the output was started again without it (and names no file). It
+    /// can come as late as the finish, when the recording's end cannot be
+    /// written; the session is then `Failed`, with this reason in its own
+    /// (an ffmpeg that fails there without a word leaves this `None`).
+    /// `None` while the recording is written and for a session that does
+    /// not record; kept after the session ends, until the next start.
     pub recording_failed: Option<String>,
     /// What the operator should know of a session that is `Finished`,
     /// in whole sentences: that the recording is complete, read from its
-    /// file, although ffmpeg exited badly or did not exit in time and
-    /// was killed; or that the recording had stopped during the show.
+    /// file, although ffmpeg exited badly or did not exit in time and was
+    /// killed; or that the recording had stopped, or nothing was recorded.
     /// `None` after a finish that needs no words and for a session that
     /// failed, whose state carries the reason; kept until the next
     /// start. A stream key in what ffmpeg wrote is redacted.
     pub finish_note: Option<String>,
+    /// The files the show's recording is in so far, oldest first, each
+    /// with how it ended: more than one when the output stopped by
+    /// itself and was started again. Kept after the show; what begins
+    /// a new list is said in [`crate::output::parts`].
+    pub recordings: Arc<[RecordingPart]>,
     /// The automatic restart under way: set when an output that had been
     /// running stops by itself, while the engine waits to start it again
     /// (`state` is `Failed`), starts it (`Starting`) and until the

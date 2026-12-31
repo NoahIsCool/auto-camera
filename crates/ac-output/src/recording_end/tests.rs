@@ -12,6 +12,12 @@ use std::time::Instant;
 
 use super::*;
 
+/// The limit given to a check whose answer a test goes on to read: far
+/// more than a busy machine takes to start the thread that looks. What
+/// the limit itself does has its own tests, with a check that does not
+/// answer.
+const PATIENT: Duration = Duration::from_secs(30);
+
 /// A box: its length, its type and `body`.
 fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(BOX_HEADER as usize + body.len()).unwrap();
@@ -282,7 +288,7 @@ fn the_end_of_a_file_on_disk_is_read_and_the_file_left_as_it_was() {
     for (name, bytes, wanted) in files {
         let path = scratch.file(name, &bytes);
         assert_eq!(end_of(&path), wanted, "{name}");
-        assert_eq!(end_within(&path, END_CHECK_LIMIT), wanted, "{name}");
+        assert_eq!(end_within(&path, PATIENT), wanted, "{name}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
     }
 }
@@ -350,7 +356,7 @@ fn every_end_has_words_for_the_operator() {
 #[test]
 fn a_finish_reads_the_end_and_gives_back_only_a_name_never_written_to() {
     let scratch = Scratch::new("settle");
-    let settle = |path: &Path| settle_within(path, None, END_CHECK_LIMIT);
+    let settle = |path: &Path| settle_within(path, None, PATIENT);
     let whole_file = scratch.file("whole.mp4", &whole());
     assert_eq!(settle(&whole_file), RecordingEnd::Complete);
     assert_eq!(std::fs::read(&whole_file).unwrap(), whole());
@@ -375,16 +381,35 @@ fn a_recording_ffmpeg_gave_up_is_not_read_and_keeps_what_it_holds() {
     let end = RecordingEnd::GivenUp("the disk is full".into());
     // Not even an index at its end makes it the whole show.
     let held = scratch.file("half.mp4", &whole());
-    assert_eq!(settle_within(&held, gave_up(), END_CHECK_LIMIT), end);
+    assert_eq!(settle_within(&held, gave_up(), PATIENT), end);
     assert_eq!(std::fs::read(&held).unwrap(), whole());
-    // Given up before its first byte: the name is given back.
+    // Given up before its first byte: the name is given back, and the
+    // end says that no file is left to look at.
     let empty = scratch.file("empty.mp4", &[]);
-    assert_eq!(settle_within(&empty, gave_up(), END_CHECK_LIMIT), end);
+    let never = RecordingEnd::NeverBegun("the disk is full".into());
+    assert_eq!(settle_within(&empty, gave_up(), PATIENT), never);
     assert!(!empty.exists(), "the empty file stayed");
+    assert_eq!(never.in_words(), "nothing was recorded (the disk is full)");
     // Nothing there at all: the reason stands, and nothing is made.
     let missing = scratch.0.join("never-there.mp4");
-    assert_eq!(settle_within(&missing, gave_up(), END_CHECK_LIMIT), end);
+    assert_eq!(settle_within(&missing, gave_up(), PATIENT), end);
     assert!(!missing.exists());
+}
+
+#[test]
+fn a_given_up_recording_whose_drive_does_not_answer_is_not_said_to_be_empty() {
+    let why = || "the disk is full".to_owned();
+    let gave_up = RecordingEnd::GivenUp(why());
+    // Whatever kept the answer away, the file may hold the show up to
+    // the loss: it stays a file to look at.
+    assert_eq!(given_up_end(why(), Err(NoAnswer::Late)), gave_up);
+    assert_eq!(given_up_end(why(), Err(NoAnswer::Died)), gave_up);
+    let refused = NoAnswer::NotStarted(io::Error::other("no thread to be had"));
+    assert_eq!(given_up_end(why(), Err(refused)), gave_up);
+    // An answer is believed either way.
+    assert_eq!(given_up_end(why(), Ok(false)), gave_up);
+    let never = RecordingEnd::NeverBegun(why());
+    assert_eq!(given_up_end(why(), Ok(true)), never);
 }
 
 #[test]

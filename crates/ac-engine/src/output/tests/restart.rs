@@ -34,7 +34,7 @@ const FPS: u64 = 30;
 const DIED: &str = "fake ffmpeg died on purpose";
 
 /// Lets `n` ticks of engine time pass.
-fn ticks(c: &mut OutputController, n: u64) {
+pub(super) fn ticks(c: &mut OutputController, n: u64) {
     for _ in 0..n {
         c.poll();
     }
@@ -42,7 +42,7 @@ fn ticks(c: &mut OutputController, n: u64) {
 
 /// Waits until the session runs, then lets it run for `time` of engine
 /// time.
-fn run_for(c: &mut OutputController, time: Duration) {
+pub(super) fn run_for(c: &mut OutputController, time: Duration) {
     wait_for(c, |s| *s == OutputState::Running);
     assert_eq!(c.state(), &OutputState::Running);
     ticks(c, time.as_secs() * FPS);
@@ -51,7 +51,7 @@ fn run_for(c: &mut OutputController, time: Duration) {
 /// Waits, without polling, until the running encoder's ffmpeg has exited
 /// and its log was read to its end: no engine time passes meanwhile, and
 /// the next poll acts on the exit.
-fn await_last_words(c: &OutputController) {
+pub(super) fn await_last_words(c: &OutputController) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while c.encoder.as_ref().is_some_and(|e| {
         let stats = e.stats();
@@ -64,7 +64,7 @@ fn await_last_words(c: &OutputController) {
 
 /// Kills run `n`, the running encoder, and has the controller act on it
 /// in exactly one tick, with the stand-in's last words as the reason.
-fn kill_and_notice(c: &mut OutputController, fake: &FakeFfmpeg, n: u32) {
+pub(super) fn kill_and_notice(c: &mut OutputController, fake: &FakeFfmpeg, n: u32) {
     assert_eq!(c.state(), &OutputState::Running);
     fake.kill_run(n);
     await_last_words(c);
@@ -479,6 +479,46 @@ fn an_encoder_that_ends_without_a_word_is_reported_by_how_it_ended() {
     assert_eq!(c.state(), &OutputState::Failed(busy.into()));
     assert_eq!(fake.runs(), 3);
     c.shutdown();
+}
+
+#[test]
+fn a_key_that_is_an_everyday_word_leaves_the_engines_own_words_whole() {
+    // The reason of a failed session, and of its restart, is the
+    // engine's own words around what ffmpeg wrote. The key's filter
+    // hides a key wherever it occurs: it is for ffmpeg's words alone.
+    for key in ["ffmpeg", "status", "killed"] {
+        let fake = FakeFfmpeg::new(&format!("word-{key}"));
+        let mut c = OutputController::new(fake.settings());
+        let url = format!("rtmp://127.0.0.1:9/live/{key}");
+        let start = |c: &mut OutputController| {
+            let record = Some(fake.path("show.mp4"));
+            c.start(Some(url.clone()), record, None).unwrap();
+        };
+        // An encoder that ends by itself in mid-show, without a word.
+        start(&mut c);
+        run_for(&mut c, ESTABLISHED_AFTER);
+        fake.end_run(1);
+        await_last_words(&c);
+        ticks(&mut c, 1);
+        let status = "ffmpeg exited with status 255 without saying why";
+        assert_eq!(c.state(), &OutputState::Failed(status.into()), "{key}");
+        assert_eq!(restart(&c).error, status, "{key}");
+        c.stop().unwrap();
+        // One that is killed as soon as it is up.
+        fake.crash();
+        start(&mut c);
+        wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+        let killed = "ffmpeg was killed or crashed";
+        assert_eq!(c.state(), &OutputState::Failed(killed.into()), "{key}");
+        // And one killed in the middle of a complaint that holds the
+        // key: there it is struck, and nowhere else.
+        fake.crash_saying(&format!("[error] the ingest refused {key}\n"));
+        start(&mut c);
+        fail_at_show_rate(&mut c);
+        let busy = "ffmpeg was killed or crashed; its last errors: the ingest refused <redacted>";
+        assert_eq!(c.state(), &OutputState::Failed(busy.into()), "{key}");
+        c.shutdown();
+    }
 }
 
 #[test]

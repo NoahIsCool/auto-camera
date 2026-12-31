@@ -50,7 +50,12 @@
 //! encode, beside a stream that went on ([`crate::recording`]). That one
 //! ends where its failure left it, and ffmpeg may even have closed it
 //! with an index: its end is [`RecordingEnd::GivenUp`], with ffmpeg's
-//! reason, whatever its last bytes are. For the same reason a finish
+//! reason, whatever its last bytes are. Only whether it holds anything
+//! is still asked. A recording given up before its first byte (a disk
+//! that was full when the show began) is the empty file that took its
+//! name, and that is removed like any other: its end is
+//! [`RecordingEnd::NeverBegun`], so that nobody is sent to look for a
+//! file that is no longer there. For the same reason a finish
 //! does not call a recording complete that ffmpeg, in an encode which
 //! only records, said it could not write: that one is
 //! [`RecordingEnd::Cut`] at the failure, index or not.
@@ -137,6 +142,11 @@ pub enum RecordingEnd {
     /// ([`crate::recording::failure`]). The file holds the show up to
     /// then. The file itself is not read for this.
     GivenUp(String),
+    /// ffmpeg gave the recording up before a byte of it was on the drive,
+    /// and went on with the stream: why, in the operator's words. Nothing
+    /// was recorded, and the empty file that had taken the name is
+    /// removed, so there is no file to look at.
+    NeverBegun(String),
     /// The file could not be read: why, in the operator's words.
     Unknown(String),
 }
@@ -150,6 +160,7 @@ impl RecordingEnd {
             Self::Cut => "the end of the recording may be missing".to_owned(),
             Self::Empty => "nothing was recorded".to_owned(),
             Self::GivenUp(why) => format!("the recording had already stopped ({why})"),
+            Self::NeverBegun(why) => format!("nothing was recorded ({why})"),
             Self::Unknown(why) => format!(
                 "the recording could not be checked ({why}): play its end to see whether it is \
                  all there"
@@ -241,19 +252,18 @@ pub fn end_within(path: &Path, limit: Duration) -> RecordingEnd {
 /// ffmpeg is gone, all of it waited for at most `limit`: how the
 /// recording ended, and the removal of a file that is still empty
 /// ([`discard_if_empty`]). A recording ffmpeg gave up (`given_up`, its
-/// reason) ends there and is not read ([`RecordingEnd::GivenUp`]); any
-/// other is read ([`end_of`]), and is [`RecordingEnd::Unknown`] when the
-/// drive has not answered by `limit`. Nobody waits for a drive that
-/// answers later; a file it then shows to be empty is still removed.
+/// reason) ends there and is not read ([`RecordingEnd::GivenUp`]),
+/// unless it is still the empty file, which is removed
+/// ([`RecordingEnd::NeverBegun`]); any other is read ([`end_of`]), and
+/// is [`RecordingEnd::Unknown`] when the drive has not answered by
+/// `limit`. Nobody waits for a drive that answers later; a file it then
+/// shows to be empty is still removed, also one that was given up and
+/// reads [`RecordingEnd::GivenUp`] because nobody knew it was empty.
 pub fn settle_within(path: &Path, given_up: Option<String>, limit: Duration) -> RecordingEnd {
     let path = path.to_path_buf();
     match given_up {
-        Some(why) => {
-            // Only its name can still be given back, and whether the
-            // drive answered in time changes nothing of how it ended.
-            let _ = within(limit, move || discard_if_empty(&path));
-            RecordingEnd::GivenUp(why)
-        }
+        // Only its name can still be given back.
+        Some(why) => given_up_end(why, within(limit, move || discard_if_empty(&path))),
         None => answer_within(limit, move || {
             let end = end_of(&path);
             if end == RecordingEnd::Empty {
@@ -261,6 +271,20 @@ pub fn settle_within(path: &Path, given_up: Option<String>, limit: Duration) -> 
             }
             end
         }),
+    }
+}
+
+/// How a recording ended that ffmpeg gave up for the reason `why`, from
+/// what its drive answered when asked to give back a file that is still
+/// empty (`emptied`: whether it was one). Only the answer that the file
+/// held nothing makes it a recording that never began. A drive that did
+/// not answer leaves the recording given up: whether its file holds
+/// anything nobody knows, and the operator is not told that there is
+/// nothing to look for.
+fn given_up_end(why: String, emptied: Result<bool, NoAnswer>) -> RecordingEnd {
+    match emptied {
+        Ok(true) => RecordingEnd::NeverBegun(why),
+        Ok(false) | Err(_) => RecordingEnd::GivenUp(why),
     }
 }
 

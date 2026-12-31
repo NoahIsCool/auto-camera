@@ -428,6 +428,9 @@ pub fn output(
     if let Some(note) = &out.finish_note {
         ui.label(note);
     }
+    // The files of a show whose output stopped by itself, and how each
+    // ended.
+    super::recordings::show(ui, &out.recordings);
     if !idle || out.stats.is_some() {
         ui.label(RichText::new(destinations(out)).weak());
         ui.label(format!("{} frames pushed", out.frames_pushed));

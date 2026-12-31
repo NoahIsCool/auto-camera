@@ -203,11 +203,34 @@ held up closing its stream (the server had stopped answering), long after
 it had finished the file: the output then reads "finished", with "The
 recording is complete." and what became of ffmpeg under it. A recording
 that stopped in mid-show, as its alarm said then, is said again there:
-"The recording stopped during the show". When the output stopped by
-itself and was started again, the show is in several files, and only the
-last is read at the stop; a Stop while the app waits to start the output
-again reads "finished" at once and reads none. When the app is quit
-during a show, the same verdict goes to the log only.
+"The recording stopped during the show", or "Nothing was recorded" when
+no file is left of it.
+
+When the output stopped by itself, the show's recording is in a file that
+stops there, and in several files once the output was started again:
+nothing is recorded while the output is down. The Output panel then lists
+them under its state ("Recorded in 2 files, with a gap between them:"), a
+line a file with how it ended: "complete", "stops where the output
+stopped unexpectedly: its last moments may be missing", "being written"
+for the one that runs, "stopped during the show (the disk is full)" for
+one whose recording stopped while the stream went on. A file that needs a
+look is amber. A file that held nothing was removed and is not listed.
+Where the output ran without recording, because the recording was given
+up before its first byte or the output had to be started again without
+it, an amber line above the files says so: "A part of the show was not
+recorded (the disk is full)", or "Nothing of the show was recorded" when
+there is no file at all. From ten files on the oldest are counted in one
+line. The list stays
+until the next Start, also after a Stop that came while the app waited to
+start the output again (which reads "finished" at once, as there is no
+encoder to end); an Apply in Sources or Settings empties it, as it starts
+the engine anew. The log has a line for each listed file, with its
+folder, once how it ended is known, for a recording that stops in
+mid-show at that moment, and for each part that was not recorded (under
+the file's name where the log had named it as stopped in mid-show, and
+nothing was in it after all). When
+the app is quit during a show, the verdict and the list go to the log
+only.
 
 ## During a transition
 

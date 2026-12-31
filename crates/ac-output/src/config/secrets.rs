@@ -22,10 +22,13 @@
 //!
 //! [`redact_url`] renders a URL for display: scheme, host and app name,
 //! then one [`REDACTED`] for all that follows. [`redact`] hides the secrets
-//! of a URL in any text. Every line of ffmpeg's log and every error of a
-//! session goes through it before it reaches the app's log or the screen:
-//! ffmpeg prints the URL whole when it opens it, and a server's error text
-//! may repeat the key alone or with its path.
+//! of a URL in any text. Every line of ffmpeg's log goes through it as it
+//! is read, and what a session's error quotes of ffmpeg once more, before
+//! it reaches the app's log or the screen: ffmpeg prints the URL whole
+//! when it opens it, and a server's error text may repeat the key alone
+//! or with its path. It is for what ffmpeg wrote, not for the app's own
+//! sentences: those hold no secret, and a key that is one of their words
+//! would be struck from them (`rtmp://host/live/status`).
 //!
 //! # Keys and other secrets
 //!
@@ -42,7 +45,7 @@
 //!   the key ends, and the pieces of a query part between slashes. The
 //!   user info and its two parts are treated like one. A key is hidden
 //!   however ordinary it looks: in `rtmp://host/live/show` the key is
-//!   `show`, and no message may show it.
+//!   `show`, and nothing ffmpeg wrote may show it.
 //! * Every *other* secret (a segment between the app name and the key, a
 //!   query value, a query part without a name) is hidden wherever it
 //!   occurs only when it reads like a credential: [`LONG_SECRET`] or more
@@ -105,6 +108,12 @@
 //! * What stands in place of a secret shows none: [`REDACTED`], after a
 //!   query value's name where that was found with it, or for the whole URL
 //!   its rendering.
+//! * A [`REDACTED`] that is in the text already is left whole, so a text
+//!   may pass [`redact`] more than once (ffmpeg's lines are filtered as
+//!   they are read, and what a session's error quotes of them once more):
+//!   the second pass leaves every mark of the first whole. That is said
+//!   of the marks alone; the other words of the text are filtered again
+//!   as any text is.
 //! * A text without `://` cannot be split, so all of it is one secret.
 //!   [`validate_rtmp_url`](super::validate_rtmp_url) refuses such a URL, so
 //!   no session runs with one; this only keeps a mistyped field (a key
@@ -365,6 +374,15 @@ pub fn redact(text: &str, url: Option<&str>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
+        // What an earlier pass has hidden stays as it is. A mark is not
+        // ffmpeg's text: a key that is part of the mark's own word would
+        // be found in it, and the mark cut open around the find would
+        // show where in that word the key lies.
+        if text[at..].starts_with(REDACTED) {
+            out.push_str(REDACTED);
+            at += REDACTED.len();
+            continue;
+        }
         match needles.iter().find(|n| n.is_at(text, at)) {
             Some(needle) => {
                 out.push_str(&needle.put);

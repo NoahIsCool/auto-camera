@@ -105,6 +105,7 @@ impl OutputController {
             record_path: self.record_path.clone(),
             recording_failed: self.recording_failed.clone(),
             finish_note: self.finish_note.clone(),
+            recordings: self.parts.listed(),
             restart: self.restart_view(),
             stats: self
                 .encoder

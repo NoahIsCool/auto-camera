@@ -24,7 +24,9 @@
 //! at work when they are not. An output that streams also reports how the
 //! stream's connection stood while the output last ran, and how often it
 //! was lost and opened again (spec M14); one that stopped by itself and
-//! was started again says how often, and why last. With audio it also carries the
+//! was started again says how often, and why last, and every output that
+//! recorded lists the files its recording is in with how each ended,
+//! which is one file unless it was started again. With audio it also carries the
 //! program's loudness and peaks (spec M12), and each audio input's drift
 //! correction (spec C.3; drift corrections to 0.1 ppm).
 
@@ -351,8 +353,43 @@ pub struct OutputSummary {
     /// Why the output stopped before the newest of those restarts (the
     /// stream key redacted); `null` without one.
     pub restart_error: Option<String>,
+    /// The parts the run's recording is in, oldest first, each with how
+    /// it ended: one file, and one more for each restart that recorded.
+    /// Between two of them lies the time the output was down, which is
+    /// in neither. A part whose end reads `empty` left no file, and
+    /// names none: the output ran for that part of the run without a
+    /// recording.
+    pub recordings: Vec<RecordingSummary>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
+}
+
+/// One part of the run's recording in the summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordingSummary {
+    /// The file; `null` for a part that ended `empty`, which left
+    /// none. (The name such a part had is free for a later one, and a
+    /// part that began without its recording has only the name that was
+    /// asked for, under which as a rule the run's first file lies:
+    /// neither is a name to act on.)
+    pub path: Option<PathBuf>,
+    /// How it ended, in a word: `complete`; `cut` (it lacks the end a
+    /// finished recording has); `given_up` (ffmpeg gave the recording
+    /// up, during the run or as it finished, as when the disk fills);
+    /// `empty` (nothing was recorded, and no file is left: the
+    /// recording was given up before its first byte, the output ended
+    /// before it had written one, or it had to be started again
+    /// without the recording); `unchecked` (nobody read its
+    /// end: its drive did not answer, or the engine was done waiting
+    /// for the finish).
+    pub end: &'static str,
+    /// The output stopped by itself while this file was written: the
+    /// file stops there, and not where the run stopped the output. Not
+    /// said of a file whose recording had stopped before that, nor of a
+    /// part that left no file.
+    pub interrupted: bool,
+    /// How it ended in words, as the window and the log say it.
+    pub words: String,
 }
 
 /// The stream in the summary: its connection as the output last saw it

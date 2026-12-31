@@ -218,6 +218,55 @@ fn a_finish_that_had_to_stop_ffmpeg_warns_once_with_what_the_operator_is_told() 
 }
 
 #[test]
+fn each_file_of_the_recording_is_in_the_log_with_how_it_ended() {
+    use ac_engine::{PartEnd, RecordingPart};
+    use ac_output::RecordingEnd;
+    let part = |name: &str, end| RecordingPart {
+        path: PathBuf::from("/rec").join(name),
+        end,
+        lost: None,
+    };
+    let cut = "recording /rec/show.mp4: stops where the output stopped unexpectedly: its last \
+               moments may be missing";
+    let mut w = Watcher::default();
+    let mut snap = fixtures::snapshot();
+    w.observe(&snap);
+    snap.output.state = OutputState::Running;
+    snap.output.record_path = Some("/rec/show.mp4".into());
+    snap.output.recordings = [part("show.mp4", PartEnd::Open)].into();
+    assert_eq!(
+        texts(&w.observe(&snap)),
+        ["output running, recording /rec/show.mp4"]
+    );
+    // The encoder dies: the session has failed, its file is being read.
+    snap.output.state = OutputState::Failed("ffmpeg was killed or crashed".into());
+    snap.output.recordings = [part("show.mp4", PartEnd::Checking)].into();
+    assert_eq!(
+        texts(&w.observe(&snap)),
+        ["output failed: ffmpeg was killed or crashed"]
+    );
+    // How it ended comes without a change of the state: a warning.
+    let died = part("show.mp4", PartEnd::Interrupted(Some(RecordingEnd::Cut)));
+    snap.output.recordings = [died.clone()].into();
+    let notes = w.observe(&snap);
+    assert_eq!(texts(&notes), [cut]);
+    assert_eq!(at(&notes, Level::WARN), [cut]);
+    assert_eq!(texts(&w.observe(&snap)), [""; 0]);
+    // Started again and stopped by the operator: the state first, then
+    // the file that the Stop finished.
+    snap.output.state = OutputState::Finished;
+    snap.output.stats = None;
+    let stopped = part("show-2.mp4", PartEnd::Stopped(Some(RecordingEnd::Complete)));
+    snap.output.recordings = [died, stopped].into();
+    let notes = w.observe(&snap);
+    assert_eq!(
+        texts(&notes),
+        ["output finished", "recording /rec/show-2.mp4: complete"]
+    );
+    assert!(notes.iter().all(|(level, _)| *level == Level::INFO));
+}
+
+#[test]
 fn the_sound_delay_and_the_mute_are_in_the_log() {
     let stereo = ac_output::AudioFormat {
         sample_rate: 48_000,

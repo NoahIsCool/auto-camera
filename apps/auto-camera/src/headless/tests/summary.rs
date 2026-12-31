@@ -243,6 +243,180 @@ fn a_finish_that_had_to_stop_ffmpeg_is_in_the_summary_of_a_run_that_is_ok() {
 }
 
 #[test]
+fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
+    use ac_engine::{PartEnd, RecordingPart};
+    use ac_output::RecordingEnd as End;
+    let file = |n: usize, end: &PartEnd| RecordingPart {
+        path: format!("/rec/program-{n}.mp4").into(),
+        end: end.clone(),
+        lost: None,
+    };
+    let summary_of = |parts: Vec<RecordingPart>| {
+        let mut snap = (*preparing_snapshot()).clone();
+        snap.output = OutputView {
+            recordings: parts.into(),
+            ..streaming(OutputState::Finished, None)
+        };
+        let sampler = Sampler::default();
+        let s = summarize(
+            Path::new("x.toml"),
+            &options(1.0, Some("/rec/program.mp4".into())),
+            Instant::now(),
+            None,
+            Totals {
+                ticks: 0,
+                threads_joined: 0,
+                trace: None,
+                detections: None,
+            },
+            sampler.last.as_deref(),
+            Some(&snap),
+            &sampler,
+        );
+        serde_json::to_value(&s).unwrap()["output"]["recordings"].clone()
+    };
+    let summary = |ends: &[PartEnd]| {
+        let parts = ends.iter().enumerate().map(|(n, end)| file(n, end));
+        summary_of(parts.collect())
+    };
+    // A run that recorded nothing lists nothing.
+    assert_eq!(summary(&[]), serde_json::json!([]));
+    // A run whose output was started again: the file the encoder left
+    // when it died, and the one the run's own stop finished.
+    let v = summary(&[
+        PartEnd::Interrupted(Some(End::Cut)),
+        PartEnd::Stopped(Some(End::Complete)),
+    ]);
+    assert_eq!(
+        v,
+        serde_json::json!([
+            {
+                "path": "/rec/program-0.mp4",
+                "end": "cut",
+                "interrupted": true,
+                "words": "stops where the output stopped unexpectedly: its last moments may be missing",
+            },
+            {
+                "path": "/rec/program-1.mp4",
+                "end": "complete",
+                "interrupted": false,
+                "words": "complete",
+            },
+        ])
+    );
+    // Every end has its word, whoever ended the session.
+    let full = || End::GivenUp("the disk is full".into());
+    let gone = || End::Unknown("the file is no longer there".into());
+    let v = summary(&[
+        PartEnd::Open,
+        PartEnd::Checking,
+        PartEnd::Interrupted(Some(End::Complete)),
+        PartEnd::Stopped(Some(End::Cut)),
+        PartEnd::Stopped(Some(full())),
+        PartEnd::Interrupted(Some(full())),
+        PartEnd::Stopped(Some(gone())),
+        PartEnd::Interrupted(None),
+        PartEnd::Stopped(None),
+        PartEnd::Stopped(Some(End::Empty)),
+        PartEnd::Interrupted(Some(End::NeverBegun("the disk is full".into()))),
+    ]);
+    let read = |key: &str| -> Vec<serde_json::Value> {
+        let files = v.as_array().unwrap();
+        files.iter().map(|file| file[key].clone()).collect()
+    };
+    assert_eq!(
+        read("end"),
+        [
+            "unchecked",
+            "unchecked",
+            "complete",
+            "cut",
+            "given_up",
+            "given_up",
+            "unchecked",
+            "unchecked",
+            "unchecked",
+            "empty",
+            "empty",
+        ]
+    );
+    // The last two left no file, and so stop nowhere.
+    assert_eq!(
+        read("interrupted"),
+        [
+            false, true, true, false, false, true, false, true, false, false, false
+        ]
+    );
+    // Nor do they name one: every other part names its own.
+    let paths = read("path");
+    for (n, path) in paths.iter().enumerate().take(9) {
+        assert_eq!(*path, format!("/rec/program-{n}.mp4"));
+    }
+    assert_eq!(
+        paths[9..],
+        [serde_json::Value::Null, serde_json::Value::Null]
+    );
+    assert_eq!(read("words")[9], "nothing was recorded");
+    assert_eq!(read("words")[10], "nothing was recorded (the disk is full)");
+    assert_eq!(
+        read("words")[4],
+        "could not be finished (the disk is full): its end may be missing"
+    );
+    assert_eq!(
+        read("words")[5],
+        "stopped during the show (the disk is full)"
+    );
+    // A recording that stopped in mid-show is given up from then on,
+    // whatever became of its session, and does not stop where the
+    // output did.
+    let lost = |end: PartEnd| RecordingPart {
+        lost: Some("the disk is full".into()),
+        ..file(0, &end)
+    };
+    let v = summary_of(vec![
+        lost(PartEnd::Stopped(Some(full()))),
+        lost(PartEnd::Interrupted(Some(full()))),
+        lost(PartEnd::Interrupted(None)),
+        lost(PartEnd::Open),
+    ]);
+    for file in v.as_array().unwrap() {
+        assert_eq!(
+            *file,
+            serde_json::json!({
+                "path": "/rec/program-0.mp4",
+                "end": "given_up",
+                "interrupted": false,
+                "words": "stopped during the show (the disk is full)",
+            })
+        );
+    }
+    // One whose file then proved to hold nothing is empty, not given
+    // up: there is no file to look at.
+    let never = || End::NeverBegun("no space left".into());
+    let v = summary_of(vec![
+        lost(PartEnd::Interrupted(Some(never()))),
+        lost(PartEnd::Stopped(Some(never()))),
+        lost(PartEnd::Stopped(Some(End::Empty))),
+    ]);
+    let words = [
+        "nothing was recorded (no space left)",
+        "nothing was recorded (no space left)",
+        "nothing was recorded (the disk is full)",
+    ];
+    for (file, words) in v.as_array().unwrap().iter().zip(words) {
+        assert_eq!(
+            *file,
+            serde_json::json!({
+                "path": null,
+                "end": "empty",
+                "interrupted": false,
+                "words": words,
+            })
+        );
+    }
+}
+
+#[test]
 fn the_stream_reads_as_the_running_output_saw_it_with_the_sessions_counts() {
     use ac_output::{StreamHealth, StreamState};
     let health = |state, outages, reconnects, bitrate_kbps| StreamHealth {

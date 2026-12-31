@@ -18,16 +18,21 @@
 //! and leaves a process behind that says nothing and keeps the run's
 //! stderr open until the test releases it (or the stand-in is dropped),
 //! so that the end of its log never comes. Otherwise it writes `run <n>` into
-//! the recording the tee names, so that every run leaves a file of its own,
+//! the recording the tee names, so that every run leaves a file of its own
+//! (with a `dry` file it writes nothing to the recording, at its start or
+//! at its end, as an ffmpeg whose disk is full from the first byte),
 //! prints the `stderr` file if the test wrote one, and then reads its input
 //! away until either the input ends (a finish: it takes the time the
 //! `flush` file names, if any, ends the recording as ffmpeg ends one,
 //! notes the run in the `finished` file and exits with 0, or with the
 //! status that the `status` file names) or the test
 //! tells run `n` to die (the `die-<n>` file appears: it prints an error
-//! and exits with 3, as a crashed ffmpeg would). A run told to die before
-//! it starts dies at once. The test can also take the program away, so
-//! that no encoder starts until it is put back.
+//! and exits with 3, as a crashed ffmpeg would) or to end (the `end-<n>`
+//! file: it ends its recording as ffmpeg ends one and exits with 255
+//! without a word, as an ffmpeg does that was sent a signal of its own).
+//! A run told to die or to end before it starts does so at once. The test
+//! can also take the program away, so that no encoder starts until it is
+//! put back.
 //!
 //! What ends a recording is the index a fragmented MP4 ends with, here an
 //! empty one ([`WHOLE_END`]): it is what the encoder's finish reads the
@@ -67,6 +72,7 @@ if [ -e "$dir/late" ]; then (sleep 0.3; cat "$dir/late" >&2) & exit 234; fi
 if [ -e "$dir/held" ]; then sleep 60 & echo "$!" > "$dir/holder"; exit 234; fi
 for last; do :; done
 file=$(printf '%s' "$last" | sed -n "s/^'\[[^]]*\]file:\([^']*\)'.*/\1/p")
+[ -e "$dir/dry" ] && file=""
 [ -n "$file" ] && echo "run $n" > "$file"
 [ -e "$dir/stderr" ] && cat "$dir/stderr" >&2
 exec 3<&0
@@ -77,6 +83,12 @@ while kill -0 "$reader" 2> /dev/null; do
     echo '[error] fake ffmpeg died on purpose' >&2
     kill "$reader"
     exit 3
+  fi
+  if [ -e "$dir/end-$n" ]; then
+    kill "$reader"
+    [ -n "$file" ] &&
+      printf '\000\000\000\030mfra\000\000\000\020mfro\000\000\000\000\000\000\000\030' >> "$file"
+    exit 255
   fi
   sleep 0.02
 done
@@ -163,6 +175,13 @@ impl FakeFfmpeg {
         std::fs::write(self.dir.join(format!("die-{n}")), b"").unwrap();
     }
 
+    /// Tells run `n` to end by itself in order, now if it runs, else as
+    /// soon as it starts: it finishes its recording and exits with 255
+    /// without a word.
+    pub(crate) fn end_run(&self, n: u32) {
+        std::fs::write(self.dir.join(format!("end-{n}")), b"").unwrap();
+    }
+
     /// Waits until run `n` has started, for at most 20 s.
     pub(crate) fn await_run(&self, n: u32) {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -239,6 +258,17 @@ impl FakeFfmpeg {
             .arg(self.dir.join("ffmpeg"))
             .output()
             .is_ok_and(|out| out.status.success())
+    }
+
+    /// Makes every later run write nothing to its recording (`true`),
+    /// or write it again (`false`).
+    pub(crate) fn write_nothing(&self, dry: bool) {
+        let file = self.dir.join("dry");
+        if dry {
+            std::fs::write(file, b"").unwrap();
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     /// Makes every later run print `lines` on its stderr first.

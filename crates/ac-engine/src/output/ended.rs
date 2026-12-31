@@ -34,8 +34,17 @@
 //! as the reason, and neither is a pipe that broke because ffmpeg went;
 //! both are rules of the encoder's error record.
 //!
+//! ffmpeg prints the address it streams to, so what it wrote passes the
+//! stream key's filter, where it is read and once more here. The words
+//! around it are the engine's own and hold no secret, and the filter
+//! must not touch them: it hides a key wherever it occurs, and a key
+//! can be an everyday word. With `rtmp://host/live/status` a filter over
+//! the whole reason said that ffmpeg "exited with <redacted> 234".
+//!
 //! # Invariants
 //!
+//! * The key's filter is applied to what ffmpeg wrote and to nothing
+//!   else of a reason.
 //! * Only a `Running` session is watched, and it fails at most once for
 //!   its encoder: the poll that fails it hands the encoder to a finish.
 //! * The polls are counted anew for every encoder (`launch`).
@@ -43,6 +52,7 @@
 
 use std::time::Duration;
 
+use ac_output::config::redact;
 use ac_output::{EncoderStats, ProgramEncoder};
 
 use super::OutputController;
@@ -57,6 +67,16 @@ pub(super) const LAST_WORDS: Duration = Duration::from_secs(2);
 const KILLED: &str = "ffmpeg was killed or crashed";
 
 impl OutputController {
+    /// Marks the file of the session as interrupted when its encoder's
+    /// ffmpeg is gone already. Whoever ends the session now, a Stop or
+    /// a shutdown, did not end that file: it stops where ffmpeg went.
+    pub(super) fn mark_if_gone(&mut self) {
+        let gone = |encoder: &ProgramEncoder| !encoder.stats().ffmpeg_alive;
+        if self.encoder.as_ref().is_some_and(gone) {
+            self.parts.interrupted(self.session);
+        }
+    }
+
     /// Notices that the running encoder's ffmpeg has exited by itself:
     /// the session failed, and its encoder is finished (reaped) in the
     /// background. It is acted on once ffmpeg's log has been read to its
@@ -76,9 +96,12 @@ impl OutputController {
         if !stats.errors_final && self.dead_polls <= self.ticks_in(LAST_WORDS) {
             return;
         }
-        self.session_failed(&why(&stats));
+        let why = why(&stats, self.rtmp_url.as_deref());
+        self.session_failed(&why);
         // What the view shows until the finish reports the final ones.
         self.last_stats = Some(stats);
+        // Its file is written no more; the finish reads how it ends.
+        self.parts.interrupted(self.session);
         self.finish_in_background();
     }
 }
@@ -87,12 +110,18 @@ impl OutputController {
 /// of it: what it wrote as it ended, the cause first, when it exited
 /// with a status; that it was killed or crashed when a signal ended it,
 /// with what it wrote as it ended after that; and its exit status alone
-/// when it wrote nothing.
-fn why(stats: &EncoderStats) -> String {
-    match (stats.exit_code, stats.ended_on()) {
+/// when it wrote nothing. What it wrote is shown with the secrets of
+/// `url`, where the session streams to, hidden; the words around it are
+/// left as they are (see the module docs).
+fn why(stats: &EncoderStats, url: Option<&str>) -> String {
+    let lines = stats.ended_on().map(|lines| redact(&lines, url));
+    match (stats.exit_code, lines) {
         (Some(_), Some(lines)) => lines,
         (Some(code), None) => format!("ffmpeg exited with status {code} without saying why"),
         (None, Some(lines)) => format!("{KILLED}; its last errors: {lines}"),
         (None, None) => KILLED.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -131,7 +131,7 @@ pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
                 }
             }
             if let Some(slave) = recording_slave
-                && let Some(why) = recording::failure(&parsed, slave)
+                && let Some(why) = recording::failure(&parsed, slave, rtmp_url.as_deref())
             {
                 shared.record_recording_failure(why);
             }

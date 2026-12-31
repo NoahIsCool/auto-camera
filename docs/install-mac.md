@@ -190,11 +190,14 @@ detector to be ready.
   show**: Auto Camera starts the output again after a short wait and keeps
   trying, and the Output panel says so; Stop ends it. The recording goes
   on in a new file beside the first (`show-2.mp4`), and what was recorded
-  before plays.
+  before plays; the time the output was down is in neither. The Output
+  panel lists the files and says how each ended.
 - **"Recording stopped"** in the alarms, and REC FAILED in the header,
   while the stream goes on: the alarm says why (the disk is full, the
   drive was unplugged). The stream is not touched; free some space or
-  choose another recording file before the next start.
+  choose another recording file before the next start. It is the same
+  when the output stopped by itself and could only be started again
+  without the recording.
 - **After Stop the Output panel says something about the recording**:
   the app reads the end of the file after every stop. "The recording is
   complete" needs nothing from you: the file is whole, though ffmpeg did
@@ -205,7 +208,11 @@ detector to be ready.
   before plays. "Could not be checked" means the file could not be read
   just then (it was moved, or its drive did not answer): play its end to
   see whether it is all there. "Stopped during the show" repeats the
-  "Recording stopped" alarm of the show.
+  "Recording stopped" alarm of the show: the file holds the show up to
+  there. "Nothing was recorded" says that there is no such file: the
+  recording stopped before anything was written. It says "since the
+  output was last started again" when there is a file from before
+  that, which is listed under it.
 - **"Error compiling model"** when OWLv2 loads: a first compile was
   interrupted. Delete `models/owlv2-split-onnx/coreml-cache` and start
   again.

@@ -151,10 +151,14 @@ fn reserve_within(wanted: &Path, last: u32) -> Result<PathBuf, OutputError> {
 /// Removes the recording at `path` if it is still the empty file
 /// [`reserve`] made: nothing was recorded, so the name is given back. A
 /// file with anything in it, and anything that is not a file, stays.
-pub fn discard_if_empty(path: &Path) {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+/// True when the file was found empty, whether or not it could then be
+/// removed: it holds nothing of a show either way.
+pub fn discard_if_empty(path: &Path) -> bool {
+    let empty = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0);
+    if empty {
         let _ = std::fs::remove_file(path);
     }
+    empty
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ fn ones(format: AudioFormat, frames: usize) -> AudioBlock {
 }
 
 /// A program frame of the test settings' size.
-fn picture(seq: u64) -> VideoFrame {
+pub(super) fn picture(seq: u64) -> VideoFrame {
     let data: Arc<[u8]> = vec![0u8; 64 * 36 * 4].into();
     VideoFrame::new(
         SourceId("program".into()),

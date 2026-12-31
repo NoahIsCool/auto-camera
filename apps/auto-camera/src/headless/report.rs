@@ -18,16 +18,16 @@ use std::path::Path;
 use std::time::Instant;
 
 use ac_director::{ContentProfile, DirectorMode};
-use ac_engine::EngineSnapshot;
-use ac_output::{StreamHealth, StreamState};
+use ac_engine::{EngineSnapshot, PartEnd, RecordingPart};
+use ac_output::{RecordingEnd, StreamHealth, StreamState};
 
 use super::audio_inputs::audio_input_summaries;
 use super::sampler::{CropRange, Sampler};
 use super::sidecar::sidecar_summary;
 use super::{
     DetectionsSummary, DirectorSummary, HeadlessOptions, LoudnessSummary, MatchSummary,
-    OutputSummary, ProgramSummary, QuerySummary, RetiredSummary, ShotSummary, SourceSummary,
-    StreamSummary, SubjectSummary, Summary, TimingSummary, TraceSummary,
+    OutputSummary, ProgramSummary, QuerySummary, RecordingSummary, RetiredSummary, ShotSummary,
+    SourceSummary, StreamSummary, SubjectSummary, Summary, TimingSummary, TraceSummary,
 };
 
 /// Counters from the engine report and the trace writer.
@@ -236,6 +236,7 @@ pub(super) fn summarize(
             finish_note: o.finish_note.clone(),
             restarts: sampler.restarts,
             restart_error: sampler.restart_error.clone(),
+            recordings: o.recordings.iter().map(recording_summary).collect(),
             stream: stream_summary(sampler.stream, o.stats.as_ref().and_then(|st| st.stream)),
         }
     });
@@ -276,6 +277,37 @@ pub(super) fn summarize(
         render_issues: end.map(|s| s.render_issues.clone()).unwrap_or_default(),
         sidecar: sidecar_summary(last, end),
         audio_inputs: audio_input_summaries(end),
+    }
+}
+
+/// One part of the recording in the summary: its end in a word
+/// ([`RecordingSummary::end`]) and in the engine's words. Every end has
+/// a word, also those the list of an engine that has shut down never
+/// holds: a file still written or checked reads as unchecked.
+fn recording_summary(part: &RecordingPart) -> RecordingSummary {
+    let end = match &part.end {
+        // Nothing was recorded and no file is left, whatever was known
+        // of the recording while its session ran.
+        _ if !part.has_file() => "empty",
+        // The recording stopped in mid-show, whatever its session's
+        // end reads.
+        _ if part.lost.is_some() => "given_up",
+        PartEnd::Open | PartEnd::Checking => "unchecked",
+        PartEnd::Stopped(read) | PartEnd::Interrupted(read) => match read {
+            Some(RecordingEnd::Complete) => "complete",
+            Some(RecordingEnd::Cut) => "cut",
+            Some(RecordingEnd::GivenUp(_)) => "given_up",
+            // Parts without a file, which were said above.
+            Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_)) => "empty",
+            Some(RecordingEnd::Unknown(_)) | None => "unchecked",
+        },
+    };
+    RecordingSummary {
+        // A part without a file names none: see the field's docs.
+        path: part.has_file().then(|| part.path.clone()),
+        end,
+        interrupted: part.is_interrupted(),
+        words: part.how(),
     }
 }
 

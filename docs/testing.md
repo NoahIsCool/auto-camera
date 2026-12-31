@@ -142,10 +142,12 @@ It measures both outputs with ffprobe: H.264 at the configured size and
 30 fps, AAC, a frame for every 1/30 s, a clean decode, and every beep
 within EBU R37's window of its flash (sound at most 40 ms early, 60 ms
 late) with less than a frame of drift, each widened by what the
-machine's own late sleeps can cost (above). Three more runs kill the
-encoder mid-show, send `SIGTERM` to the app, and send `SIGINT` to the
-app's whole process group, as a terminal's Ctrl-C does. Never a real
-ingest.
+machine's own late sleeps can cost (above). Four more runs kill the
+encoder mid-show, tell it to end (`SIGTERM`, which makes ffmpeg finish
+its file), send `SIGTERM` to the app, and send `SIGINT` to the app's
+whole process group, as a terminal's Ctrl-C does. The first two also
+hold the summary and the log to both files of the show and to how each
+ended. Never a real ingest.
 
 ## The window
 
@@ -166,17 +168,17 @@ AC_REQUIRE_X11=1 cargo test -p auto-camera --test x11_window
 
 ## Fuzzing
 
-`fuzz/` holds cargo-fuzz targets for everything that parses outside
-input: studio and show files (TOML and JSON; a studio that parses is
-validated, a show is laid over a studio and must come back from a save as
-the same config), the sidecar's wire protocol (with a decode, encode,
-decode round trip), detection logs and tick traces, the replay scorer from
-its two files to its report (which must read back as itself and pass
-against itself), the evaluation's label, threshold, report and MOT files,
-every reader of ffmpeg's output (log lines, progress, recording and stream
-failures, frame rates, device listings), ffprobe's JSON and the camera
-report, and prompts. None may panic, hang or use more than 2 GB on any
-input.
+`fuzz/` holds cargo-fuzz targets for everything that parses outside input:
+studio and show files (TOML and JSON; a studio that parses is validated, a
+show is laid over a studio and must come back from a save as the same
+config), the sidecar's wire protocol (with a decode, encode, decode round
+trip), detection logs and tick traces, the replay scorer from its two
+files to its report (which must read back as itself and pass against
+itself), the evaluation's label, threshold, report and MOT files, every
+reader of ffmpeg's output (log lines, progress, recording and stream
+failures with the stream key's filter, frame rates, device listings),
+ffprobe's JSON and the camera report, and prompts. None may panic, hang or
+use more than 2 GB on any input.
 
 ```sh
 cargo install cargo-fuzz

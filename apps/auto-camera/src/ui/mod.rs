@@ -32,7 +32,9 @@
 //! studio clock, and [`controls`] the switcher's transition block. The
 //! program's sound is [`sound`]: the header's Mute button, and on the
 //! output card the sound offset in words above the loudness meter
-//! ([`meter`]).
+//! ([`meter`]). The output card also lists the files of a show whose
+//! output stopped by itself, with how each ended, and says when a part
+//! of the show is in no file ([`recordings`]).
 //!
 //! The window opens on [`shell`], which shows the source picker
 //! ([`picker`]) when there is no studio file yet and over a running studio
@@ -92,6 +94,7 @@ mod output_form;
 mod panels;
 mod picker;
 mod query_form;
+mod recordings;
 mod save;
 mod settings;
 mod shell;

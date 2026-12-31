@@ -244,6 +244,50 @@ fn a_finish_that_had_to_stop_ffmpeg_is_said_on_the_output_card() {
 }
 
 #[test]
+fn the_files_of_a_show_that_was_started_again_are_listed_on_the_output_card() {
+    use ac_engine::{PartEnd, RecordingPart};
+    use ac_output::RecordingEnd;
+    let part = |name: &str, end| RecordingPart {
+        path: std::path::Path::new("/Volumes/Shows").join(name),
+        end,
+        lost: None,
+    };
+    let cut =
+        "show.mp4: stops where the output stopped unexpectedly: its last moments may be missing";
+    let heading = "Recorded in 2 files, with a gap between them:";
+    let mut snap = snapshot();
+    snap.output.state = OutputState::Running;
+    // One file that is being written: the card says so already.
+    snap.output.recordings = [part("show.mp4", PartEnd::Open)].into();
+    let mut h = window(snap.clone());
+    h.run();
+    assert!(h.query_by_label("show.mp4: being written").is_none());
+    // The output stopped by itself and runs again, in the next file.
+    snap.output.recordings = [
+        part("show.mp4", PartEnd::Interrupted(Some(RecordingEnd::Cut))),
+        part("show-2.mp4", PartEnd::Open),
+    ]
+    .into();
+    h.state_mut().snap = snap.clone();
+    h.run();
+    for line in [heading, cut, "show-2.mp4: being written"] {
+        assert_eq!(h.get_by_label(line).accesskit_node().role(), Role::Label);
+    }
+    // The list stays after the Stop, with how the last file ended.
+    snap.output.state = OutputState::Finished;
+    snap.output.recordings = [
+        part("show.mp4", PartEnd::Interrupted(Some(RecordingEnd::Cut))),
+        part("show-2.mp4", PartEnd::Stopped(Some(RecordingEnd::Complete))),
+    ]
+    .into();
+    h.state_mut().snap = snap;
+    h.run();
+    h.get_by_label(cut);
+    h.get_by_label("show-2.mp4: complete");
+    assert_eq!(sent(&mut h), []);
+}
+
+#[test]
 fn a_dropped_take_raises_one_notice_until_it_expires() {
     let mut h = window(snapshot());
     let wide = h.state().snap.shots[0].id.clone();

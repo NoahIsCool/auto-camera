@@ -6,19 +6,22 @@
 //! in each state a panic can find it in. The last snapshot must then say
 //! that the engine stopped and promise nothing: the engine thread and the
 //! output controller it owned are gone, so no restart and no keep-awake
-//! hold is to come. What the operator reads of it is checked through the
-//! alarm model.
+//! hold is to come, and no file of the recording is still written or
+//! read. What the operator reads of it is checked through the alarm
+//! model.
 
 use std::path::PathBuf;
 
 use ac_core::SourceId;
 use ac_media::SourceInfo;
+use ac_output::RecordingEnd;
 use ac_sources::SourceConfig;
 
 use super::*;
 use crate::alarms::{AlarmCause, Alarms};
 use crate::config::StudioConfig;
 use crate::core::EngineCore;
+use crate::output::parts::{PartEnd, RecordingPart};
 use crate::snapshot::{OutputRestart, OutputView};
 
 /// Why the fixture's output stopped before the engine died.
@@ -164,6 +167,66 @@ fn a_lost_hold_is_not_taken_again_by_a_dead_engine() {
             "from {held:?}"
         );
     }
+}
+
+#[test]
+fn no_file_is_left_being_written_or_checked_by_a_dead_engine() {
+    let part = |name: &str, end| RecordingPart {
+        path: PathBuf::from("/shows").join(name),
+        end,
+        lost: None,
+    };
+    let whole = part("show.mp4", PartEnd::Stopped(Some(RecordingEnd::Complete)));
+    let cut = part("show-2.mp4", PartEnd::Interrupted(Some(RecordingEnd::Cut)));
+    // The engine died in the show's fourth file, while the third was
+    // still being read.
+    let live = OutputView {
+        state: OutputState::Running,
+        recordings: [
+            whole.clone(),
+            cut.clone(),
+            part("show-3.mp4", PartEnd::Checking),
+            part("show-4.mp4", PartEnd::Open),
+        ]
+        .into(),
+        ..OutputView::default()
+    };
+    let last = last_words(live);
+    // What was read stays as it was read. Of the other two nothing more
+    // will be learned: the window says so for as long as it stays open,
+    // and the log gets its line for each, a closed file's.
+    assert_eq!(
+        *last.output.recordings,
+        [
+            whole,
+            cut,
+            part("show-3.mp4", PartEnd::Interrupted(None)),
+            part("show-4.mp4", PartEnd::Interrupted(None)),
+        ]
+    );
+    assert!(last.output.recordings.iter().all(|p| p.end.is_closed()));
+    assert_eq!(
+        last.output.recordings[3].in_words(),
+        "show-4.mp4: stops where the output stopped unexpectedly and could not be checked: \
+         its last moments may be missing"
+    );
+    // An output that was not live has its list patched the same way: a
+    // file may still have been read when the thread died.
+    let after = OutputView {
+        state: OutputState::Finished,
+        recordings: [part("show.mp4", PartEnd::Checking)].into(),
+        ..OutputView::default()
+    };
+    assert_eq!(
+        *last_words(after).output.recordings,
+        [part("show.mp4", PartEnd::Interrupted(None))]
+    );
+    assert!(
+        last_words(OutputView::default())
+            .output
+            .recordings
+            .is_empty()
+    );
 }
 
 #[test]
