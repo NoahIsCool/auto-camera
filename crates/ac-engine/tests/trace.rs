@@ -93,6 +93,16 @@ impl Clock for JumpClock {
     }
 }
 
+/// The clock's jump in ticks: five seconds at thirty ticks a second.
+const JUMP: u64 = 150;
+
+/// The fewest ticks skipped by the tick that sees the jump. The schedule
+/// skips the whole periods the clock is past its next tick, and that tick
+/// can have been due a period and a half after the last reading before
+/// the jump: a period after the tick before it, and the half period that
+/// a phase shift adds.
+const JUMP_AT_LEAST: u64 = JUMP - 2;
+
 #[test]
 fn skipped_ticks_are_marked_on_the_tick_after_them() {
     let clock = Arc::new(JumpClock {
@@ -100,6 +110,8 @@ fn skipped_ticks_are_marked_on_the_tick_after_them() {
         jumped: AtomicBool::new(false),
     });
     let (tx, rx) = sync_channel(ROOM);
+    // The engine's first tick is due no earlier than this reading.
+    let started = clock.now();
     let engine = Engine::start_with(
         studio(1),
         EngineOptions {
@@ -111,24 +123,67 @@ fn skipped_ticks_are_marked_on_the_tick_after_them() {
     .unwrap();
     let h = engine.handle();
     h.wait_until(WAIT, |s| s.tick >= 10).unwrap();
+    // Which tick sees the jump is a matter of threads, but it is one of
+    // a few that this thread can name. A tick shown before the jump read
+    // the clock before it. Of the ticks not yet shown at a look after the
+    // jump, the first may have read the clock before it and the second
+    // has not. So the engine is watched from here until that second tick
+    // is shown, and the clock is read whenever more ticks are: each of
+    // them read the clock before that reading.
+    let shown = h.snapshot().tick;
     clock.jumped.store(true, Ordering::SeqCst);
-    let at = h.snapshot().tick;
-    let report = run_ticks(engine, at + 10);
+    let mut seen = Vec::new();
+    let mut last = None;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let tick = h.snapshot().tick;
+        seen.resize((tick - shown) as usize, clock.now());
+        if tick >= *last.get_or_insert(tick + 2) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the engine ticks");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let report = run_ticks(engine, shown + seen.len() as u64 + 10);
     let records = drain(&rx);
     assert_eq!(records.len() as u64, report.ticks);
-    // A loaded machine may skip a few ticks of its own; the jump skips
-    // many more.
-    let after: Vec<&TraceRecord> = records.iter().filter(|r| r.skipped >= 100).collect();
-    assert_eq!(after.len(), 1, "one jump, one record after it");
-    let r = after[0];
-    // About five seconds at 30 ticks a second.
-    assert!(r.skipped <= 160, "{}", r.skipped);
-    let before = &records[(r.tick - 2) as usize];
-    assert_eq!(before.tick + 1, r.tick, "skipped ticks have no record");
-    // Media time went on over the skipped ticks: tick n is n periods in.
+    let ticks: Vec<u64> = records.iter().map(|r| r.tick).collect();
+    assert_eq!(
+        ticks,
+        (1..=report.ticks).collect::<Vec<u64>>(),
+        "skipped ticks have no record"
+    );
+    // Media time went on over every skipped tick, the jump's and any that
+    // a busy machine skipped of its own: a tick is a period after the tick
+    // before it, and a period more for each tick skipped between the two.
     let period = Duration::from_secs_f64(1.0 / 30.0);
-    let gap = u32::try_from(r.skipped + 1).unwrap();
-    assert_eq!(r.pts - before.pts, period * gap);
+    for pair in records.windows(2) {
+        let gap = u32::try_from(pair[1].skipped + 1).unwrap();
+        let passed = pair[1].pts - pair[0].pts;
+        assert_eq!(passed, period * gap, "tick {}", pair[1].tick);
+    }
+    // One of the ticks watched took the jump whole.
+    let watched = &records[shown as usize..shown as usize + seen.len()];
+    let skips: Vec<u64> = watched.iter().map(|r| r.skipped).collect();
+    assert!(skips.iter().any(|&s| s >= JUMP_AT_LEAST), "{skips:?}");
+    // And it skipped no more than the clock had gone. No tick is due
+    // before the clock has gone the tick's media time since the engine
+    // started, so none of them is ahead of the clock as this thread read
+    // it once the tick was shown. That holds the count to the jump on a
+    // machine that keeps time, within a tick or two, and follows the
+    // machine on one that does not: an engine that is behind when the
+    // clock jumps skips that as well, and beside sixteen busy loops on
+    // this fast clock it was a second behind (181 ticks skipped, where
+    // this test once allowed 160 on any machine).
+    for (record, &seen) in watched.iter().zip(&seen) {
+        let gone = seen - started;
+        assert!(
+            record.pts <= gone,
+            "tick {} is at {:?} and the clock had gone {gone:?}: {skips:?}",
+            record.tick,
+            record.pts
+        );
+    }
     let skipped: u64 = records.iter().map(|r| r.skipped).sum();
     assert_eq!(skipped, report.final_snapshot.timing.skipped_ticks);
 }

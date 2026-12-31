@@ -36,6 +36,13 @@
 //! show is in step again after a stall is counted to the sample by the
 //! engine's own tests, on a clock they control.
 //!
+//! One thing the app cannot count is a machine whose sleeps end late: a
+//! file source then hands out its pictures and its sound late, and to the
+//! engine that is simply when they came. The test measures it by itself
+//! while each show runs ([`timer`]) and widens every window by what it
+//! can cost ([`Load::slop`]): a few milliseconds on a quiet machine,
+//! whose worst sleep of a show ends 0.4 to 3 ms late.
+//!
 //! Never a real ingest: the receiver is an ffmpeg on a loopback port this
 //! test chose. The tests need ffmpeg and ffprobe and skip without them
 //! unless `AC_REQUIRE_FFMPEG` is set. They run one at a time (each is a
@@ -45,6 +52,8 @@
 
 #[path = "end_to_end/media.rs"]
 mod media;
+#[path = "end_to_end/timer.rs"]
+mod timer;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -76,7 +85,8 @@ const LAG_LIMIT_MS: f64 = 1000.0;
 /// One show at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// What a run's own counters say of the CPU the show got.
+/// What a run's own counters, and the test's probe of the machine's
+/// timer, say of the CPU and the time the show got.
 #[derive(Debug, Clone, Copy)]
 struct Load {
     /// Ticks the engine started more than half a frame late, and ticks it
@@ -84,17 +94,22 @@ struct Load {
     late_ticks: u64,
     /// Frames the encoder's queue dropped, each repaid with a repeat.
     frames_dropped: u64,
+    /// How late a sleep ended on this machine while the show ran, at the
+    /// worst, in ms ([`timer`]).
+    timer_late_ms: f64,
 }
 
 impl Load {
-    /// The load of the run that printed `summary`. A count the summary
-    /// lacks reads as none, which keeps the claims exact.
+    /// The load of the run that printed `summary`, which must be the
+    /// latest show started. A count the summary lacks reads as none, which
+    /// keeps the claims exact.
     fn of(summary: &serde_json::Value) -> Self {
         let count = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
         let timing = &summary["timing"];
         Self {
             late_ticks: count(&timing["late_ticks"]) + count(&timing["skipped_ticks"]),
             frames_dropped: count(&summary["output"]["frames_dropped"]),
+            timer_late_ms: timer::worst_ms(),
         }
     }
 
@@ -103,23 +118,63 @@ impl Load {
         self.late_ticks > 0
     }
 
+    /// The whole frames a picture can slip for the lateness of this
+    /// machine's sleeps. The engine keeps its ticks half a frame clear of
+    /// the source's frames (`ac_engine::schedule`). Sleeps that end up to
+    /// `x` late hand out a picture up to `x` late and leave the engine up
+    /// to `x` less sure of where the frames fall: nothing slips while
+    /// twice `x` is within that half frame, and beyond it one frame for
+    /// each frame's length or part of one.
+    fn slips(&self) -> f64 {
+        let frame = 1000.0 / FPS;
+        ((2.0 * self.timer_late_ms - frame / 2.0) / frame)
+            .ceil()
+            .max(0.0)
+    }
+
+    /// How far a beep may be from its place, either way, for the lateness
+    /// of this machine's sleeps alone, in ms ([`timer`]). A picture handed
+    /// out late puts its sound early by as much. A session begun on sound
+    /// that was handed out late keeps it late, and a source's sound waits
+    /// for a sleep of its own and for the picture it goes with, each of
+    /// which may end late: twice the lateness. The frames the picture can
+    /// slip come on top ([`Load::slips`]).
+    fn slop(&self) -> f64 {
+        2.0 * self.timer_late_ms + self.slips() * 1000.0 / FPS
+    }
+
+    /// EBU R37 as this machine can keep it: how far before and after its
+    /// flash a beep may come when its tick ran on time, in ms.
+    fn in_step(&self) -> (f64, f64) {
+        let slop = self.slop();
+        (MAX_AUDIO_EARLY_MS + slop, MAX_AUDIO_LATE_MS + slop)
+    }
+
     /// How far before and after its flash a beep may come, in ms. With
-    /// every tick on time that is EBU R37. A tick run late shows the
-    /// source's newest picture with the sound of its due time, so the
+    /// every tick on time that is [`Load::in_step`]. A tick run late shows
+    /// the source's newest picture with the sound of its due time, so the
     /// sound may be later by the engine's lag, up to its limit. Earlier it
     /// comes only by the frames that waited in the encoder's queue when it
     /// dropped, which come out later by the repeats owed, at most one for
     /// each frame dropped. (A session begun just after a late tick is not
     /// early: the pacer is told, `ac_engine::audio`.)
     fn window(&self) -> (f64, f64) {
+        let (early, late) = self.in_step();
         if !self.starved() {
-            return (MAX_AUDIO_EARLY_MS, MAX_AUDIO_LATE_MS);
+            return (early, late);
         }
         let repeats_ms = self.frames_dropped as f64 * 1000.0 / FPS;
-        (
-            MAX_AUDIO_EARLY_MS + repeats_ms,
-            MAX_AUDIO_LATE_MS + LAG_LIMIT_MS,
-        )
+        (early + repeats_ms, late + LAG_LIMIT_MS)
+    }
+
+    /// The most two beeps of one file may differ by before it is drift, in
+    /// ms: the one frame the engine may move the picture by on purpose,
+    /// and the lateness of this machine's sleeps at each of the two.
+    /// `None` for a run that cannot be held to it: one with a tick run
+    /// late, or on a machine whose sleeps let the picture slip a frame.
+    fn drift_limit(&self) -> Option<f64> {
+        let kept_time = !self.starved() && self.slips() == 0.0;
+        kept_time.then(|| 1000.0 / FPS + ONSET_ERROR_MS + 2.0 * self.timer_late_ms)
     }
 
     /// Checks the encoder's frame counts in the summary's `output`: no
@@ -230,6 +285,8 @@ fn start(show: &Show, seconds: u32) -> App {
 /// [`start`], the app running `ffmpeg` for its decoders and its encoder
 /// when one is given (`AC_FFMPEG`).
 fn start_with(show: &Show, seconds: u32, ffmpeg: Option<&Path>) -> App {
+    // From here on the machine's timer is watched for this show.
+    timer::begin();
     let mut app = Command::new(APP);
     if let Some(ffmpeg) = ffmpeg {
         app.env("AC_FFMPEG", ffmpeg);
@@ -365,6 +422,7 @@ fn check_file_at(path: &Path, min_s: f64, delay_ms: f64, load: &Load) -> Measure
         offsets.len()
     );
     let (early, late) = load.window();
+    let (lead, lag) = load.in_step();
     let mut outside = 0;
     for &o in &offsets {
         assert!(
@@ -372,18 +430,18 @@ fn check_file_at(path: &Path, min_s: f64, delay_ms: f64, load: &Load) -> Measure
             "{name}: sound {o:.1} ms off the picture, with a delay of {delay_ms} ms set \
              (-{early:.0} to +{late:.0} around it; EBU R37 is -40 to +60, {load:?}): {offsets:?}"
         );
-        let in_step = (-MAX_AUDIO_EARLY_MS..=MAX_AUDIO_LATE_MS).contains(&(o - delay_ms));
+        let in_step = (-lead..=lag).contains(&(o - delay_ms));
         outside += u64::from(!in_step);
     }
-    // Only a tick run late puts a beep outside EBU R37, so there are no
-    // more of those than of such ticks: a show a few ticks of which were
-    // late is still in step at nearly every beep, and one that is out of
-    // step throughout is caught.
+    // Only a tick run late puts a beep outside EBU R37 as this machine
+    // can keep it (`Load::in_step`), so there are no more of those than
+    // of such ticks: a show a few ticks of which were late is still in
+    // step at nearly every beep, and one that is out of step throughout
+    // is caught.
     assert!(
         outside <= load.late_ticks,
-        "{name}: {outside} beeps outside EBU R37 (-40 to +60 around a delay of {delay_ms} ms) \
-         with {} ticks late: {offsets:?}",
-        load.late_ticks
+        "{name}: {outside} beeps outside EBU R37 as this machine can keep it (-{lead:.0} to \
+         +{lag:.0} around a delay of {delay_ms} ms, {load:?}): {offsets:?}"
     );
     // The sound is a stream and keeps its place to the sample. The picture
     // is the source's newest at each tick, and the engine may move its
@@ -392,16 +450,20 @@ fn check_file_at(path: &Path, min_s: f64, delay_ms: f64, load: &Load) -> Measure
     // both (`ac_engine::schedule`). So the picture is at most half a frame
     // newer against the sound, which a flash shows as one whole frame.
     // More than that between two beeps of one file is drift, unless the
-    // engine ran late at one of them (the window above bounds that).
+    // engine ran late at one of them (the window above bounds that) or
+    // the machine's sleeps ended late enough for the picture to slip a
+    // frame (`Load::drift_limit`).
     let spread = offsets.iter().copied().fold(f64::MIN, f64::max)
         - offsets.iter().copied().fold(f64::MAX, f64::min);
     assert!(
-        load.starved() || spread <= 1000.0 / FPS + ONSET_ERROR_MS,
-        "{name}: the sync drifts by {spread:.1} ms: {offsets:?}"
+        load.drift_limit().is_none_or(|limit| spread <= limit),
+        "{name}: the sync drifts by {spread:.1} ms ({load:?}): {offsets:?}"
     );
     eprintln!(
-        "{name}: {} frames over {span:.2} s, sound minus picture {offsets:.1?} ms",
-        times.len()
+        "{name}: {} frames over {span:.2} s, sound minus picture {offsets:.1?} ms \
+         (sleeps up to {:.1} ms late)",
+        times.len(),
+        load.timer_late_ms
     );
     Measured { times, offsets }
 }

@@ -182,26 +182,34 @@ fn a_slow_answer_within_its_deadline_is_kept_and_one_beyond_fails_only_its_reque
 
 #[test]
 fn every_slow_pass_is_waited_for_and_none_restarts_the_sidecar() {
-    // Each pass takes 250 ms against a 100 ms deadline, again and again:
+    // Each pass takes 800 ms against a 100 ms deadline, again and again:
     // no answer is ever in time, and the process is never killed for it.
-    let mut host = host("slow", &["--delay-ms", "250"]);
+    // The request after a missed deadline is made at once and has the
+    // pass's other 700 ms to find the sidecar busy in, on a loaded machine
+    // too; and three passes are waited for, however long they take. (A
+    // loop that ran for a second and a half over passes of 250 ms saw
+    // four deadlines missed and the sidecar busy twice on a hosted macOS
+    // runner: its sleeps ended after the passes.)
+    let mut host = host("slow", &["--delay-ms", "800"]);
     let pid = ready_pid(&mut host);
     let (mut timeouts, mut busy) = (0, 0);
-    let started = Instant::now();
+    let deadline = Instant::now() + 6 * PROMPT;
     let mut seq = 0;
-    while started.elapsed() < Duration::from_millis(1500) {
+    while timeouts < 3 || busy < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "{timeouts} timeouts, {busy} busy"
+        );
         seq += 1;
         match host.detect(request(seq, &["a person"], 0.5), Duration::from_millis(100)) {
             Err(HostError::Timeout { .. }) => timeouts += 1,
-            Err(HostError::Busy { .. }) => busy += 1,
+            Err(HostError::Busy { .. }) => {
+                busy += 1;
+                thread::sleep(Duration::from_millis(40));
+            }
             other => panic!("{other:?}"),
         }
-        thread::sleep(Duration::from_millis(40));
     }
-    assert!(
-        timeouts >= 3 && busy >= 3,
-        "{timeouts} timeouts, {busy} busy"
-    );
     let status = host.status();
     assert_eq!((status.pid, &status.state), (Some(pid), &HostState::Ready));
     let stats = status.stats;
@@ -213,7 +221,7 @@ fn every_slow_pass_is_waited_for_and_none_restarts_the_sidecar() {
     );
     assert!(stats.late >= timeouts - 1, "{stats:?}");
     // The sidecar's own count of its passes is known from the late answers.
-    assert!(status.last_latency.unwrap() >= Duration::from_millis(250));
+    assert!(status.last_latency.unwrap() >= Duration::from_millis(800));
     drop(host);
     assert_reaped(pid);
 }

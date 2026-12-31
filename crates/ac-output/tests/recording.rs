@@ -29,21 +29,25 @@
 //! nothing. Beside a stream that must cost neither the stream nor the
 //! recording a frame.
 //!
-//! What a stall costs is counted from the moment the drive stalls, not
-//! from the encoder's start. The encoder is handed frames from the moment
-//! ffmpeg is spawned, and ffmpeg takes its first when it has started: one
-//! frame waits in its pipe and four in the encoder's queue, so an ffmpeg
-//! that needs longer than five frames (a sixth of a second) to start has
-//! the frames after them dropped and stood in for by repeats, as the
-//! encoder promises for any hiccup (`ac_output`'s "Bounded, non-blocking
-//! submission"). On a quiet machine it starts in time. Beside 16 busy
-//! loops on 4 cores it did not in six runs of six (2 to 7 frames were
-//! dropped), and in none of them was a frame dropped later, the stall
-//! included: those drops say how busy the machine was when the show
-//! began, and nothing about the drive. So the stall's claim is exact
-//! where it applies ([`dropped_unasked`]), and the whole encode's is that
-//! every frame pushed is in the recording, as itself or as the repeat
-//! that stood in for it.
+//! What a failure or a stall costs is counted from a moment at which
+//! ffmpeg had started, not from the encoder's start (the shared helpers'
+//! "What an encode may drop, and from when"). Beside 16 busy loops on 4
+//! cores ffmpeg started too late for the encoder's queue in six runs of
+//! six of the stall's test (2 to 7 frames were dropped), and in none of
+//! them was a frame dropped later, the stall included; a hosted macOS
+//! runner dropped two frames of 140 that way in the test whose file fails
+//! at its header, as those loops drop one in most runs of it.
+//!
+//! So each claim is exact where it applies
+//! ([`dropped_unasked`](common::dropped_unasked)): the stall's from the
+//! moment the drive stalls; a late failure's from ffmpeg's first report
+//! of a frame of its own ([`Feed::until_started`]: within 0.8 s of the
+//! show's start beside those loops, where the file reaches its limit
+//! after 1.1 s, so the failure is within the claim); and that of a
+//! failure at the file's header from the failure, which is ffmpeg's
+//! first write. The whole encode's claim is that every frame pushed
+//! reached ffmpeg, as itself or as the repeat that stood in for it
+//! ([`assert_kept_up`](common::assert_kept_up)).
 //!
 //! Unix only, because the wrappers are `/bin/sh` scripts; every test
 //! returns early (passing) with a note when ffmpeg is missing, unless
@@ -63,8 +67,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ac_output::{Encoder, EncoderStats, OutputConfig, OutputError, StreamState};
-use common::{Feed, Receiver, free_port};
+use ac_output::{Encoder, OutputConfig, OutputError, StreamState};
+use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
 const KEY: &str = "test-stream-key";
@@ -157,6 +161,12 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     .unwrap();
     assert_eq!(enc.recording_failure(), None);
     let mut feed = Feed::of(&enc, common::noise);
+    // The counters once ffmpeg has started: what was dropped until now
+    // was dropped while it did (see the module docs). The file reaches
+    // its limit after that, so the failure is within the claim made at
+    // the end.
+    let begun = feed.until_started();
+    let late_before = feed.late;
 
     let failed = feed
         .until(LIMIT, |_| enc.recording_failure().is_some())
@@ -200,9 +210,11 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     assert!(receiver.is_running(), "the receiver lost the stream");
     assert!(enc.recording_failure().is_some(), "the loss is final");
 
-    // ffmpeg ends cleanly: the stream was its one destination left.
+    // ffmpeg ends cleanly: the stream was its one destination left. It
+    // took every frame as it came, through the failure and after it.
+    let (frames, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_kept_up(&begun, &done, frames, late_since);
     // What was written before the failure is still there.
     let written = std::fs::metadata(&path).unwrap().len();
     assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
@@ -230,8 +242,13 @@ fn a_recording_that_cannot_start_beside_a_stream_is_given_up_and_leaves_no_file(
     })
     .unwrap();
     let mut feed = Feed::of(&enc, common::noise);
-    feed.until(LIMIT, |_| enc.recording_failure().is_some())
+    // The counters as the recording is given up. The header was ffmpeg's
+    // first write, so ffmpeg has started, and what was dropped until now
+    // was dropped while it did (see the module docs).
+    let failed = feed
+        .until(LIMIT, |_| enc.recording_failure().is_some())
         .unwrap_or_else(|| panic!("the recording never failed: {:?}", enc.stats()));
+    let late_before = feed.late;
     assert_eq!(
         enc.recording_failure().as_deref(),
         Some("the file reached the largest size this disk allows")
@@ -253,8 +270,10 @@ fn a_recording_that_cannot_start_beside_a_stream_is_given_up_and_leaves_no_file(
     assert!(up.ffmpeg_alive, "{up:?}");
     feed.run(Duration::from_secs(1));
     assert!(receiver.is_running(), "the receiver lost the stream");
+    // ffmpeg took every frame as it came from the failure on.
+    let (frames, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_kept_up(&failed, &done, frames, late_since);
     // The empty file that took the name is not left behind.
     assert!(!path.exists(), "{:?}", std::fs::metadata(&path));
     drop(receiver);
@@ -391,18 +410,6 @@ fn drive(
             }
         }
     })
-}
-
-/// The frames the encoder dropped between two readings of its counters,
-/// `from` and `to`, beyond those the feed brought about itself: it pushed
-/// `late` frames in that time back to back, behind its clock, and each of
-/// those can find the queue of four full whatever ffmpeg does
-/// ([`Feed::late`]). Every other drop means that ffmpeg did not take
-/// frames at the program's rate. With a feed on time (`late` is 0), this is
-/// every frame dropped: the claim is exact unless the test's own thread
-/// was kept off the CPU.
-fn dropped_unasked(from: &EncoderStats, to: &EncoderStats, late: u32) -> u64 {
-    (to.frames_dropped - from.frames_dropped).saturating_sub(u64::from(late))
 }
 
 #[test]

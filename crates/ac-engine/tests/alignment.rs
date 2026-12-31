@@ -84,8 +84,21 @@ fn a_second_source_is_presented_tracked_and_put_on_air() {
     let (stage, side) = (&snap.sources[0], &snap.sources[1]);
     assert!(side.available && side.vision.frames > 0, "{side:?}");
     assert_fed_from_the_buffer(&snap, side);
-    // The buffer shows the source a frame or two late but keeps up with it.
-    assert!(side.frames + 10 >= stage.frames, "{stage:?} {side:?}");
+    // The buffer shows the source a frame or two late but keeps up with
+    // it. Both sources run at one rate, so a machine that keeps time shows
+    // the engine as many frames of the second as of the reference, a
+    // start's worth aside. One whose sleeps end late hands the engine each
+    // source's frames in bursts, of which a mailbox keeps the last
+    // (`missed` counts the others), and each source's bursts are its own:
+    // with every sleep up to 50 ms late (`scripts/coarse_timer.py`) the
+    // reference was shown 59 to 73 times while the second source was
+    // shown 62 to 64 times. So the margin grows by one for every frame the
+    // reference's mailbox lost: none to two on a quiet machine, and some
+    // 300 of 360 on that one, where the counts say nothing.
+    assert!(
+        side.frames + 10 + stage.missed >= stage.frames,
+        "{stage:?} {side:?}"
+    );
     assert!(snap.render_issues.is_empty(), "{:?}", snap.render_issues);
     let report = engine.shutdown().unwrap();
     assert!(!report.final_snapshot.running);

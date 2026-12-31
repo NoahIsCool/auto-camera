@@ -5,11 +5,14 @@
 //! (spec M11, and M14: encoder status, visible errors).
 //!
 //! The receiver and the feed that pushes frames on time are the shared
-//! helpers' (`common`). Every test that runs ffmpeg returns early
-//! (passing) with a note when it is missing, unless `AC_REQUIRE_FFMPEG` is
-//! set. Whether the stream's bitrate must be reported is read from `ffmpeg
-//! -version` (6.0 and newer write mux statistics), not from the encoder's
-//! own probe, so that a probe which misses the option fails the tests.
+//! helpers' (`common`), and so is the claim that an outage costs the
+//! recording no frame: it is counted from ffmpeg's start, not from the
+//! encoder's (their "What an encode may drop, and from when"). Every test
+//! that runs ffmpeg returns early (passing) with a note when it is
+//! missing, unless `AC_REQUIRE_FFMPEG` is set. Whether the stream's
+//! bitrate must be reported is read from `ffmpeg -version` (6.0 and newer
+//! write mux statistics), not from the encoder's own probe, so that a
+//! probe which misses the option fails the tests.
 
 mod common;
 
@@ -19,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ac_output::{EncoderStats, OutputConfig, StreamHealth, StreamState, mux_stats_supported};
-use common::{Feed, Receiver, free_port};
+use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
 const KEY: &str = "test-stream-key";
@@ -134,6 +137,8 @@ fn a_killed_receiver_leaves_the_recording_whole_and_the_stream_reconnecting() {
     thread::sleep(Duration::from_millis(500));
     let enc = common::start(&config(path.clone(), url)).unwrap();
     let mut feed = Feed::new(&enc);
+    let begun = feed.until_started();
+    let late_before = feed.late;
 
     let up = connect(&mut feed, &log);
     assert_eq!(up.last_error, None, "{up:?}");
@@ -164,13 +169,16 @@ fn a_killed_receiver_leaves_the_recording_whole_and_the_stream_reconnecting() {
             |s| matches!(stream(s).state, StreamState::Reconnecting { attempt } if attempt >= 2),
         )
         .unwrap_or_else(|| panic!("no second attempt: {:?}", enc.stats()));
-    assert_eq!(retried.frames_dropped, 0, "{retried:?}");
+    assert_eq!(
+        dropped_unasked(&begun, &retried, feed.late - late_before),
+        0,
+        "{begun:?} to {retried:?}"
+    );
     feed.run(Duration::from_millis(500));
-    let pushed = feed.frames;
+    let (pushed, late_since) = (feed.frames, feed.late - late_before);
 
     let done = enc.finish().unwrap();
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
-    assert_eq!(done.frames_written, u64::from(pushed), "{done:?}");
+    assert_kept_up(&begun, &done, pushed, late_since);
     assert_eq!(done.progress.drop_frames, 0, "{done:?}");
     assert_eq!(stream(&done).state, StreamState::Down, "ffmpeg has exited");
     assert_eq!(recorded_frames(&path), pushed);
@@ -191,6 +199,8 @@ fn a_restarted_receiver_is_connected_again_within_five_seconds() {
     thread::sleep(Duration::from_millis(500));
     let enc = common::start(&config(path.clone(), url.clone())).unwrap();
     let mut feed = Feed::new(&enc);
+    let begun = feed.until_started();
+    let late_before = feed.late;
     let up = connect(&mut feed, &log);
     let down = kill(&mut feed, &mut receiver);
     assert!(down.last_error.is_some(), "{down:?}");
@@ -217,9 +227,9 @@ fn a_restarted_receiver_is_connected_again_within_five_seconds() {
     }
 
     feed.run(Duration::from_millis(500));
-    let pushed = feed.frames;
+    let (pushed, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_kept_up(&begun, &done, pushed, late_since);
     assert_eq!(recorded_frames(&path), pushed);
     drop(receiver);
     std::fs::remove_dir_all(dir).unwrap();
@@ -239,6 +249,8 @@ fn a_stream_that_is_taken_is_not_given_up_by_the_io_timeout() {
     thread::sleep(Duration::from_millis(500));
     let enc = common::start(&config(path.clone(), url)).unwrap();
     let mut feed = Feed::new(&enc);
+    let begun = feed.until_started();
+    let late_before = feed.late;
     let up = connect(&mut feed, &log);
 
     // The timeout is for an ingest that takes nothing and says nothing: a
@@ -254,9 +266,9 @@ fn a_stream_that_is_taken_is_not_given_up_by_the_io_timeout() {
     assert_eq!(steady.last_error, None, "{steady:?}");
     assert!(receiver.is_running(), "{:?}", std::fs::read_to_string(&log));
 
-    let pushed = feed.frames;
+    let (pushed, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_kept_up(&begun, &done, pushed, late_since);
     assert_eq!(recorded_frames(&path), pushed);
     drop(receiver);
     std::fs::remove_dir_all(dir).unwrap();
@@ -352,6 +364,8 @@ fn stream_to_a_silent_ingest(scheme: &str, name: &str) {
     let enc = common::start(&config(path.clone(), url)).unwrap();
     let mut feed = Feed::new(&enc);
     let started = Instant::now();
+    let begun = feed.until_started();
+    let late_before = feed.late;
     // Without an I/O timeout ffmpeg would wait in the handshake for as
     // long as the connection stays open: no error, no retry, only a queue
     // that overflows. With it the stream leaves "connecting" by itself.
@@ -394,12 +408,12 @@ fn stream_to_a_silent_ingest(scheme: &str, name: &str) {
     assert!(again.ffmpeg_alive, "{again:?}");
     // The recording never noticed, and ffmpeg ends without having to be
     // killed although its stream is waiting on the ingest.
-    let frames = feed.frames;
+    let (frames, late_since) = (feed.frames, feed.late - late_before);
     let finishing = Instant::now();
     let done = enc.finish();
     let finished_in = finishing.elapsed();
     let done = done.unwrap_or_else(|e| panic!("finish after {finished_in:?}: {e}"));
-    assert_eq!(done.frames_dropped, 0, "{done:?}");
+    assert_kept_up(&begun, &done, frames, late_since);
     assert_eq!(done.exit_code, Some(0), "{done:?}");
     assert_eq!(recorded_frames(&path), frames, "the recording is whole");
     assert!(

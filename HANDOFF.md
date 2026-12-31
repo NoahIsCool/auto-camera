@@ -1,6 +1,6 @@
 # Handoff (temporary)
 
-Updated 2026-12-30. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2026-12-31. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
@@ -85,6 +85,50 @@ fails the session (`ac-engine/src/output/ended.rs`). A session whose
 ffmpeg ends as soon as it is up can so go from starting to failed
 without ever reading as running. The Output card's state row wraps now;
 a long reason used to widen the card over the multiview.
+
+**Tests that leaned on a quiet machine, 2026-12-31.** Main's own run
+after that merge failed two tests on the Mac leg that had passed an hour
+before on the same tree, runs here with late sleeps found two more, and
+a run of the whole suite beside 16 busy loops a fifth.
+None was a fault of the app's, and each now follows what its own run
+measured (docs/testing.md gives the rules):
+
+- A recording test claimed that an encode dropped no frame at all, and
+  an ffmpeg that takes over a sixth of a second to start costs one or
+  two. It, its neighbour and the five stream tests with the same claim
+  count from ffmpeg's first reported frame now
+  (`ac-output/tests/common`). Beside 16 busy loops the old claims failed
+  in every run of the stream tests, and the new ones in none.
+- A test of the sidecar's host ran a loop for a second and a half and
+  wanted the sidecar found busy three times in it. It counts three slow
+  passes now, each long enough to be found busy in, and passes with
+  sleeps up to 300 ms late where it failed with 100.
+- The end-to-end sync test failed with sleeps only 10 ms late: a file
+  source hands out its pictures and its sound when sleeps end, so late
+  sleeps move one against the other, and the app counts neither. The
+  test now measures the machine's sleeps beside each show and widens its
+  windows by that.
+- The second-camera test compared the frames shown of two cameras, which
+  are the same number only while the engine sees every frame of both.
+  Its margin now grows with the frames the first camera's mailbox lost.
+- A trace test lets the clock jump five seconds and allowed the tick
+  after it 160 skipped ticks for the jump's 150. An engine that is
+  behind when the clock jumps skips that too, and beside the busy loops
+  on the fast clock it is up to a second behind: 181 in the suite's run,
+  and the old test failed 5 runs of 15 beside the loops and every run
+  with sleeps 150 ms late. The test now reads the clock as each tick
+  after the jump is shown: one of them must have taken the jump whole
+  (148 ticks at least), none may be ahead of the clock, and media time
+  must add up over every record. That is within a tick and a half of
+  the jump on a quiet machine, where the old limit left ten, and it
+  caught three planted faults the old test let pass (five ticks too
+  many, two too few, the jump taken in two parts).
+
+The suite still fails three tests with every sleep 100 ms late, each for
+a reason its docs give: the two silent ingests (ffmpeg's own limit, from
+70 ms on) and the faster source, which needs the engine awake within
+50 ms. If that one fails on GitHub, give it a measure of the machine's
+sleeps like the end-to-end test's.
 
 ## The camera's following, 2026-12-26
 
