@@ -40,7 +40,9 @@
 //! running again in the next file, and two files would read as being
 //! written. A Start that comes in that time keeps such a part on the
 //! new show's list: what became of the file is still owed to the
-//! operator, and the list is the one place that tells it.
+//! operator, and the list is the one place that tells it. It is no part
+//! of the new show, though, and what is said of that show's own parts
+//! leaves it out ([`Parts::has_others`]).
 //!
 //! Beside a stream a recording can stop while its session goes on:
 //! ffmpeg gives the file up when it cannot write it, and streams on.
@@ -77,13 +79,17 @@
 //! # Invariants
 //!
 //! * A part is listed from the moment its session's encoder is up until
-//!   the operator's next Start, unless its session was given no frame
-//!   and left nothing; one whose end is still awaited at that Start is
-//!   listed until the Start after.
+//!   the operator's next Start, unless it began with a file and its
+//!   session was given no frame and left nothing (a part that began
+//!   without its recording stays, whatever its session was given); one
+//!   whose end is still awaited at that Start is listed until the Start
+//!   after.
 //! * A part is closed once: by the finish of its own session, or, when
 //!   that finish cannot be started or has not reported by the end of a
-//!   shutdown, without a reading. A result for a session of an earlier
-//!   show whose part is gone changes nothing.
+//!   shutdown, without a reading. A part that began without its
+//!   recording is closed from its beginning: nothing more will be
+//!   learned of it. A result for a session of an earlier show whose
+//!   part is gone changes nothing.
 //! * A part only moves on: from open to being checked or closed, from
 //!   being checked to closed. One that was being checked closes as
 //!   interrupted, whoever asked for its finish.
@@ -94,9 +100,10 @@
 //!   mid-show. Of a part without a file it says that nothing was
 //!   recorded, whatever was said of it before.
 //! * A list is worth showing ([`worth_listing`]) whenever it holds more
-//!   than one part or a part whose session ended by itself, whether or
-//!   not that part's recording had stopped before: nothing else on the
-//!   card speaks of that file once its session is over.
+//!   than one part, a part whose session ended by itself, whether or
+//!   not that part's recording had stopped before, or a part that began
+//!   without its recording: nothing else on the card speaks of such a
+//!   part once its session is over.
 //! * Nothing here reads a file or a clock: the ends are the encoder's.
 //!
 //! # Limits
@@ -112,6 +119,10 @@
 //! While a session runs whose recording was given up, its part reads
 //! "stopped during the show" although its file may hold nothing: that is
 //! known only once the session's finish has looked.
+//!
+//! A file kept from the show before is listed with the new show's parts
+//! and not marked as the older one: a reader of the list alone counts it
+//! with them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,7 +167,9 @@ impl PartEnd {
     }
 
     /// True when the output stopped by itself while the file's session
-    /// ran, also while the file's end is still being read.
+    /// ran, also while the file's end is still being read; and of a
+    /// part that began without its recording, from its beginning: the
+    /// output had stopped by itself before it.
     pub fn by_itself(&self) -> bool {
         matches!(self, Self::Checking | Self::Interrupted(_))
     }
@@ -166,7 +179,10 @@ impl PartEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPart {
     /// The file; of a part without one ([`Self::has_file`]), the name it
-    /// had or was to have, under which no file is there now.
+    /// had, or the name the recording was asked for when the part began
+    /// without it. No file of this part is there, but another part's
+    /// may bear the name: a freed name is taken again, and the name
+    /// that was asked for is as a rule that of the show's first file.
     pub path: PathBuf,
     /// How it ended, once it has.
     pub end: PartEnd,
@@ -287,7 +303,10 @@ impl RecordingPart {
 /// the output stopped by itself while a part was written. That holds
 /// for a part whose recording had stopped before as well: the header
 /// and the alarm speak of such a loss only while the session runs, and
-/// the note of a finish only after a Stop.
+/// the note of a finish only after a Stop. It holds from its beginning
+/// for a part that began without its recording, before which the
+/// output had stopped by itself, also where the part before it left
+/// nothing and was forgotten.
 pub fn worth_listing(parts: &[RecordingPart]) -> bool {
     parts.len() > 1 || parts.iter().any(|part| part.end.by_itself())
 }
@@ -321,6 +340,10 @@ pub(super) enum EndedBy {
 pub(super) struct Parts {
     /// Each part with the number of the session that wrote it.
     entries: Vec<(u64, RecordingPart)>,
+    /// How many of the entries, the first ones, are kept from the show
+    /// before: files whose end was still awaited at the operator's
+    /// Start. They are listed, and are no parts of this show.
+    earlier: usize,
     /// The parts as the view carries them, made anew at every change so
     /// that a snapshot takes them without copying.
     listed: Arc<[RecordingPart]>,
@@ -331,6 +354,7 @@ impl Parts {
     /// end is still awaited stays on it (see the module docs).
     pub(super) fn begin_show(&mut self) {
         self.entries.retain(|(_, part)| !part.end.is_closed());
+        self.earlier = self.entries.len();
         self.relist();
     }
 
@@ -418,6 +442,10 @@ impl Parts {
             .position(|(of, part)| *of == session && !part.end.is_closed());
         if let Some(at) = open {
             self.entries.remove(at);
+            // One of the files kept from the show before: one fewer.
+            if at < self.earlier {
+                self.earlier -= 1;
+            }
             self.relist();
         }
     }
@@ -444,11 +472,12 @@ impl Parts {
         }
     }
 
-    /// True when the list holds a part beside that of `session`: the
-    /// show is in more than the one file `session` wrote, or a part of
-    /// it is in no file.
+    /// True when the show has a part beside that of `session`: it is in
+    /// more than the one file `session` wrote, or a part of it is in no
+    /// file. A file kept from the show before is none of its parts.
     pub(super) fn has_others(&self, session: u64) -> bool {
-        self.entries.iter().any(|(of, _)| *of != session)
+        let mut of_this_show = self.entries.iter().skip(self.earlier);
+        of_this_show.any(|(of, _)| *of != session)
     }
 
     /// The parts, for the view.

@@ -9,8 +9,10 @@
 //!
 //! * An encoder that started is adopted by the session that asked for
 //!   it, and its recording becomes a part of the show's list of files
-//!   ([`super::parts`]). A start that failed fails the session, unless
-//!   the operator had stopped it meanwhile.
+//!   ([`super::parts`]). A restart that had to go on without the
+//!   recording that was asked for becomes a part too, one without a
+//!   file from its beginning. A start that failed fails the session,
+//!   unless the operator had stopped it meanwhile.
 //! * A finish closes the part of its own session, with how the file
 //!   ends as the encoder read it and with who ended the session. Only
 //!   the finish of the session that is being stopped also ends that

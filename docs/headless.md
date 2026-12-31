@@ -36,7 +36,7 @@ recording is in, oldest first, each with how it ended: `end` in a word
 (`complete`; `cut`, without the end a finished recording has; `given_up`,
 ffmpeg gave the recording up, during the run or as it finished; `empty`,
 the output ran and nothing was recorded, so no file is left and `path` is
-the name it had or was to have;
+`null`;
 `unchecked`, nobody read its end), `interrupted` (the output stopped by
 itself while it was written) and `words` as the window says it. Nothing
 is recorded between two files. The run fails only when the output failed

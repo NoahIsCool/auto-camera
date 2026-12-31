@@ -13,9 +13,13 @@
 //! with the stream has its line then, and not only when that session
 //! ends, which may be an hour later: the header and the alarm that say
 //! so in the window leave nothing behind. A part that left no file has
-//! its line too, without a name, since no file is there and a later one
-//! may bear it: `recording: a part of the show was not recorded (the
-//! disk is full)`. A file of which nothing more will be learned is
+//! its line too. Where its recording was known to have stopped, the
+//! file was named here then, as one that holds the show up to there,
+//! and the line names it again to take that back: `recording
+//! /Volumes/Shows/show.mp4: nothing was recorded (the disk is full)`.
+//! Any other has no name, since no file is there and a later one may
+//! bear it: `recording: a part of the show was not recorded (the disk
+//! is full)`. A file of which nothing more will be learned is
 //! closed all the same, by the engine as it shuts down and in the last
 //! snapshot of an engine that died, and has its line as one that could
 //! not be checked.
@@ -77,15 +81,16 @@ fn is_told(part: &RecordingPart) -> bool {
 }
 
 /// The line for `part`, of which something is told ([`is_told`]): a
-/// warning when the file needs a look. A part without a file is not
-/// told as one; see the module docs.
+/// warning when the file needs a look. A part without a file is told
+/// under its name only where that name was told before, as a recording
+/// that stopped; see the module docs.
 fn note(part: &RecordingPart) -> Note {
     let level = if part.is_doubtful() {
         Level::WARN
     } else {
         Level::INFO
     };
-    let text = if part.has_file() {
+    let text = if part.has_file() || part.lost.is_some() {
         format!("recording {}: {}", part.path.display(), part.how())
     } else {
         let why = part

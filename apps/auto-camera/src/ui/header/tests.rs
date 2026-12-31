@@ -68,6 +68,21 @@ fn a_live_session_counts_its_output_time() {
         ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC FAILED"]
     );
     assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
+    // Nor does one the output had to be started again without: the
+    // view then names no file, and the lamp is not just off.
+    snap.output.record_path = None;
+    assert_eq!(
+        texts(&snap),
+        ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC FAILED"]
+    );
+    assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
+    // Once the session is over the lamp is off, whatever the view
+    // keeps of the loss.
+    snap.output.state = OutputState::Finished;
+    assert_eq!(texts(&snap), ["DIRECTOR SUGGEST", "OFF AIR", "REC"]);
+    assert_eq!(look(&snap, "REC"), Look::Idle);
+    snap.output.state = OutputState::Running;
+    snap.output.record_path = Some("/tmp/show.mp4".into());
     snap.output.recording_failed = None;
     // A recording alone leaves the stream lamp off.
     snap.output.rtmp_url = None;

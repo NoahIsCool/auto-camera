@@ -347,6 +347,15 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
             false, true, true, false, false, true, false, true, false, false, false
         ]
     );
+    // Nor do they name one: every other part names its own.
+    let paths = read("path");
+    for (n, path) in paths.iter().enumerate().take(9) {
+        assert_eq!(*path, format!("/rec/program-{n}.mp4"));
+    }
+    assert_eq!(
+        paths[9..],
+        [serde_json::Value::Null, serde_json::Value::Null]
+    );
     assert_eq!(read("words")[9], "nothing was recorded");
     assert_eq!(read("words")[10], "nothing was recorded (the disk is full)");
     assert_eq!(
@@ -398,7 +407,7 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
         assert_eq!(
             *file,
             serde_json::json!({
-                "path": "/rec/program-0.mp4",
+                "path": null,
                 "end": "empty",
                 "interrupted": false,
                 "words": words,

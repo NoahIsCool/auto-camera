@@ -108,8 +108,10 @@ pub fn pills(snap: &EngineSnapshot, fps: u32) -> Vec<Pill> {
     });
     pills.push(match &out.record_path {
         Some(_) if starting => Pill::new("REC STARTING", Look::Warning),
-        // The stream can outlive a recording that could not be written.
-        Some(_) if live && out.recording_failed.is_some() => Pill::new("REC FAILED", Look::Warning),
+        // The stream can outlive a recording that could not be written,
+        // and an output that was started again can go on without one
+        // that could not be made: the view then names no file.
+        _ if live && out.recording_failed.is_some() => Pill::new("REC FAILED", Look::Warning),
         Some(_) if live => Pill::new(format!("REC {elapsed}"), Look::Live),
         _ => Pill::new("REC", Look::Idle),
     });

@@ -512,6 +512,50 @@ fn a_list_knows_whether_the_show_is_in_other_files_too() {
 }
 
 #[test]
+fn a_file_kept_from_the_show_before_is_no_part_of_the_new_show() {
+    // The old show's second file is still being read at the Start.
+    let mut parts = two_open();
+    parts.close(1, Some(RecordingEnd::Complete), EndedBy::Itself);
+    parts.interrupted(2);
+    parts.begin_show();
+    parts.begin(3, Path::new("/rec/show-3.mp4"));
+    assert_eq!(listed(&parts).len(), 2);
+    assert!(!parts.has_others(3), "the new show is in one file");
+    // Nor is it one once its end is known.
+    parts.close(2, Some(RecordingEnd::Cut), EndedBy::Itself);
+    assert!(!parts.has_others(3));
+    // The new show's own second part is.
+    parts.begin(4, Path::new("/rec/show-4.mp4"));
+    assert!(parts.has_others(3) && parts.has_others(4));
+    // A kept file that proves to have held nothing is forgotten, and
+    // so is a part of the new show: either way the kept ones stay the
+    // older, and the new show's parts are counted as before.
+    let mut parts = two_open();
+    parts.interrupted(1);
+    parts.interrupted(2);
+    parts.begin_show();
+    parts.begin(3, Path::new("/rec/show-3.mp4"));
+    parts.forget(1);
+    assert_eq!(listed(&parts).len(), 2);
+    assert!(!parts.has_others(3));
+    parts.begin(4, Path::new("/rec/show-4.mp4"));
+    assert!(parts.has_others(3) && parts.has_others(4));
+    parts.forget(3);
+    assert!(!parts.has_others(4), "the kept file is still the older");
+    parts.forget(2);
+    assert!(!parts.has_others(4));
+    parts.begin(5, Path::new("/rec/show-5.mp4"));
+    assert!(parts.has_others(4) && parts.has_others(5));
+    // The Start after counts anew: what is kept then is the older.
+    parts.interrupted(4);
+    parts.close(5, Some(RecordingEnd::Complete), EndedBy::Stop);
+    parts.begin_show();
+    parts.begin(6, Path::new("/rec/show-6.mp4"));
+    assert_eq!(listed(&parts).len(), 2);
+    assert!(!parts.has_others(6));
+}
+
+#[test]
 fn every_end_has_its_words() {
     use RecordingEnd as E;
     let full = "the disk is full".to_owned();

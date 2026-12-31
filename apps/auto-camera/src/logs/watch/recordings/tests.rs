@@ -59,6 +59,28 @@ fn a_file_is_noted_once_when_its_end_is_known() {
 }
 
 #[test]
+fn a_list_that_is_seen_again_is_not_read_again() {
+    // The engine hands out one list until it changes, and the watcher
+    // keeps it to know it by: nothing is noted a second time.
+    let list: Arc<[RecordingPart]> = vec![part("show.mp4", cut())].into();
+    let mut noted = Noted::default();
+    let mut notes = Vec::new();
+    noted.observe(&list, &mut notes);
+    assert_eq!(notes, [(Level::WARN, CUT.to_owned())]);
+    assert_eq!(Arc::strong_count(&list), 2, "the watcher holds the list");
+    noted.observe(&list, &mut notes);
+    noted.observe(&list, &mut notes);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(Arc::strong_count(&list), 2);
+    // The next list takes its place, and what was told stays told.
+    let next: Arc<[RecordingPart]> = list.to_vec().into();
+    noted.observe(&next, &mut notes);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(Arc::strong_count(&list), 1);
+    assert_eq!(Arc::strong_count(&next), 2);
+}
+
+#[test]
 fn a_file_that_needs_a_look_is_a_warning() {
     let mut noted = Noted::default();
     let notes = seen(&mut noted, &[part("show.mp4", cut())]);
@@ -108,18 +130,21 @@ fn a_recording_lost_in_mid_show_has_its_line_when_it_is_lost() {
     assert_eq!(seen(&mut noted, &closed), []);
     // A loss that is first seen with its session over is noted then.
     assert_eq!(seen(&mut Noted::default(), &closed), [stopped()]);
-    // The file proves to hold nothing: that is news, of a part of the
-    // show that was not recorded at all.
+    // The file proves to hold nothing: that is news, and it is told
+    // under the file's name, which the line of the loss gave as that of
+    // a file with the show up to there.
     let mut noted = Noted::default();
     assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), [stopped()]);
-    let never = RecordingEnd::NeverBegun("the disk is full".into());
-    let closed = [lost(PartEnd::Interrupted(Some(never)))];
+    let never = || RecordingEnd::NeverBegun("the disk is full".into());
+    let closed = [lost(PartEnd::Interrupted(Some(never())))];
     let unrecorded = || {
-        let said = "recording: a part of the show was not recorded (the disk is full)";
+        let said = "recording /Volumes/Shows/show.mp4: nothing was recorded (the disk is full)";
         (Level::WARN, said.to_owned())
     };
     assert_eq!(seen(&mut noted, &closed), [unrecorded()]);
     assert_eq!(seen(&mut noted, &closed), []);
+    // So it is when the loss and the end are first seen together.
+    assert_eq!(seen(&mut Noted::default(), &closed), [unrecorded()]);
     // The restart loses its recording the same way, under the name
     // that is free again: another part, and another line, although it
     // ends as the one before did.
@@ -128,7 +153,18 @@ fn a_recording_lost_in_mid_show_has_its_line_when_it_is_lost() {
     let both = [closed[0].clone(), closed[0].clone()];
     assert_eq!(seen(&mut noted, &both), [unrecorded()]);
     assert_eq!(seen(&mut noted, &both), []);
-    // A part that had no reason to give has its line without one.
+    // A part of which no loss was told is told without a name: a
+    // restart that had to go on without the recording never had a file
+    // of its own, and the name it was asked under is the first file's.
+    let without = part("show.mp4", PartEnd::Interrupted(Some(never())));
+    assert_eq!(
+        seen(&mut Noted::default(), &[without]),
+        [(
+            Level::WARN,
+            "recording: a part of the show was not recorded (the disk is full)".to_owned()
+        )]
+    );
+    // One that had no reason to give has its line without one.
     let empty = part("show.mp4", PartEnd::Interrupted(Some(RecordingEnd::Empty)));
     assert_eq!(
         seen(&mut Noted::default(), &[empty]),

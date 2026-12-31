@@ -77,18 +77,29 @@ fn give_a_frame(c: &mut OutputController) {
     }
 }
 
-/// The view's list: each file's name and how it ended.
-fn listed(c: &OutputController) -> Vec<(String, PartEnd)> {
+/// A part as these tests compare it: its file's name, how it ended, and
+/// why its recording stopped while its session ran, if it did.
+type Listed = (String, PartEnd, Option<String>);
+
+/// The view's list ([`Listed`]).
+fn listed(c: &OutputController) -> Vec<Listed> {
     let view = c.view();
     view.recordings
         .iter()
-        .map(|part| (part.name(), part.end.clone()))
+        .map(|part| (part.name(), part.end.clone(), part.lost.clone()))
         .collect()
 }
 
-/// A file by `name` that ended as `end` says.
-fn part(name: &str, end: PartEnd) -> (String, PartEnd) {
-    (name.to_owned(), end)
+/// A file by `name` that ended as `end` says, whose recording never
+/// stopped while its session ran.
+fn part(name: &str, end: PartEnd) -> Listed {
+    (name.to_owned(), end, None)
+}
+
+/// [`part`], of a recording that stopped while its session ran, for
+/// the reason `why`.
+fn lost_part(name: &str, end: PartEnd, why: &str) -> Listed {
+    (name.to_owned(), end, Some(why.to_owned()))
 }
 
 /// The end of a file that stops where the output stopped by itself.
@@ -380,20 +391,71 @@ fn a_restart_without_its_recording_is_listed_as_a_part_in_no_file() {
     );
     assert!(!without.has_file());
     assert_eq!(without.how(), format!("nothing was recorded ({why})"));
-    // The Stop says it again, of the time since the output was started
-    // again, and changes nothing on the list.
+    // The Stop says it again, of the time since the output was last
+    // started again, and changes nothing on the list.
     c.stop().unwrap();
     wait_for(&mut c, |s| *s == OutputState::Finished);
     assert_eq!(c.state(), &OutputState::Finished);
     let again = c.view();
     let note = format!(
-        "Nothing was recorded since the output was started again: {}.",
+        "Nothing was recorded since the output was last started again: {}.",
         why.trim_end_matches('.')
     );
     assert_eq!(again.finish_note, Some(note));
     assert_eq!(again.recordings, view.recordings);
     c.shutdown();
     assert_eq!(c.view().recordings, view.recordings);
+}
+
+#[test]
+fn a_show_is_in_a_file_again_after_a_restart_that_had_none() {
+    let fake = FakeFfmpeg::new("parts-drive-back");
+    let mut c = OutputController::new(fake.settings());
+    let path = fake.path("drive/show.mp4");
+    c.start(Some(URL.to_owned()), Some(path.clone()), None)
+        .unwrap();
+    run_for(&mut c, ESTABLISHED_AFTER);
+    // The drive goes, and the first restart streams without a
+    // recording.
+    std::fs::remove_dir_all(fake.path("drive")).unwrap();
+    std::fs::write(fake.path("drive"), b"not a folder").unwrap();
+    kill_and_notice(&mut c, &fake, 1);
+    await_helpers(&c);
+    ticks(&mut c, FPS);
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    let why = c.view().recording_failed.clone().expect("the loss is told");
+    let without = part("show.mp4", interrupted(RecordingEnd::NeverBegun(why)));
+    let first = listed(&c)[0].clone();
+    assert_eq!(listed(&c), [first.clone(), without.clone()]);
+    // The drive is back, and that encoder dies as well. Its finish has
+    // no recording to speak of: the part stays as it began.
+    std::fs::remove_file(fake.path("drive")).unwrap();
+    std::fs::create_dir(fake.path("drive")).unwrap();
+    give_a_frame(&mut c);
+    kill_and_notice(&mut c, &fake, 2);
+    await_helpers(&c);
+    ticks(&mut c, 1);
+    assert_eq!(listed(&c), [first.clone(), without.clone()]);
+    // The second restart records again, under the name that is free:
+    // the lamp and the alarm of the lost recording are over, and the
+    // part that was in no file stays on the list.
+    ticks(&mut c, 2 * FPS);
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    let view = c.view();
+    assert_eq!(view.record_path, Some(path.clone()));
+    assert_eq!(view.recording_failed, None);
+    let open = part("show.mp4", PartEnd::Open);
+    assert_eq!(listed(&c), [first.clone(), without.clone(), open]);
+    // Its Stop finishes that file and has nothing to add: what is
+    // missing is on the list.
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(c.view().finish_note, None);
+    let finished = part("show.mp4", stopped(RecordingEnd::Complete));
+    assert_eq!(listed(&c), [first, without, finished]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), whole(3));
+    c.shutdown();
 }
 
 #[test]
@@ -420,7 +482,9 @@ fn a_show_of_which_nothing_was_recorded_says_so_at_its_end() {
         c.view().finish_note.as_deref(),
         Some("Nothing was recorded: the disk is full.")
     );
-    assert_eq!(listed(&c), [part("show.mp4", stopped(never()))]);
+    // The part keeps the reason it was told lost for.
+    let lost = |end| lost_part("show.mp4", end, "the disk is full");
+    assert_eq!(listed(&c), [lost(stopped(never()))]);
     assert!(!worth_listing(&c.view().recordings));
     assert_eq!(c.view().record_path, None);
     assert!(!path.exists());
@@ -443,14 +507,11 @@ fn a_show_of_which_nothing_was_recorded_says_so_at_its_end() {
     assert_eq!(c.state(), &OutputState::Finished);
     assert_eq!(
         c.view().finish_note.as_deref(),
-        Some("Nothing was recorded since the output was started again: the disk is full.")
+        Some("Nothing was recorded since the output was last started again: the disk is full.")
     );
     assert_eq!(
         listed(&c),
-        [
-            part("show.mp4", interrupted(never())),
-            part("show.mp4", stopped(never())),
-        ]
+        [lost(interrupted(never())), lost(stopped(never()))]
     );
     let view = c.view();
     assert!(worth_listing(&view.recordings));
@@ -600,7 +661,8 @@ fn a_recording_given_up_before_its_first_byte_stays_listed_without_a_file() {
     await_helpers(&c);
     ticks(&mut c, 1);
     let never = interrupted(RecordingEnd::NeverBegun("the disk is full".into()));
-    assert_eq!(listed(&c), [part("show.mp4", never.clone())]);
+    let lost = lost_part("show.mp4", never, "the disk is full");
+    assert_eq!(listed(&c), std::slice::from_ref(&lost));
     let view = c.view();
     assert!(!view.recordings[0].has_file());
     assert_eq!(
@@ -616,24 +678,12 @@ fn a_recording_given_up_before_its_first_byte_stays_listed_without_a_file() {
     fake.write_nothing(false);
     ticks(&mut c, FPS);
     wait_for(&mut c, |s| *s == OutputState::Running);
-    assert_eq!(
-        listed(&c),
-        [
-            part("show.mp4", never.clone()),
-            part("show.mp4", PartEnd::Open)
-        ]
-    );
-    assert_eq!(c.view().recordings[1].lost, None);
+    assert_eq!(listed(&c), [lost.clone(), part("show.mp4", PartEnd::Open)]);
     assert_eq!(c.view().record_path, Some(path.clone()));
     c.stop().unwrap();
     wait_for(&mut c, |s| *s == OutputState::Finished);
-    assert_eq!(
-        listed(&c),
-        [
-            part("show.mp4", never),
-            part("show.mp4", stopped(RecordingEnd::Complete))
-        ]
-    );
+    let finished = part("show.mp4", stopped(RecordingEnd::Complete));
+    assert_eq!(listed(&c), [lost, finished]);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), whole(2));
 }
 
@@ -733,7 +783,8 @@ fn a_recording_lost_before_the_output_stopped_by_itself_is_still_listed() {
             assert_eq!(c.view().finish_note, None);
         }
         let view = c.view();
-        assert_eq!(listed(&c), [part("show.mp4", interrupted(gave_up.clone()))]);
+        let lost = lost_part("show.mp4", interrupted(gave_up.clone()), "the disk is full");
+        assert_eq!(listed(&c), [lost]);
         assert!(worth_listing(&view.recordings));
         assert_eq!(view.recordings[0].in_words(), said);
         assert!(view.recordings[0].is_doubtful());

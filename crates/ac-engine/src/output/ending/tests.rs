@@ -72,8 +72,7 @@ const TOLD_AGAIN: &str = "The recording stopped during the show: the drive is no
 const NOTHING_TOLD: &str = "Nothing was recorded: the drive is no longer connected.";
 
 /// [`NOTHING_TOLD`], of a show that has other parts.
-const NOTHING_SINCE: &str =
-    "Nothing was recorded since the output was started again: the drive is no longer connected.";
+const NOTHING_SINCE: &str = "Nothing was recorded since the output was last started again: the drive is no longer connected.";
 
 /// Where the sessions of the table's tests stream to, when they do.
 const URL: &str = "rtmp://example.invalid/live/a-stream-key";

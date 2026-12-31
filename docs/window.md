@@ -226,7 +226,9 @@ start the output again (which reads "finished" at once, as there is no
 encoder to end); an Apply in Sources or Settings empties it, as it starts
 the engine anew. The log has a line for each listed file, with its
 folder, once how it ended is known, for a recording that stops in
-mid-show at that moment, and for each part that was not recorded. When
+mid-show at that moment, and for each part that was not recorded (under
+the file's name where the log had named it as stopped in mid-show, and
+nothing was in it after all). When
 the app is quit during a show, the verdict and the list go to the log
 only.
 

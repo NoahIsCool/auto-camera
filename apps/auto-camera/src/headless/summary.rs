@@ -356,8 +356,9 @@ pub struct OutputSummary {
     /// The parts the run's recording is in, oldest first, each with how
     /// it ended: one file, and one more for each restart that recorded.
     /// Between two of them lies the time the output was down, which is
-    /// in neither. A part whose end reads `empty` left no file: the
-    /// output ran for that part of the run without a recording.
+    /// in neither. A part whose end reads `empty` left no file, and
+    /// names none: the output ran for that part of the run without a
+    /// recording.
     pub recordings: Vec<RecordingSummary>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
@@ -366,10 +367,12 @@ pub struct OutputSummary {
 /// One part of the run's recording in the summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecordingSummary {
-    /// The file, or for a part that ended `empty` the name its file
-    /// had or was to have: no file is there, and a later part may bear
-    /// the name.
-    pub path: PathBuf,
+    /// The file; `null` for a part that ended `empty`, which left
+    /// none. (The name such a part had is free for a later one, and a
+    /// part that began without its recording has only the name that was
+    /// asked for, under which the run's first file lies: neither is a
+    /// name to act on.)
+    pub path: Option<PathBuf>,
     /// How it ended, in a word: `complete`; `cut` (it lacks the end a
     /// finished recording has); `given_up` (ffmpeg gave the recording
     /// up, during the run or as it finished, as when the disk fills);

@@ -201,10 +201,10 @@ fn stopped_early_note(told: &str) -> String {
 /// nothing, of which they were told while it ran that the recording had
 /// stopped, for the reason `told`: no file is left of it, which the
 /// alarm did not say. `others`: the show has other parts, so this is
-/// said of the time since the output was started again.
+/// said of the time since the output was last started again.
 fn nothing_recorded_note(told: &str, others: bool) -> String {
     let since = if others {
-        " since the output was started again"
+        " since the output was last started again"
     } else {
         ""
     };

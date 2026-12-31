@@ -303,7 +303,8 @@ fn recording_summary(part: &RecordingPart) -> RecordingSummary {
         },
     };
     RecordingSummary {
-        path: part.path.clone(),
+        // A part without a file names none: see the field's docs.
+        path: part.has_file().then(|| part.path.clone()),
         end,
         interrupted: part.is_interrupted(),
         words: part.how(),
