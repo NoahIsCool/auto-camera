@@ -168,17 +168,17 @@ AC_REQUIRE_X11=1 cargo test -p auto-camera --test x11_window
 
 ## Fuzzing
 
-`fuzz/` holds cargo-fuzz targets for everything that parses outside
-input: studio and show files (TOML and JSON; a studio that parses is
-validated, a show is laid over a studio and must come back from a save as
-the same config), the sidecar's wire protocol (with a decode, encode,
-decode round trip), detection logs and tick traces, the replay scorer from
-its two files to its report (which must read back as itself and pass
-against itself), the evaluation's label, threshold, report and MOT files,
-every reader of ffmpeg's output (log lines, progress, recording and stream
-failures, frame rates, device listings), ffprobe's JSON and the camera
-report, and prompts. None may panic, hang or use more than 2 GB on any
-input.
+`fuzz/` holds cargo-fuzz targets for everything that parses outside input:
+studio and show files (TOML and JSON; a studio that parses is validated, a
+show is laid over a studio and must come back from a save as the same
+config), the sidecar's wire protocol (with a decode, encode, decode round
+trip), detection logs and tick traces, the replay scorer from its two
+files to its report (which must read back as itself and pass against
+itself), the evaluation's label, threshold, report and MOT files, every
+reader of ffmpeg's output (log lines, progress, recording and stream
+failures with the stream key's filter, frame rates, device listings),
+ffprobe's JSON and the camera report, and prompts. None may panic, hang or
+use more than 2 GB on any input.
 
 ```sh
 cargo install cargo-fuzz

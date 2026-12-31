@@ -46,6 +46,14 @@ mode = "auto"
 """
 
 
+#: An input of the ffmpeg_lines target in which the tee's reason quotes the
+#: stream's address, which that target takes from the input's first line: a
+#: start behind the stream key's filter.
+TEE_QUOTES_ADDRESS = """rtmp://user:secret@live.example:1935/app/Key123?token=abcdefgh12345678
+[tee @ 0x563da17d1080] [error] Slave muxer #0 failed: rtmp://user:secret@live.example:1935/app/Key123?token=abcdefgh12345678: Key123 was refused, continuing with 1/2 slaves.
+"""
+
+
 def seed(target: str, name: str, data: bytes) -> None:
     """Write one seed of `target`."""
     folder = CORPUS / target
@@ -84,6 +92,7 @@ def from_files() -> None:
     seed("eval_files", thresholds.name, thresholds.read_bytes())
     for path in sorted((ROOT / "crates" / "ac-output" / "tests" / "fixtures" / "stderr").glob("*.log")):
         seed("ffmpeg_lines", path.name, path.read_bytes())
+    seed("ffmpeg_lines", "tee-quotes-address.log", TEE_QUOTES_ADDRESS.encode())
 
 
 def from_a_run() -> None:
