@@ -60,10 +60,10 @@
 //! carries the number of the session it belongs to. A result for an older
 //! session (the finish of an ffmpeg that died, arriving after the operator
 //! already started again) only updates the "last session" statistics and
-//! closes that session's file in the list of the show's recordings, if
-//! the show is still the same; it never changes the state of the current
-//! session, so a stale `Finished` cannot make a starting or running
-//! session look finished.
+//! closes that session's file in the list of the show's recordings, which
+//! keeps a file whose end is awaited across a Start; it never changes the
+//! state of the current session, so a stale `Finished` cannot make a
+//! starting or running session look finished.
 //!
 //! The encoder gets exactly one frame per master-clock tick. Ticks the
 //! engine skipped after falling far behind are owed to it as repeated
@@ -455,15 +455,7 @@ impl OutputController {
     pub fn stop(&mut self) -> Result<CommandReply, CommandError> {
         match self.state {
             OutputState::Running => {
-                // An encoder that is gone already was not ended by this
-                // Stop: its file stops where it went.
-                if self
-                    .encoder
-                    .as_ref()
-                    .is_some_and(|e| !e.stats().ffmpeg_alive)
-                {
-                    self.parts.interrupted(self.session);
-                }
+                self.mark_if_gone();
                 self.state = OutputState::Stopping;
                 self.finish_in_background();
             }

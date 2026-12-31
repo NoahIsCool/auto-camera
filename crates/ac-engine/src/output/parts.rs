@@ -49,10 +49,17 @@
 //! it reads as stopped in mid-show, whatever becomes of the session
 //! later.
 //!
-//! A file that holds nothing is no part of the show: the encoder
-//! removes it ([`ac_output::recording_end::settle_within`]), and its
-//! part is taken out of the list. That is a session that was given no
-//! frame, and a recording that was given up before its first byte.
+//! A file that holds nothing is removed by the encoder
+//! ([`ac_output::recording_end::settle_within`]), and what becomes of
+//! its part depends on whether the show was in front of it. A session
+//! that was given no frame had nothing to record: its part is taken out
+//! of the list ([`Parts::forget`]). A session that was given frames, and
+//! whose recording was given up before its first byte, went on air with
+//! no recording at all: its part stays, without a file
+//! ([`RecordingPart::has_file`]), so that the list goes on saying that a
+//! part of the show is in no recording. Such a part is never shown to
+//! the operator as a file. Its name is free again, and the next session
+//! may take it.
 //!
 //! What is said of a part ([`RecordingPart::how`]) is said of a named
 //! file, in a few words that can stand beside its name in a list or in a
@@ -63,8 +70,9 @@
 //! # Invariants
 //!
 //! * A part is listed from the moment its session's encoder is up until
-//!   the operator's next Start, unless its file holds nothing; one whose
-//!   end is still awaited at that Start is listed until the Start after.
+//!   the operator's next Start, unless its session was given no frame
+//!   and left nothing; one whose end is still awaited at that Start is
+//!   listed until the Start after.
 //! * A part is closed once: by the finish of its own session, or, when
 //!   that finish cannot be started or has not reported by the end of a
 //!   shutdown, without a reading. A result for a session of an earlier
@@ -76,17 +84,27 @@
 //!   is closed.
 //! * [`RecordingPart::how`] says "complete" only of a file the encoder
 //!   read as complete, and never of one whose recording stopped in
-//!   mid-show.
+//!   mid-show. Of a part without a file it says that nothing was
+//!   recorded, whatever was said of it before.
+//! * A list is worth showing ([`worth_listing`]) whenever it holds more
+//!   than one part or a part whose session ended by itself, whether or
+//!   not that part's recording had stopped before: nothing else on the
+//!   card speaks of that file once its session is over.
 //! * Nothing here reads a file or a clock: the ends are the encoder's.
 //!
 //! # Limits
 //!
 //! The list names a file the encoder could not vouch for as it names any
-//! other, and three such files may be gone by the time the operator
-//! looks: one whose check the drive did not answer in time and which
-//! then proved empty, and an empty one whose finish failed or could not
-//! be started (the encoder removes an empty file whenever it lets go of
-//! it). Their lines say that the file could not be checked.
+//! other, and such a file may be gone by the time the operator looks:
+//! one whose check the drive did not answer in time and which then
+//! proved empty, and an empty one whose finish failed or could not be
+//! started (the encoder removes an empty file whenever it lets go of
+//! it). Their lines say that the file could not be checked, or, where
+//! ffmpeg had given the recording up, that it stopped during the show.
+//!
+//! While a session runs whose recording was given up, its part reads
+//! "stopped during the show" although its file may hold nothing: that is
+//! known only once the session's finish has looked.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,6 +145,12 @@ impl PartEnd {
     pub fn is_closed(&self) -> bool {
         matches!(self, Self::Stopped(_) | Self::Interrupted(_))
     }
+
+    /// True when the output stopped by itself while the file's session
+    /// ran, also while the file's end is still being read.
+    pub fn by_itself(&self) -> bool {
+        matches!(self, Self::Checking | Self::Interrupted(_))
+    }
 }
 
 /// One file of a show's recording.
@@ -154,6 +178,15 @@ impl RecordingPart {
     /// How the file ended, or what is known of it so far, in a few words
     /// that follow its name; see the module docs.
     pub fn how(&self) -> String {
+        // What the finish found stands over what was said while the
+        // session ran: a file that proved empty holds no show up to a
+        // loss.
+        if !self.has_file() {
+            return match self.why_nothing() {
+                Some(why) => format!("nothing was recorded ({why})"),
+                None => "nothing was recorded".to_owned(),
+            };
+        }
         if let Some(why) = &self.lost {
             return format!("stopped during the show ({why})");
         }
@@ -185,14 +218,38 @@ impl RecordingPart {
             }
             (None, false) => format!("could not be checked: {PLAY}"),
             (None, true) => format!("stops {THERE} and could not be checked: {LAST_MOMENTS}"),
-            // Neither is ever listed ([`Parts::close`]); the words are
-            // here so that every end has some.
+            // Parts without a file, which were said above
+            // ([`Self::has_file`]).
             (Some(RecordingEnd::Empty), _) => "nothing was recorded".to_owned(),
             (Some(RecordingEnd::NeverBegun(why)), _) => format!("nothing was recorded ({why})"),
         }
     }
 
-    /// The part in one line: the file's name and how it ended.
+    /// False once the finish of the part's session found that its file
+    /// held nothing: the encoder removed the file, and the part stands
+    /// for a stretch of the show of which there is no recording.
+    pub fn has_file(&self) -> bool {
+        !matches!(
+            &self.end,
+            PartEnd::Stopped(Some(end)) | PartEnd::Interrupted(Some(end))
+                if matches!(end, RecordingEnd::Empty | RecordingEnd::NeverBegun(_))
+        )
+    }
+
+    /// Why nothing was recorded, of a part without a file
+    /// ([`Self::has_file`]), where a reason is known: ffmpeg's for
+    /// giving the recording up.
+    pub fn why_nothing(&self) -> Option<&str> {
+        match &self.end {
+            PartEnd::Stopped(Some(RecordingEnd::NeverBegun(why)))
+            | PartEnd::Interrupted(Some(RecordingEnd::NeverBegun(why))) => Some(why),
+            _ => self.lost.as_deref(),
+        }
+    }
+
+    /// The part in one line: the file's name and how it ended. A part
+    /// without a file ([`Self::has_file`]) is better told without the
+    /// name, which a later file may bear.
     pub fn in_words(&self) -> String {
         format!("{}: {}", self.name(), self.how())
     }
@@ -208,17 +265,21 @@ impl RecordingPart {
 
     /// True for a file that stops where the output stopped by itself,
     /// also while its end is still being read. A file whose recording
-    /// had stopped before that stops there instead.
+    /// had stopped before that stops there instead, and a part without
+    /// a file stops nowhere.
     pub fn is_interrupted(&self) -> bool {
-        self.lost.is_none() && matches!(self.end, PartEnd::Checking | PartEnd::Interrupted(_))
+        self.has_file() && self.lost.is_none() && self.end.by_itself()
     }
 }
 
 /// True when a list of `parts` has something to tell that the view of
-/// the newest session does not: the show is in more than one file, or a
-/// file stops where the output stopped by itself.
+/// the newest session does not: the show is in more than one part, or
+/// the output stopped by itself while a part was written. That holds
+/// for a part whose recording had stopped before as well: the header
+/// and the alarm speak of such a loss only while the session runs, and
+/// the note of a finish only after a Stop.
 pub fn worth_listing(parts: &[RecordingPart]) -> bool {
-    parts.len() > 1 || parts.iter().any(RecordingPart::is_interrupted)
+    parts.len() > 1 || parts.iter().any(|part| part.end.by_itself())
 }
 
 /// `parts` as they read once nothing will report any more and nobody
@@ -305,27 +366,35 @@ impl Parts {
     /// The finish of the encoder of `session` reported: its file ends as
     /// `end` says (`None`: the finish read nothing), and `by` ended the
     /// session. A part that was being checked had stopped by itself,
-    /// whatever `by` says. A file that holds nothing is no part of the
-    /// show. Changes nothing for a session without a part that is not
-    /// closed yet.
+    /// whatever `by` says. Changes nothing for a session without a part
+    /// that is not closed yet.
     pub(super) fn close(&mut self, session: u64, end: Option<RecordingEnd>, by: EndedBy) {
-        let Some(at) = self
+        let open = self
             .entries
-            .iter()
-            .position(|(of, part)| *of == session && !part.end.is_closed())
-        else {
-            return;
-        };
-        let nothing = matches!(end, Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_)));
-        if nothing {
-            self.entries.remove(at);
-        } else if let Some((_, part)) = self.entries.get_mut(at) {
+            .iter_mut()
+            .find(|(of, part)| *of == session && !part.end.is_closed());
+        if let Some((_, part)) = open {
             part.end = match (by, &part.end) {
                 (EndedBy::Stop, PartEnd::Open) => PartEnd::Stopped(end),
                 _ => PartEnd::Interrupted(end),
             };
+            self.relist();
         }
-        self.relist();
+    }
+
+    /// The finish of the encoder of `session` reported that its file
+    /// held nothing, and the session was given no frame: there was
+    /// nothing to record, and the part is no part of the show. Changes
+    /// nothing for a session without a part that is not closed yet.
+    pub(super) fn forget(&mut self, session: u64) {
+        let open = self
+            .entries
+            .iter()
+            .position(|(of, part)| *of == session && !part.end.is_closed());
+        if let Some(at) = open {
+            self.entries.remove(at);
+            self.relist();
+        }
     }
 
     /// Nothing more will report: every part not closed yet is closed

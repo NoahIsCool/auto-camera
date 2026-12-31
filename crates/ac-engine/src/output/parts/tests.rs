@@ -147,29 +147,98 @@ fn a_result_for_a_session_without_a_part_changes_nothing() {
 }
 
 #[test]
-fn a_file_that_holds_nothing_is_no_part_of_the_show() {
+fn a_file_that_holds_nothing_leaves_a_part_without_a_file() {
     let nothing = [
         RecordingEnd::Empty,
         RecordingEnd::NeverBegun("the disk is full".into()),
     ];
     for end in nothing {
-        for by in [EndedBy::Stop, EndedBy::Itself] {
-            let rest = [("show-2.mp4".to_owned(), PartEnd::Open)];
-            let mut parts = two_open();
-            parts.close(1, Some(end.clone()), by);
-            assert_eq!(listed(&parts), rest, "{end:?}");
-            // Nor one that was being checked, or whose recording was
-            // known to have stopped: the file is gone all the same.
-            let mut parts = two_open();
-            parts.interrupted(1);
-            parts.close(1, Some(end.clone()), by);
-            assert_eq!(listed(&parts), rest, "{end:?}");
-            let mut parts = two_open();
-            parts.lost(1, "the disk is full");
-            parts.close(1, Some(end.clone()), by);
-            assert_eq!(listed(&parts), rest, "{end:?}");
-        }
+        // It is closed like any other part, by whoever ended its
+        // session.
+        let mut parts = two_open();
+        parts.close(1, Some(end.clone()), EndedBy::Stop);
+        let stopped = PartEnd::Stopped(Some(end.clone()));
+        assert_eq!(listed(&parts)[0], ("show.mp4".to_owned(), stopped));
+        let mut parts = two_open();
+        parts.interrupted(1);
+        parts.close(1, Some(end.clone()), EndedBy::Stop);
+        let gone = PartEnd::Interrupted(Some(end.clone()));
+        assert_eq!(listed(&parts)[0], ("show.mp4".to_owned(), gone));
+        // And it says of itself that it left no file: a part of the
+        // show to look into, of which no file stops anywhere.
+        let left = &parts.listed()[0];
+        assert!(!left.has_file(), "{end:?}");
+        assert!(left.is_doubtful(), "{end:?}");
+        assert!(!left.is_interrupted(), "{end:?}");
+        assert!(parts.listed()[1].has_file());
     }
+    // Every other part has its file, whatever is known of it.
+    let with_a_file = [
+        PartEnd::Open,
+        PartEnd::Checking,
+        PartEnd::Stopped(None),
+        PartEnd::Interrupted(None),
+        PartEnd::Stopped(Some(RecordingEnd::Cut)),
+        PartEnd::Interrupted(Some(RecordingEnd::Complete)),
+        PartEnd::Stopped(Some(RecordingEnd::GivenUp("the disk is full".into()))),
+        PartEnd::Interrupted(Some(RecordingEnd::Unknown("it is not a file".into()))),
+    ];
+    for end in with_a_file {
+        assert!(part(end.clone()).has_file(), "{end:?}");
+        assert!(lost(end.clone()).has_file(), "{end:?}");
+        assert_eq!(part(end.clone()).why_nothing(), None, "{end:?}");
+    }
+}
+
+#[test]
+fn the_reason_nothing_was_recorded_is_ffmpegs_where_it_gave_one() {
+    let never = |why: &str| PartEnd::Interrupted(Some(RecordingEnd::NeverBegun(why.into())));
+    // What the finish learned stands over what was said in mid-show.
+    let told_otherwise = RecordingPart {
+        lost: Some("the drive was unplugged".into()),
+        ..part(never("the disk is full"))
+    };
+    assert_eq!(told_otherwise.why_nothing(), Some("the disk is full"));
+    assert_eq!(
+        told_otherwise.how(),
+        "nothing was recorded (the disk is full)"
+    );
+    // An empty file has no reason of its own: the one told, if any.
+    let empty = PartEnd::Stopped(Some(RecordingEnd::Empty));
+    assert_eq!(part(empty.clone()).why_nothing(), None);
+    assert_eq!(part(empty.clone()).how(), "nothing was recorded");
+    assert_eq!(lost(empty.clone()).why_nothing(), Some("the disk is full"));
+    assert_eq!(
+        lost(empty).in_words(),
+        "show.mp4: nothing was recorded (the disk is full)"
+    );
+}
+
+#[test]
+fn a_session_that_was_given_no_frame_is_forgotten() {
+    let rest = [("show-2.mp4".to_owned(), PartEnd::Open)];
+    let mut parts = two_open();
+    parts.forget(1);
+    assert_eq!(listed(&parts), rest);
+    // Also one that was being checked, or whose recording was known to
+    // have stopped.
+    let mut parts = two_open();
+    parts.interrupted(1);
+    parts.forget(1);
+    assert_eq!(listed(&parts), rest);
+    let mut parts = two_open();
+    parts.lost(1, "the disk is full");
+    parts.forget(1);
+    assert_eq!(listed(&parts), rest);
+    // A part that is closed is nobody's to forget, nor is one of
+    // another session: the list is not even made anew.
+    let mut parts = two_open();
+    parts.close(1, Some(RecordingEnd::Cut), EndedBy::Itself);
+    let before = parts.listed();
+    parts.forget(1);
+    parts.forget(3);
+    assert!(Arc::ptr_eq(&before, &parts.listed()));
+    assert_eq!(listed(&parts).len(), 2);
 }
 
 #[test]
@@ -359,9 +428,14 @@ fn a_list_knows_whether_the_show_is_in_other_files_too() {
     assert!(parts.has_others(2));
     parts.begin(2, Path::new("/rec/show-2.mp4"));
     assert!(parts.has_others(1) && parts.has_others(2));
-    // A file that proved empty was no file of the show.
+    // A part that left no file is a part of the show all the same.
     parts.close(1, Some(RecordingEnd::Empty), EndedBy::Itself);
+    assert!(parts.has_others(2));
+    // One that was forgotten is none.
+    let mut parts = two_open();
+    parts.forget(1);
     assert!(!parts.has_others(2));
+    assert!(parts.has_others(1));
 }
 
 #[test]
@@ -424,14 +498,17 @@ fn every_end_has_its_words() {
         ),
     ];
     for (end, words) in cases {
-        assert_eq!(part(end.clone()).how(), words, "{end:?}");
+        let part = part(end.clone());
+        assert_eq!(part.how(), words, "{end:?}");
         // A recording that had stopped in mid-show says that, whatever
-        // became of its session.
-        assert_eq!(
-            lost(end.clone()).how(),
-            "stopped during the show (the disk is full)",
-            "{end:?}"
-        );
+        // became of its session, unless its file proved to hold
+        // nothing.
+        let said = if part.has_file() {
+            "stopped during the show (the disk is full)"
+        } else {
+            "nothing was recorded (the disk is full)"
+        };
+        assert_eq!(lost(end.clone()).how(), said, "{end:?}");
     }
 }
 
@@ -512,13 +589,24 @@ fn a_list_is_worth_showing_for_several_files_or_an_interrupted_one() {
     assert!(worth_listing(&[part(PartEnd::Interrupted(Some(
         RecordingEnd::Complete
     )))]));
-    // One file whose recording had stopped before: the view's own word
-    // of the recording that failed covers it, also when the output
-    // stopped by itself afterwards.
+    // One file whose recording had stopped before. While its session
+    // runs the header and the alarm say so, and after a Stop the note
+    // of the finish does.
     assert!(!worth_listing(&[lost(PartEnd::Open)]));
-    assert!(!worth_listing(&[lost(PartEnd::Checking)]));
-    assert!(!worth_listing(&[lost(PartEnd::Interrupted(None))]));
+    assert!(!worth_listing(&[lost(PartEnd::Stopped(None))]));
+    // Once the output has stopped by itself nothing else speaks of the
+    // file: the list is the one place left.
+    assert!(worth_listing(&[lost(PartEnd::Checking)]));
+    assert!(worth_listing(&[lost(PartEnd::Interrupted(None))]));
+    // Such a file does not stop where the output stopped, all the same.
+    assert!(!lost(PartEnd::Checking).is_interrupted());
     assert!(!lost(PartEnd::Interrupted(None)).is_interrupted());
+    // The same of a part that left no file.
+    let never = RecordingEnd::NeverBegun("the disk is full".into());
+    assert!(worth_listing(&[lost(PartEnd::Interrupted(Some(
+        never.clone()
+    )))]));
+    assert!(!worth_listing(&[lost(PartEnd::Stopped(Some(never)))]));
     // More than one file, however they ended.
     assert!(worth_listing(&[part(whole.clone()), part(PartEnd::Open)]));
     assert!(worth_listing(&[part(whole.clone()), part(whole)]));

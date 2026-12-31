@@ -67,6 +67,16 @@ pub(super) const LAST_WORDS: Duration = Duration::from_secs(2);
 const KILLED: &str = "ffmpeg was killed or crashed";
 
 impl OutputController {
+    /// Marks the file of the session as interrupted when its encoder's
+    /// ffmpeg is gone already. Whoever ends the session now, a Stop or
+    /// a shutdown, did not end that file: it stops where ffmpeg went.
+    pub(super) fn mark_if_gone(&mut self) {
+        let gone = |encoder: &ProgramEncoder| !encoder.stats().ffmpeg_alive;
+        if self.encoder.as_ref().is_some_and(gone) {
+            self.parts.interrupted(self.session);
+        }
+    }
+
     /// Notices that the running encoder's ffmpeg has exited by itself:
     /// the session failed, and its encoder is finished (reaped) in the
     /// background. It is acted on once ffmpeg's log has been read to its

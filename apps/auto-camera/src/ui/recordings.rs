@@ -13,7 +13,9 @@
 //! The list is shown only when it tells something the card does not say
 //! already ([`worth_listing`]): one file that the operator's Stop ended
 //! is covered by the state and its note, and one whose recording was
-//! lost in mid-show by the card's word of that. It stays after the
+//! lost in mid-show by the header's word of that while its session
+//! runs. Once the output has stopped by itself nothing else on the card
+//! speaks of the file, lost recording or not. It stays after the
 //! show, since that is when the files are collected, until the engine
 //! begins a new list at the next Start ([`ac_engine::output::parts`]),
 //! or until the engine itself is started anew: an Apply in Sources or
@@ -24,6 +26,14 @@
 //! output was down, of which nothing is recorded. The heading says so,
 //! since "its last moments may be missing" speaks of the first file's
 //! end alone.
+//!
+//! A session whose recording was given up before its first byte went
+//! on air and left no file ([`RecordingPart::has_file`]). The engine
+//! keeps its part, and the card says of all such parts together, in one
+//! line above the files, that a part of the show was not recorded, with
+//! the newest reason. They are not listed as files and not counted
+//! among them: the name such a part had is free, and a later file may
+//! bear it.
 //!
 //! An output that keeps failing can leave dozens of files, and the card
 //! is small. Past [`MAX_ROWS`] the oldest are counted in one line, which
@@ -36,6 +46,9 @@
 //! * [`lines`] is pure: the same list gives the same lines.
 //! * Every file of a list that is shown has a line of its own or is
 //!   counted, and a count that holds a doubtful file is itself doubtful.
+//! * A list that is shown and holds a part without a file says, in a
+//!   line that is always amber, that a part of the show was not
+//!   recorded; no file's line and no count stands for such a part.
 //! * A line is amber when a file it tells of needs a look
 //!   ([`RecordingPart::is_doubtful`]), and only then.
 
@@ -90,22 +103,45 @@ fn counted(files: usize, doubtful: usize) -> Line {
     }
 }
 
-/// The lines for `parts`, the files of a show's recording, oldest first:
-/// none when the list tells nothing the card does not say already.
+/// The line for the parts of `parts` that left no file: that a part of
+/// the show was not recorded, or how many, with the reason of the
+/// newest where one is known. `None` when every part has its file.
+fn unrecorded(parts: &[RecordingPart]) -> Option<Line> {
+    let without: Vec<&RecordingPart> = parts.iter().filter(|part| !part.has_file()).collect();
+    let why = without
+        .last()?
+        .why_nothing()
+        .map_or_else(String::new, |why| format!(" ({why})"));
+    let text = match without.len() {
+        1 => format!("A part of the show was not recorded{why}"),
+        n => format!("{n} parts of the show were not recorded{why}"),
+    };
+    Some(Line {
+        text,
+        doubtful: true,
+        path: None,
+    })
+}
+
+/// The lines for `parts`, the parts of a show's recording, oldest
+/// first: none when the list tells nothing the card does not say
+/// already. Parts that left no file come first, in one line
+/// ([`unrecorded`]), and the files follow.
 pub fn lines(parts: &[RecordingPart]) -> Vec<Line> {
     if !worth_listing(parts) {
         return Vec::new();
     }
-    let mut lines = Vec::new();
-    if parts.len() > 1 {
-        lines.push(heading(parts.len()));
+    let mut lines: Vec<Line> = unrecorded(parts).into_iter().collect();
+    let files: Vec<&RecordingPart> = parts.iter().filter(|part| part.has_file()).collect();
+    if files.len() > 1 {
+        lines.push(heading(files.len()));
     }
-    let earlier = match parts.len() - parts.len().min(MAX_ROWS) {
+    let earlier = match files.len() - files.len().min(MAX_ROWS) {
         // Its own line takes no more room than a count of one.
         1 => 0,
         n => n,
     };
-    let (earlier, shown) = parts.split_at(earlier);
+    let (earlier, shown) = files.split_at(earlier);
     if !earlier.is_empty() {
         let doubtful = earlier.iter().filter(|p| p.is_doubtful()).count();
         lines.push(counted(earlier.len(), doubtful));

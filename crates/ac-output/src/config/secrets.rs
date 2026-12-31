@@ -111,7 +111,9 @@
 //! * A [`REDACTED`] that is in the text already is left whole, so a text
 //!   may pass [`redact`] more than once (ffmpeg's lines are filtered as
 //!   they are read, and what a session's error quotes of them once more):
-//!   the second pass changes nothing the first one wrote.
+//!   the second pass leaves every mark of the first whole. That is said
+//!   of the marks alone; the other words of the text are filtered again
+//!   as any text is.
 //! * A text without `://` cannot be split, so all of it is one secret.
 //!   [`validate_rtmp_url`](super::validate_rtmp_url) refuses such a URL, so
 //!   no session runs with one; this only keeps a mistyped field (a key

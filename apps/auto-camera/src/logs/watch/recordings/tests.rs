@@ -2,8 +2,6 @@
 //! that the watcher gives them with the output's other notes is in the
 //! watcher's tests.
 
-use std::path::PathBuf;
-
 use ac_engine::PartEnd;
 use ac_output::RecordingEnd;
 
@@ -85,31 +83,48 @@ fn a_file_that_needs_a_look_is_a_warning() {
 }
 
 #[test]
-fn a_recording_lost_in_mid_show_has_its_line_when_its_session_has_ended() {
+fn a_recording_lost_in_mid_show_has_its_line_when_it_is_lost() {
     let lost = |end| RecordingPart {
         lost: Some("the disk is full".into()),
         ..part("show.mp4", end)
     };
+    let stopped = || {
+        let said = "recording /Volumes/Shows/show.mp4: stopped during the show (the disk is full)";
+        (Level::WARN, said.to_owned())
+    };
     let mut noted = Noted::default();
-    // The alarm's own line tells of the loss when it happens. The file
-    // may yet prove empty and be removed, so its line waits for the
-    // finish of its session.
     assert_eq!(seen(&mut noted, &[part("show.mp4", PartEnd::Open)]), []);
+    // The session streams on, perhaps for an hour: the line is written
+    // now, and once.
+    assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), [stopped()]);
     assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), []);
+    // The output stops by itself, and the finish has nothing to add:
+    // the file holds the show up to the loss.
+    assert_eq!(seen(&mut noted, &[lost(PartEnd::Checking)]), []);
     let gave_up = RecordingEnd::GivenUp("the disk is full".into());
-    let closed = [lost(PartEnd::Stopped(Some(gave_up)))];
+    let closed = [lost(PartEnd::Interrupted(Some(gave_up)))];
+    assert_eq!(seen(&mut noted, &closed), []);
+    assert_eq!(seen(&mut noted, &closed), []);
+    // A loss that is first seen with its session over is noted then.
+    assert_eq!(seen(&mut Noted::default(), &closed), [stopped()]);
+    // The file proves to hold nothing: that is news, of a part of the
+    // show that was not recorded at all.
+    let mut noted = Noted::default();
+    assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), [stopped()]);
+    let never = RecordingEnd::NeverBegun("the disk is full".into());
+    let closed = [lost(PartEnd::Interrupted(Some(never)))];
     assert_eq!(
         seen(&mut noted, &closed),
         [(
             Level::WARN,
-            "recording /Volumes/Shows/show.mp4: stopped during the show (the disk is full)"
-                .to_owned()
+            "recording /Volumes/Shows/show.mp4: nothing was recorded (the disk is full)".to_owned()
         )]
     );
     assert_eq!(seen(&mut noted, &closed), []);
-    // One that proved empty is gone from the list, and has no line.
+    // And the part of a session that was given no frame is forgotten
+    // by the engine: nothing more is said of it.
     let mut noted = Noted::default();
-    assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), []);
+    assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]).len(), 1);
     assert_eq!(seen(&mut noted, &[]), []);
 }
 

@@ -16,6 +16,11 @@
 //!   the finish of the session that is being stopped also ends that
 //!   session (`ending`): one that failed keeps its reason, and one the
 //!   operator ended while its restart waited stays finished.
+//! * A finish that found the file holding nothing reports a file the
+//!   encoder has removed. The part of a session that was given no frame
+//!   is forgotten with it; that of a session that had frames stays, as
+//!   a part of the show without a recording. Either way the view names
+//!   that file no longer.
 //!
 //! # Invariants
 //!
@@ -101,7 +106,19 @@ impl OutputController {
                     } else {
                         EndedBy::Itself
                     };
-                    self.parts.close(session, stats.recording_end.clone(), by);
+                    let nothing = matches!(
+                        stats.recording_end,
+                        Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_))
+                    );
+                    if nothing && stats.frames_written == 0 {
+                        self.parts.forget(session);
+                    } else {
+                        self.parts.close(session, stats.recording_end.clone(), by);
+                    }
+                    if nothing && session == self.session {
+                        // The encoder removed the file.
+                        self.record_path = None;
+                    }
                     if stopping {
                         self.stopped(&stats, ending);
                     }

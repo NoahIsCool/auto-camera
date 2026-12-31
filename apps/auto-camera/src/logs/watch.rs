@@ -13,8 +13,8 @@
 //! audio input doing the same (`audio`), a detector becoming ready or
 //! failing, program changing, the director's mode, the output's lifecycle
 //! (with the sound delay it runs with), each file of its recording once
-//! how it ended is known (`recordings`), the program's mute and the
-//! stream's connection.
+//! how it ended is known or its recording stops in mid-show
+//! (`recordings`), the program's mute and the stream's connection.
 //! It also renders the snapshot's summary (`summary` module) for the crash
 //! reporter, so a crash report says what the studio was doing.
 //!

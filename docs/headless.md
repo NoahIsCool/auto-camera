@@ -34,12 +34,12 @@ restart records to the next free file name, and the output's other counts
 are the last session's). `output.recordings` lists the files the
 recording is in, oldest first, each with how it ended: `end` in a word
 (`complete`; `cut`, without the end a finished recording has; `given_up`,
-ffmpeg gave the recording up, during the run or as it finished;
+ffmpeg gave the recording up, during the run or as it finished; `empty`,
+nothing was recorded and no file is left, though the output was on air;
 `unchecked`, nobody read its end), `interrupted` (the output stopped by
-itself while it was written) and `words` as the window says it. A file
-that held nothing was removed and is not listed, and nothing is recorded
-between two files. The run fails only when the output failed for
-good, is still down when its time is up, or left its last file without
+itself while it was written) and `words` as the window says it. Nothing
+is recorded between two files. The run fails only when the output failed
+for good, is still down when its time is up, or left its last file without
 its end or unread (the file is read after the stop, since ffmpeg does not
 always say); an earlier file that stops short is in the list and does not
 fail the run. An ffmpeg that exited badly or had to be

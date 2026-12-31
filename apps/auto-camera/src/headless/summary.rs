@@ -353,29 +353,35 @@ pub struct OutputSummary {
     /// Why the output stopped before the newest of those restarts (the
     /// stream key redacted); `null` without one.
     pub restart_error: Option<String>,
-    /// The files the run's recording is in, oldest first, each with how
+    /// The parts the run's recording is in, oldest first, each with how
     /// it ended: one file, and one more for each restart that recorded.
-    /// A file that held nothing is not among them, and between two of
-    /// them lies the time the output was down, which is in neither.
+    /// Between two of them lies the time the output was down, which is
+    /// in neither. A part whose end reads `empty` left no file: the
+    /// output was on air for that part of the run without a recording.
     pub recordings: Vec<RecordingSummary>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
 }
 
-/// One file of the run's recording in the summary.
+/// One part of the run's recording in the summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecordingSummary {
-    /// The file.
+    /// The file, or for a part that ended `empty` the name its file
+    /// had: no file is there, and a later part may bear the name.
     pub path: PathBuf,
     /// How it ended, in a word: `complete`; `cut` (it lacks the end a
     /// finished recording has); `given_up` (ffmpeg gave the recording
     /// up, during the run or as it finished, as when the disk fills);
-    /// `unchecked` (nobody read its end: its drive did not answer, or
-    /// the engine was done waiting for the finish).
+    /// `empty` (nothing was recorded, and no file is left: the
+    /// recording was given up before its first byte, or the output
+    /// ended before it had written one); `unchecked` (nobody read its
+    /// end: its drive did not answer, or the engine was done waiting
+    /// for the finish).
     pub end: &'static str,
     /// The output stopped by itself while this file was written: the
     /// file stops there, and not where the run stopped the output. Not
-    /// said of a file whose recording had stopped before that.
+    /// said of a file whose recording had stopped before that, nor of a
+    /// part that left no file.
     pub interrupted: bool,
     /// How it ended in words, as the window and the log say it.
     pub words: String,

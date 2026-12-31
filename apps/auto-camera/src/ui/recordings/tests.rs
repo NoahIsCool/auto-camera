@@ -20,6 +20,19 @@ fn part(n: usize, end: PartEnd) -> RecordingPart {
     }
 }
 
+/// [`part`], of a recording that stopped in mid-show on a full disk.
+fn lost(n: usize, end: PartEnd) -> RecordingPart {
+    RecordingPart {
+        lost: Some("the disk is full".into()),
+        ..part(n, end)
+    }
+}
+
+/// How a recording reads that ffmpeg gave up on a full disk.
+fn gave_up() -> RecordingEnd {
+    RecordingEnd::GivenUp("the disk is full".into())
+}
+
 /// The end of a file whose encoder was killed.
 fn cut() -> PartEnd {
     PartEnd::Interrupted(Some(RecordingEnd::Cut))
@@ -71,13 +84,97 @@ fn one_file_that_a_stop_ended_is_not_listed() {
     // Whatever became of it: the state and its note say so.
     let stopped_cut = PartEnd::Stopped(Some(RecordingEnd::Cut));
     assert_eq!(lines(&[part(1, stopped_cut)]), []);
-    // Nor one file whose recording was lost in mid-show: the card says
-    // that of the recording already.
-    let lost = RecordingPart {
-        lost: Some("the disk is full".into()),
-        ..part(1, PartEnd::Open)
-    };
-    assert_eq!(lines(&[lost]), []);
+    // Nor one file whose recording was lost in mid-show, while its
+    // session runs or after a Stop: the header says so of the one, and
+    // the note of the finish of the other.
+    assert_eq!(lines(&[lost(1, PartEnd::Open)]), []);
+    assert_eq!(lines(&[lost(1, PartEnd::Stopped(Some(gave_up())))]), []);
+}
+
+#[test]
+fn a_recording_lost_before_the_output_stopped_by_itself_has_its_line() {
+    // Nothing else on the card speaks of this file once its session is
+    // over: no header pill, no alarm, and no note without a Stop.
+    let said = "show.mp4: stopped during the show (the disk is full)";
+    for end in [PartEnd::Checking, PartEnd::Interrupted(Some(gave_up()))] {
+        let shown = lines(&[lost(1, end)]);
+        assert_eq!(texts(&shown), [said]);
+        assert!(shown[0].doubtful);
+        assert_eq!(shown[0].path, Some("/Volumes/Shows/show.mp4".into()));
+    }
+}
+
+#[test]
+fn a_part_of_the_show_that_was_never_recorded_is_said_above_the_files() {
+    let never = || PartEnd::Interrupted(Some(RecordingEnd::NeverBegun("the disk is full".into())));
+    let unrecorded = "A part of the show was not recorded (the disk is full)";
+    // The first session never recorded and stopped by itself, the next
+    // one records under the name that was free again: one file, and a
+    // line that is no file's.
+    let parts = [lost(1, never()), part(1, whole())];
+    let shown = lines(&parts);
+    assert_eq!(texts(&shown), [unrecorded, "show.mp4: complete"]);
+    assert_eq!(
+        shown[0],
+        Line {
+            text: unrecorded.into(),
+            doubtful: true,
+            path: None,
+        }
+    );
+    assert!(!shown[1].doubtful);
+    // By itself, when no session recorded after it.
+    assert_eq!(texts(&lines(&[lost(1, never())])), [unrecorded]);
+    // Such a part is no file: the heading and the count are of files.
+    let parts = [part(1, cut()), lost(2, never()), part(2, whole())];
+    assert_eq!(
+        texts(&lines(&parts)),
+        [
+            unrecorded,
+            "Recorded in 2 files, with a gap between them:",
+            CUT,
+            "show-2.mp4: complete",
+        ]
+    );
+    // Several are said together, with the newest reason; an empty file
+    // of a session that had frames has none to give.
+    let other = PartEnd::Interrupted(Some(RecordingEnd::NeverBegun(
+        "the drive was unplugged".into(),
+    )));
+    let parts = [lost(1, never()), part(1, other), part(1, PartEnd::Open)];
+    assert_eq!(
+        texts(&lines(&parts)),
+        [
+            "2 parts of the show were not recorded (the drive was unplugged)",
+            "show.mp4: being written",
+        ]
+    );
+    let empty = PartEnd::Interrupted(Some(RecordingEnd::Empty));
+    let parts = [part(1, empty), part(1, whole())];
+    assert_eq!(
+        texts(&lines(&parts)),
+        ["A part of the show was not recorded", "show.mp4: complete"]
+    );
+    // One that the operator's Stop ended, alone: the state says it.
+    let stopped = PartEnd::Stopped(Some(RecordingEnd::NeverBegun("the disk is full".into())));
+    assert_eq!(lines(&[lost(1, stopped)]), []);
+    // In a long list the files are counted as ever, and it is not one.
+    let mut long = show_of(MAX_ROWS + 2);
+    long.insert(3, lost(4, never()));
+    let shown = lines(&long);
+    assert_eq!(shown[0].text, unrecorded);
+    assert_eq!(
+        shown[1].text,
+        format!(
+            "Recorded in {} files, with gaps between them:",
+            MAX_ROWS + 2
+        )
+    );
+    assert_eq!(
+        shown[2].text,
+        "2 earlier files, all of them to look at: the log names each"
+    );
+    assert_eq!(shown.len(), MAX_ROWS + 3);
 }
 
 #[test]
@@ -141,11 +238,7 @@ fn a_show_in_several_files_lists_each_under_a_heading() {
 fn a_recording_lost_in_mid_show_is_a_line_to_look_at_while_the_show_goes_on() {
     // The second file's recording stopped on a full disk; its session
     // streams on, so the engine still has it open.
-    let lost = RecordingPart {
-        lost: Some("the disk is full".into()),
-        ..part(2, PartEnd::Open)
-    };
-    let shown = lines(&[part(1, cut()), lost]);
+    let shown = lines(&[part(1, cut()), lost(2, PartEnd::Open)]);
     assert_eq!(
         texts(&shown),
         [

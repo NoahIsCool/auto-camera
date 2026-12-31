@@ -23,8 +23,9 @@ use ac_output::{RecordingEnd, TimedOut};
 
 use super::fake::{FakeFfmpeg, cut, whole};
 use super::restart::{await_last_words, kill_and_notice, run_for, ticks};
+use super::sound::picture;
 use super::*;
-use crate::output::parts::{EndedBy, PartEnd};
+use crate::output::parts::{EndedBy, PartEnd, worth_listing};
 use crate::output::restart::ESTABLISHED_AFTER;
 
 /// The tee's notice that it gave the recording up on a full disk.
@@ -56,6 +57,22 @@ fn await_loss(c: &mut OutputController) {
     while c.view().recording_failed.is_none() {
         assert!(Instant::now() < deadline, "the loss was never seen");
         c.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Hands the running encoder a frame and waits, without polling, until
+/// it has been written to ffmpeg: from then on the session has had the
+/// show in front of it.
+fn give_a_frame(c: &mut OutputController) {
+    c.push(&picture(0), Vec::new(), Duration::ZERO, 0);
+    let unfed = |c: &OutputController| {
+        let encoder = c.encoder.as_ref().expect("a running encoder");
+        encoder.stats().frames_written == 0
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while unfed(c) {
+        assert!(Instant::now() < deadline, "the frame was never written");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -468,7 +485,7 @@ fn a_recording_lost_in_mid_show_is_listed_as_stopped_while_the_session_goes_on()
 }
 
 #[test]
-fn a_recording_given_up_before_its_first_byte_is_no_file_of_the_show() {
+fn a_recording_given_up_before_its_first_byte_stays_listed_without_a_file() {
     // A disk that is full when the show starts: the file never gets a
     // byte, ffmpeg gives it up at once and streams on.
     let fake = FakeFfmpeg::new("parts-never-begun");
@@ -480,34 +497,160 @@ fn a_recording_given_up_before_its_first_byte_is_no_file_of_the_show() {
         .unwrap();
     run_for(&mut c, ESTABLISHED_AFTER);
     await_loss(&mut c);
+    give_a_frame(&mut c);
     assert_eq!(
         c.view().recording_failed.as_deref(),
         Some("the disk is full")
     );
     let said = "show.mp4: stopped during the show (the disk is full)";
     assert_eq!(c.view().recordings[0].in_words(), said);
+    assert_eq!(c.view().record_path, Some(path.clone()));
     // The output stops by itself. Its finish finds the file empty and
-    // removes it: the list must not send anybody to look for it.
+    // removes it. The show was on air meanwhile, so the part stays, as
+    // one that left no file: nobody is sent to look for one, and the
+    // view names none.
     kill_and_notice(&mut c, &fake, 1);
     await_helpers(&c);
     ticks(&mut c, 1);
-    assert!(c.view().recordings.is_empty(), "{:?}", listed(&c));
+    let never = interrupted(RecordingEnd::NeverBegun("the disk is full".into()));
+    assert_eq!(listed(&c), [part("show.mp4", never.clone())]);
+    let view = c.view();
+    assert!(!view.recordings[0].has_file());
+    assert_eq!(
+        view.recordings[0].how(),
+        "nothing was recorded (the disk is full)"
+    );
+    assert!(worth_listing(&view.recordings));
+    assert_eq!(view.record_path, None);
     assert!(!path.exists());
-    // There is room again, and the restart records: under the name that
-    // is free again, and as the show's one file.
+    // There is room again, and the restart records, under the name that
+    // is free again: the show's one file, after a part without any.
     fake.say("");
     fake.write_nothing(false);
     ticks(&mut c, FPS);
     wait_for(&mut c, |s| *s == OutputState::Running);
-    assert_eq!(listed(&c), [part("show.mp4", PartEnd::Open)]);
-    assert_eq!(c.view().recordings[0].lost, None);
+    assert_eq!(
+        listed(&c),
+        [
+            part("show.mp4", never.clone()),
+            part("show.mp4", PartEnd::Open)
+        ]
+    );
+    assert_eq!(c.view().recordings[1].lost, None);
+    assert_eq!(c.view().record_path, Some(path.clone()));
     c.stop().unwrap();
     wait_for(&mut c, |s| *s == OutputState::Finished);
     assert_eq!(
         listed(&c),
-        [part("show.mp4", stopped(RecordingEnd::Complete))]
+        [
+            part("show.mp4", never),
+            part("show.mp4", stopped(RecordingEnd::Complete))
+        ]
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), whole(2));
+}
+
+#[test]
+fn a_session_that_was_given_no_frame_leaves_nothing_on_the_list() {
+    let named = || Some(PathBuf::from("/rec/show.mp4"));
+    // Stopped before its first frame: the encoder removed the empty
+    // file that had taken the name, and nothing of the show was missed.
+    let nothing = [
+        RecordingEnd::Empty,
+        RecordingEnd::NeverBegun("the disk is full".into()),
+    ];
+    for end in nothing {
+        let mut c = by_hand();
+        c.session = 1;
+        c.parts.begin(1, Path::new("/rec/show.mp4"));
+        c.record_path = named();
+        c.state = OutputState::Stopping;
+        let unfed = EncoderStats {
+            recording_end: Some(end),
+            ..stats(0)
+        };
+        report(&c, 1, Ok(unfed));
+        c.poll();
+        assert_eq!(c.state(), &OutputState::Finished);
+        assert!(c.view().recordings.is_empty(), "{:?}", listed(&c));
+        assert_eq!(c.view().record_path, None);
+    }
+    // With frames the same end is a part of the show that was not
+    // recorded, and the view names no file either.
+    let mut c = by_hand();
+    c.session = 1;
+    c.parts.begin(1, Path::new("/rec/show.mp4"));
+    c.record_path = named();
+    c.state = OutputState::Stopping;
+    report(&c, 1, Ok(read_as(RecordingEnd::Empty)));
+    c.poll();
+    let failed = OutputState::Failed("nothing was recorded".into());
+    assert_eq!(c.state(), &failed);
+    assert_eq!(listed(&c), [part("show.mp4", stopped(RecordingEnd::Empty))]);
+    assert_eq!(c.view().record_path, None);
+    // A file that holds something keeps its name in the view.
+    let mut c = by_hand();
+    c.session = 1;
+    c.parts.begin(1, Path::new("/rec/show.mp4"));
+    c.record_path = named();
+    c.state = OutputState::Stopping;
+    report(&c, 1, Ok(read_as(RecordingEnd::Cut)));
+    c.poll();
+    assert_eq!(c.view().record_path, named());
+    // And the finish of an older session takes no name from a newer
+    // one.
+    let mut c = by_hand();
+    c.session = 2;
+    c.parts.begin(1, Path::new("/rec/show.mp4"));
+    c.parts.interrupted(1);
+    c.parts.begin(2, Path::new("/rec/show-2.mp4"));
+    c.record_path = Some(PathBuf::from("/rec/show-2.mp4"));
+    c.state = OutputState::Running;
+    report(&c, 1, Ok(read_as(RecordingEnd::Empty)));
+    c.poll();
+    assert_eq!(c.view().record_path, Some(PathBuf::from("/rec/show-2.mp4")));
+    assert_eq!(
+        listed(&c),
+        [
+            part("show.mp4", interrupted(RecordingEnd::Empty)),
+            part("show-2.mp4", PartEnd::Open)
+        ]
+    );
+}
+
+#[test]
+fn a_recording_lost_before_the_output_stopped_by_itself_is_still_listed() {
+    let fake = FakeFfmpeg::new("parts-lost-then-gone");
+    fake.say(DISK_FULL);
+    let mut c = OutputController::new(fake.settings());
+    c.start(Some(URL.to_owned()), Some(fake.path("show.mp4")), None)
+        .unwrap();
+    run_for(&mut c, ESTABLISHED_AFTER);
+    await_loss(&mut c);
+    // One file, lost while its session runs: the header and the alarm
+    // say so, and the list has nothing to add.
+    assert!(!worth_listing(&c.view().recordings));
+    // The output stops by itself. Neither header nor alarm speak of a
+    // session that is over, and no Stop will bring a note: the list is
+    // what tells of the file.
+    kill_and_notice(&mut c, &fake, 1);
+    await_helpers(&c);
+    ticks(&mut c, 1);
+    let gave_up = RecordingEnd::GivenUp("the disk is full".into());
+    let said = "show.mp4: stopped during the show (the disk is full)";
+    for stopped in [false, true] {
+        if stopped {
+            // While the restart waits: finished at once, with no note.
+            c.stop().unwrap();
+            assert_eq!(c.state(), &OutputState::Finished);
+            assert_eq!(c.view().finish_note, None);
+        }
+        let view = c.view();
+        assert_eq!(listed(&c), [part("show.mp4", interrupted(gave_up.clone()))]);
+        assert!(worth_listing(&view.recordings));
+        assert_eq!(view.recordings[0].in_words(), said);
+        assert!(view.recordings[0].is_doubtful());
+    }
 }
 
 #[test]
@@ -535,6 +678,30 @@ fn a_stop_that_finds_its_encoder_gone_lists_the_file_as_interrupted() {
         assert_eq!(listed(&c), [part("show.mp4", interrupted(end))]);
         assert!(c.view().recordings[0].is_interrupted());
         c.shutdown();
+    }
+}
+
+#[test]
+fn a_shutdown_that_finds_its_encoder_gone_lists_the_file_as_interrupted() {
+    for (ends_in_order, end) in [(false, RecordingEnd::Cut), (true, RecordingEnd::Complete)] {
+        let fake = FakeFfmpeg::new("parts-gone-at-shutdown");
+        let mut c = OutputController::new(fake.settings());
+        c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+        wait_for(&mut c, |s| *s == OutputState::Running);
+        fake.await_recording("show.mp4", 1);
+        if ends_in_order {
+            fake.end_run(1);
+        } else {
+            fake.kill_run(1);
+        }
+        // The app is quit before the controller has looked again.
+        await_last_words(&c);
+        assert_eq!(c.state(), &OutputState::Running);
+        c.shutdown();
+        // The shutdown did not end the file any more than a Stop would
+        // have: it stops where the encoder went.
+        assert_eq!(listed(&c), [part("show.mp4", interrupted(end))]);
+        assert!(c.view().recordings[0].is_interrupted());
     }
 }
 
@@ -642,14 +809,14 @@ fn a_recording_given_up_as_ffmpeg_finished_is_kept_as_one_that_was_lost() {
     // mid-show, whether or not a file is left.
     let gave_up = RecordingEnd::GivenUp(full());
     let never = RecordingEnd::NeverBegun(full());
-    for (end, failed, left) in [
+    for (end, failed) in [
         (
             gave_up.clone(),
             "the recording could not be finished (the disk is full); its end may be missing",
-            vec![part("show.mp4", stopped(gave_up.clone()))],
         ),
-        (never, "nothing was recorded (the disk is full)", Vec::new()),
+        (never, "nothing was recorded (the disk is full)"),
     ] {
+        let left = [part("show.mp4", stopped(end.clone()))];
         let mut c = by_hand();
         c.session = 1;
         c.parts.begin(1, Path::new("/rec/show.mp4"));

@@ -149,7 +149,10 @@ impl OutputController {
         // the encoder that a start among them has handed over.
         for _ in 0..2 {
             match self.state {
-                OutputState::Running => self.state = OutputState::Stopping,
+                OutputState::Running => {
+                    self.mark_if_gone();
+                    self.state = OutputState::Stopping;
+                }
                 // Its encoder is finished as soon as the start reports,
                 // like one of a start the operator stops. A start that
                 // fails here is still the session's failure, though: the

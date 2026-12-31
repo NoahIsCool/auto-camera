@@ -340,12 +340,15 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
             "empty",
         ]
     );
+    // The last two left no file, and so stop nowhere.
     assert_eq!(
         read("interrupted"),
         [
-            false, true, true, false, false, true, false, true, false, false, true
+            false, true, true, false, false, true, false, true, false, false, false
         ]
     );
+    assert_eq!(read("words")[9], "nothing was recorded");
+    assert_eq!(read("words")[10], "nothing was recorded (the disk is full)");
     assert_eq!(
         read("words")[4],
         "could not be finished (the disk is full): its end may be missing"
@@ -375,6 +378,30 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
                 "end": "given_up",
                 "interrupted": false,
                 "words": "stopped during the show (the disk is full)",
+            })
+        );
+    }
+    // One whose file then proved to hold nothing is empty, not given
+    // up: there is no file to look at.
+    let never = || End::NeverBegun("no space left".into());
+    let v = summary_of(vec![
+        lost(PartEnd::Interrupted(Some(never()))),
+        lost(PartEnd::Stopped(Some(never()))),
+        lost(PartEnd::Stopped(Some(End::Empty))),
+    ]);
+    let words = [
+        "nothing was recorded (no space left)",
+        "nothing was recorded (no space left)",
+        "nothing was recorded (the disk is full)",
+    ];
+    for (file, words) in v.as_array().unwrap().iter().zip(words) {
+        assert_eq!(
+            *file,
+            serde_json::json!({
+                "path": "/rec/program-0.mp4",
+                "end": "empty",
+                "interrupted": false,
+                "words": words,
             })
         );
     }

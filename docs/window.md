@@ -213,14 +213,18 @@ line a file with how it ended: "complete", "stops where the output
 stopped unexpectedly: its last moments may be missing", "being written"
 for the one that runs, "stopped during the show (the disk is full)" for
 one whose recording stopped while the stream went on. A file that needs a
-look is amber. A file that held nothing was removed and is not listed,
-and from ten files on the oldest are counted in one line. The list stays
+look is amber. A file that held nothing was removed and is not listed;
+when the output was on air meanwhile, as with a recording given up before
+its first byte, a line above the files says so: "A part of the show was
+not recorded (the disk is full)". From ten files on the oldest are
+counted in one line. The list stays
 until the next Start, also after a Stop that came while the app waited to
 start the output again (which reads "finished" at once, as there is no
 encoder to end); an Apply in Sources or Settings empties it, as it starts
 the engine anew. The log has a line for each listed file, with its
-folder, once how it ended is known. When the app is quit during a show,
-the verdict and the list go to the log only.
+folder, once how it ended is known, and for a recording that stops in
+mid-show at that moment. When the app is quit during a show, the verdict
+and the list go to the log only.
 
 ## During a transition
 

@@ -280,13 +280,15 @@ pub(super) fn summarize(
     }
 }
 
-/// One file of the recording in the summary: its end in a word
+/// One part of the recording in the summary: its end in a word
 /// ([`RecordingSummary::end`]) and in the engine's words. Every end has
 /// a word, also those the list of an engine that has shut down never
-/// holds: a file still written or checked reads as unchecked, and one
-/// that held nothing as empty.
+/// holds: a file still written or checked reads as unchecked.
 fn recording_summary(part: &RecordingPart) -> RecordingSummary {
     let end = match &part.end {
+        // Nothing was recorded and no file is left, whatever was known
+        // of the recording while its session ran.
+        _ if !part.has_file() => "empty",
         // The recording stopped in mid-show, whatever its session's
         // end reads.
         _ if part.lost.is_some() => "given_up",
