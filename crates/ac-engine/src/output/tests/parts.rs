@@ -1031,4 +1031,29 @@ fn a_note_calls_the_last_file_complete_when_the_show_is_in_several() {
             "show-2.mp4: complete",
         ]
     );
+    // One file again, listed beside one kept from the show before,
+    // whose end was still awaited at the Start: that one is no part
+    // of this show, and the recording is the one file.
+    let mut c = by_hand();
+    c.session = 1;
+    c.parts.begin(1, Path::new("/rec/show.mp4"));
+    c.parts.interrupted(1);
+    c.parts.begin_show();
+    c.session = 2;
+    c.parts.begin(2, Path::new("/rec/show-2.mp4"));
+    c.state = OutputState::Stopping;
+    report(&c, 2, killed());
+    c.poll();
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(
+        c.view().finish_note.as_deref(),
+        Some("The recording is complete. ffmpeg did not finish within 8 s and was killed.")
+    );
+    assert_eq!(
+        listed(&c),
+        [
+            part("show.mp4", PartEnd::Checking),
+            part("show-2.mp4", stopped(RecordingEnd::Complete)),
+        ]
+    );
 }
