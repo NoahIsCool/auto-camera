@@ -262,13 +262,8 @@ pub fn end_within(path: &Path, limit: Duration) -> RecordingEnd {
 pub fn settle_within(path: &Path, given_up: Option<String>, limit: Duration) -> RecordingEnd {
     let path = path.to_path_buf();
     match given_up {
-        // Only its name can still be given back. A drive that did not
-        // answer in time leaves the recording given up: whether its
-        // file holds anything nobody knows.
-        Some(why) => match within(limit, move || discard_if_empty(&path)) {
-            Ok(true) => RecordingEnd::NeverBegun(why),
-            Ok(false) | Err(_) => RecordingEnd::GivenUp(why),
-        },
+        // Only its name can still be given back.
+        Some(why) => given_up_end(why, within(limit, move || discard_if_empty(&path))),
         None => answer_within(limit, move || {
             let end = end_of(&path);
             if end == RecordingEnd::Empty {
@@ -276,6 +271,20 @@ pub fn settle_within(path: &Path, given_up: Option<String>, limit: Duration) -> 
             }
             end
         }),
+    }
+}
+
+/// How a recording ended that ffmpeg gave up for the reason `why`, from
+/// what its drive answered when asked to give back a file that is still
+/// empty (`emptied`: whether it was one). Only the answer that the file
+/// held nothing makes it a recording that never began. A drive that did
+/// not answer leaves the recording given up: whether its file holds
+/// anything nobody knows, and the operator is not told that there is
+/// nothing to look for.
+fn given_up_end(why: String, emptied: Result<bool, NoAnswer>) -> RecordingEnd {
+    match emptied {
+        Ok(true) => RecordingEnd::NeverBegun(why),
+        Ok(false) | Err(_) => RecordingEnd::GivenUp(why),
     }
 }
 

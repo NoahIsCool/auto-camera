@@ -19,9 +19,7 @@
 
 use std::time::Instant;
 
-use ac_output::RecordingEnd;
-
-use ac_output::TimedOut;
+use ac_output::{RecordingEnd, TimedOut};
 
 use super::fake::{FakeFfmpeg, cut, whole};
 use super::restart::{await_last_words, kill_and_notice, run_for, ticks};
@@ -45,6 +43,19 @@ fn await_helpers(c: &OutputController) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while c.helpers.iter().any(|helper| !helper.is_finished()) {
         assert!(Instant::now() < deadline, "a helper never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Polls until the controller has learned that the recording of its
+/// running session stopped. The stand-in says so as it starts, and the
+/// encoder reads that on a thread of its own: nothing says how many
+/// polls of a busy machine that takes.
+fn await_loss(c: &mut OutputController) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while c.view().recording_failed.is_none() {
+        assert!(Instant::now() < deadline, "the loss was never seen");
+        c.poll();
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -418,12 +429,7 @@ fn a_recording_lost_in_mid_show_is_listed_as_stopped_while_the_session_goes_on()
     let mut c = OutputController::new(fake.settings());
     c.start(Some(URL.to_owned()), Some(fake.path("show.mp4")), None)
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while c.view().recording_failed.is_none() {
-        assert!(Instant::now() < deadline, "the loss was never seen");
-        c.poll();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    await_loss(&mut c);
     // The stream goes on, and the file is not "being written" any more:
     // the list says what the alarm says, of the file by name.
     assert_eq!(c.state(), &OutputState::Running);
@@ -473,6 +479,7 @@ fn a_recording_given_up_before_its_first_byte_is_no_file_of_the_show() {
     c.start(Some(URL.to_owned()), Some(path.clone()), None)
         .unwrap();
     run_for(&mut c, ESTABLISHED_AFTER);
+    await_loss(&mut c);
     assert_eq!(
         c.view().recording_failed.as_deref(),
         Some("the disk is full")
@@ -624,6 +631,52 @@ fn the_finish_of_an_older_session_is_never_the_stop_of_a_newer_one() {
     assert_eq!(
         listed(&c)[0],
         part("show.mp4", interrupted(RecordingEnd::Complete))
+    );
+}
+
+#[test]
+fn a_recording_given_up_as_ffmpeg_finished_is_kept_as_one_that_was_lost() {
+    let full = || "the disk is full".to_owned();
+    // Nobody was told while the session ran: the session fails, and the
+    // view keeps the reason where it keeps that of a recording lost in
+    // mid-show, whether or not a file is left.
+    let gave_up = RecordingEnd::GivenUp(full());
+    let never = RecordingEnd::NeverBegun(full());
+    for (end, failed, left) in [
+        (
+            gave_up.clone(),
+            "the recording could not be finished (the disk is full); its end may be missing",
+            vec![part("show.mp4", stopped(gave_up.clone()))],
+        ),
+        (never, "nothing was recorded (the disk is full)", Vec::new()),
+    ] {
+        let mut c = by_hand();
+        c.session = 1;
+        c.parts.begin(1, Path::new("/rec/show.mp4"));
+        c.state = OutputState::Stopping;
+        report(&c, 1, Ok(read_as(end)));
+        c.poll();
+        assert_eq!(c.state(), &OutputState::Failed(failed.to_owned()));
+        assert_eq!(c.view().recording_failed, Some(full()));
+        assert_eq!(listed(&c), left);
+    }
+    // A loss the operator was told of keeps the reason they were told,
+    // and the session that went on without its recording is finished.
+    let mut c = by_hand();
+    c.session = 1;
+    c.parts.begin(1, Path::new("/rec/show.mp4"));
+    c.recording_failed = Some("the drive was unplugged".into());
+    c.state = OutputState::Stopping;
+    report(&c, 1, Ok(read_as(gave_up)));
+    c.poll();
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(
+        c.view().recording_failed.as_deref(),
+        Some("the drive was unplugged")
+    );
+    assert_eq!(
+        c.view().finish_note.as_deref(),
+        Some("The recording stopped during the show: the drive was unplugged.")
     );
 }
 

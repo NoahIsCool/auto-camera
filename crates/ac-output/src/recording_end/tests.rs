@@ -391,6 +391,22 @@ fn a_recording_ffmpeg_gave_up_is_not_read_and_keeps_what_it_holds() {
 }
 
 #[test]
+fn a_given_up_recording_whose_drive_does_not_answer_is_not_said_to_be_empty() {
+    let why = || "the disk is full".to_owned();
+    let gave_up = RecordingEnd::GivenUp(why());
+    // Whatever kept the answer away, the file may hold the show up to
+    // the loss: it stays a file to look at.
+    assert_eq!(given_up_end(why(), Err(NoAnswer::Late)), gave_up);
+    assert_eq!(given_up_end(why(), Err(NoAnswer::Died)), gave_up);
+    let refused = NoAnswer::NotStarted(io::Error::other("no thread to be had"));
+    assert_eq!(given_up_end(why(), Err(refused)), gave_up);
+    // An answer is believed either way.
+    assert_eq!(given_up_end(why(), Ok(false)), gave_up);
+    let never = RecordingEnd::NeverBegun(why());
+    assert_eq!(given_up_end(why(), Ok(true)), never);
+}
+
+#[test]
 fn a_check_that_answers_in_time_is_believed() {
     let answer = answer_within(Duration::from_secs(30), || RecordingEnd::Complete);
     assert_eq!(answer, RecordingEnd::Complete);
