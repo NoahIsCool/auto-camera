@@ -17,8 +17,11 @@
 //! stream ([`crate::recording`]) and keeps the reason. In an encode that
 //! only records, the reason the recording cannot be written becomes the
 //! error and stays it: ffmpeg is on its way out, and what it logs after
-//! the reason (`Error muxing a packet`) only tells of that. Neither holds
-//! a lock across a read, and neither reads anything but its pipe.
+//! the reason (`Error muxing a packet`) only tells of that. When stderr
+//! ends, ffmpeg has exited and every line it wrote has been recorded,
+//! and the reader says so to the error record
+//! ([`Shared::error_output_ended`]). Neither holds a lock across a read,
+//! and neither reads anything but its pipe.
 
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
@@ -97,11 +100,12 @@ pub struct Watch {
     pub recording_alone: bool,
 }
 
-/// Sends every line of stderr to the log, keeps the newest error line, and
+/// Sends every line of stderr to the log, records the error lines, and
 /// watches every line for what `watch` names: the stream's monitor runs
 /// over it, the tee giving the recording up is kept with its reason, and
 /// the reason a recording that is the only destination cannot be written
-/// is the error from then on; see the module docs.
+/// is the error from then on; see the module docs. The end of stderr is
+/// ffmpeg's exit, and the end of what it had to say.
 pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
     let Watch {
         rtmp_url,
@@ -121,7 +125,7 @@ pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
                     cause = recording::fatal(&parsed);
                 }
                 match &cause {
-                    Some(cause) => shared.record_error(cause),
+                    Some(cause) => shared.record_cause(cause),
                     None if is_stream_line(&parsed) => shared.record_stream_error(&text),
                     None => shared.record_error(&text),
                 }
@@ -143,6 +147,7 @@ pub fn stderr_reader(stderr: impl Read, shared: Arc<Shared>, watch: Watch) {
             }
         }
     });
+    shared.error_output_ended();
 }
 
 #[cfg(test)]
@@ -204,6 +209,73 @@ mod tests {
         );
     }
 
+    /// What ffmpeg 9.1 ends on, with the encoder's log settings, when a
+    /// queue length stands before an input.
+    const REFUSAL: &str = "[error] Option thread_queue_size (set the maximum number of queued \
+        packets per stream on the muxer) cannot be applied to input url pipe:0 -- you are \
+        trying to apply an input option to an output file or vice versa. Move this option \
+        before the file it belongs to.\n\
+        [error] Error parsing options for input file pipe:0.\n\
+        [fatal] Error opening input files: Invalid argument\n";
+
+    #[test]
+    fn what_ffmpeg_ends_on_is_kept_whole_with_the_cause_first() {
+        let shared = Arc::new(Shared::default());
+        assert!(!lock(&shared.error_log).has_ended() && !shared.errors().2);
+        stderr_reader(REFUSAL.as_bytes(), shared.clone(), Watch::default());
+        let (newest, burst, _) = shared.errors();
+        // The newest line alone does not say why.
+        assert_eq!(
+            newest.as_deref(),
+            Some("Error opening input files: Invalid argument")
+        );
+        assert_eq!(burst.len(), 3, "{burst:?}");
+        assert!(burst[0].starts_with("Option thread_queue_size (set the maximum number"));
+        assert!(burst[0].ends_with("Move this option before the file it belongs to."));
+        assert_eq!(burst[1], "Error parsing options for input file pipe:0.");
+        assert_eq!(burst[2], "Error opening input files: Invalid argument");
+        // The end of stderr is ffmpeg's exit and the end of what it had
+        // to say, and the record is told both.
+        assert!(lock(&shared.error_log).has_ended());
+        assert!(shared.errors().2);
+    }
+
+    #[test]
+    fn no_line_of_what_ffmpeg_ended_on_shows_the_stream_key() {
+        let shared = Arc::new(Shared::default());
+        let stderr = b"[rtmp @ 0x1] [error] Cannot open rtmp://host/live/super-secret\n\
+            [info] rtmp://host/live/super-secret is not an error\n\
+            [fifo @ 0x2] [error] Error opening rtmp://host/live/super-secret: refused\n\
+            [tee @ 0x3] [warning] nor is rtmp://host/live/super-secret here\n\
+            [tee @ 0x3] [error] Slave rtmp://host/live/super-secret failed\n\
+            [out#0/tee @ 0x4] [fatal] Nothing written to rtmp://host/live/super-secret\n";
+        let watch = Watch {
+            rtmp_url: Some("rtmp://host/live/super-secret".into()),
+            ..Watch::default()
+        };
+        stderr_reader(&stderr[..], shared.clone(), watch.clone());
+        // The lines that were not the stream's are what ffmpeg ended on.
+        assert_eq!(
+            shared.errors().1,
+            [
+                "tee: Slave rtmp://host/live/<redacted> failed",
+                "out#0/tee: Nothing written to rtmp://host/live/<redacted>",
+            ]
+        );
+        // And the stream's are, when there are no others.
+        let shared = Arc::new(Shared::default());
+        let stderr = b"[rtmp @ 0x1] [error] Cannot open rtmp://host/live/super-secret\n\
+            [fifo @ 0x2] [error] Error opening rtmp://host/live/super-secret: refused\n";
+        stderr_reader(&stderr[..], shared.clone(), watch);
+        assert_eq!(
+            shared.errors().1,
+            [
+                "rtmp: Cannot open rtmp://host/live/<redacted>",
+                "fifo: Error opening rtmp://host/live/<redacted>: refused",
+            ]
+        );
+    }
+
     #[test]
     fn the_monitor_follows_the_log_and_a_reconnection_clears_the_error() {
         let shared = Arc::new(Shared::default());
@@ -232,7 +304,10 @@ mod tests {
         let health = shared.stream().unwrap().health(None, true, None);
         assert_eq!(health.state, StreamState::Connected);
         assert_eq!((health.outages, health.reconnects), (1, 1));
-        assert_eq!(shared.last_error().as_deref(), Some("aac: an older error"));
+        // The outage's lines are no part of what ffmpeg would end on.
+        let (newest, burst, _) = shared.errors();
+        assert_eq!(newest.as_deref(), Some("aac: an older error"));
+        assert_eq!(burst, ["aac: an older error"]);
     }
 
     #[test]
@@ -289,6 +364,12 @@ mod tests {
             shared.last_error().as_deref(),
             Some("the recording could not be written: the disk is full")
         );
+        // It alone is what ffmpeg ended on: not the line before it, and
+        // not the lines ffmpeg wrote after it.
+        assert_eq!(
+            shared.errors().1,
+            ["the recording could not be written: the disk is full"]
+        );
         // Nothing went on without it, so nothing was "given up".
         assert_eq!(shared.recording_failure(), None);
 
@@ -321,14 +402,25 @@ mod tests {
             shared.last_error().as_deref(),
             Some("tee: All tee outputs failed.")
         );
+        assert_eq!(
+            shared.errors().1,
+            ["libx264: an older error", "tee: All tee outputs failed."]
+        );
 
         // With a stream the muxer's refusal is not known to be the
         // recording's: the lines stay what they are.
         let shared = Arc::new(Shared::default());
         stderr_reader(&late[..], shared.clone(), Watch::default());
+        let last = "out#0/tee: Terminating thread with return code -28 (No space left on device)";
+        assert_eq!(shared.last_error().as_deref(), Some(last));
         assert_eq!(
-            shared.last_error().as_deref(),
-            Some("out#0/tee: Terminating thread with return code -28 (No space left on device)")
+            shared.errors().1,
+            [
+                "libx264: an older error",
+                "tee: All tee outputs failed.",
+                "…",
+                last
+            ]
         );
     }
 }

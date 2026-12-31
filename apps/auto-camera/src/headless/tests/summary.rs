@@ -192,6 +192,8 @@ fn streaming(state: OutputState, stream: Option<ac_output::StreamHealth>) -> Out
         ffmpeg_alive: state == OutputState::Running,
         exit_code: None,
         last_error: None,
+        error_burst: Vec::new(),
+        errors_final: false,
         progress: Default::default(),
         stream,
     };

@@ -133,6 +133,27 @@ pub struct EncoderStats {
     /// the reason in the operator's words instead of the lines ffmpeg
     /// ends on ([`crate::recording::fatal`]).
     pub last_error: Option<String>,
+    /// The error lines that came in one go with the newest, oldest first:
+    /// those within ten seconds of the first of them, the stream's lines
+    /// and the others each for themselves. All of three or fewer; of
+    /// more, the first two, `…` for the rest, and the last. An ffmpeg
+    /// that cannot go on names the cause first and what came of it after,
+    /// so these tell why it ended where `last_error` alone does not
+    /// ([`EncoderStats::ended_on`]). Once ffmpeg has exited they are what
+    /// it ended on: the lines that were not the stream's (a stream that
+    /// fails ends no ffmpeg), or the stream's when there are no others,
+    /// and nothing unless ffmpeg wrote them as it ended. Lines from
+    /// earlier in the show are no reason for an exit that came without a
+    /// word, and neither is a pipe that broke because ffmpeg went. A
+    /// reason in the operator's words stands alone, whatever its age.
+    pub error_burst: Vec<String>,
+    /// True once ffmpeg's log was read to its end: no line of ffmpeg's
+    /// can follow, so `error_burst` is all of what ffmpeg ended on. The
+    /// log ends when ffmpeg exits, but its reader gets there on a thread
+    /// of its own: a snapshot can find ffmpeg gone and this still false,
+    /// with ffmpeg's last lines on their way. It stays false for as long
+    /// as another process holds ffmpeg's error output open.
+    pub errors_final: bool,
     /// Newest `-progress` report: encoded frames, fps, bitrate, speed.
     /// With a recording its bitrate is the recording's average as last
     /// measured from the file's size, on a thread of its own: while the
@@ -142,6 +163,23 @@ pub struct EncoderStats {
     /// The stream's connection and bitrate, when the encode streams (see
     /// the stream module); `Down` once ffmpeg has exited.
     pub stream: Option<StreamHealth>,
+}
+
+/// Stands between the lines of [`EncoderStats::ended_on`].
+pub const BETWEEN_LINES: &str = " / ";
+
+impl EncoderStats {
+    /// What ffmpeg wrote as it ended, in one line for the operator: the
+    /// lines of `error_burst` with [`BETWEEN_LINES`] between them, the
+    /// cause first. `None` when it wrote nothing as it ended, so an error
+    /// from earlier in the show is never given as the reason: `exit_code`
+    /// then says how it ended. It is meant for an ffmpeg that has exited
+    /// and whose log was read to its end (`errors_final`): while ffmpeg
+    /// runs these are only its newest errors, and between its exit and
+    /// the end of its log they can be fewer lines than it wrote.
+    pub fn ended_on(&self) -> Option<String> {
+        (!self.error_burst.is_empty()).then(|| self.error_burst.join(BETWEEN_LINES))
+    }
 }
 
 /// A running program encode. See the module docs for the lifecycle.
@@ -361,7 +399,10 @@ impl ProgramEncoder {
     }
 
     /// A snapshot of counters, ffmpeg's state, its newest progress report
-    /// and the stream's health at that report's media time.
+    /// and the stream's health at that report's media time. A snapshot
+    /// that finds ffmpeg gone says so to the error record first, so its
+    /// `error_burst` is already judged as what ffmpeg ended on; it is all
+    /// of that once `errors_final` is set.
     pub fn stats(&self) -> EncoderStats {
         let (ffmpeg_alive, exit_code) = match self.lock_child().try_wait() {
             Ok(None) => (true, None),
@@ -369,6 +410,10 @@ impl ProgramEncoder {
             Err(_) => (false, None),
         };
         let s = &self.shared;
+        if !ffmpeg_alive {
+            s.ffmpeg_ended();
+        }
+        let (last_error, error_burst, errors_final) = s.errors();
         let get = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
         let progress = s.progress();
         let stream = s
@@ -387,7 +432,9 @@ impl ProgramEncoder {
             audio_connected: s.audio_connected.load(Ordering::SeqCst),
             ffmpeg_alive,
             exit_code,
-            last_error: s.last_error(),
+            last_error,
+            error_burst,
+            errors_final,
             progress,
             stream,
         }

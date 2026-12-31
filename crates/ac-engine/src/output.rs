@@ -27,10 +27,10 @@
 //! An encoder that stops by itself in the middle of a show is started
 //! again, with a backoff, for as long as the operator wants the output
 //! (`restart`): the session is `Failed` while the restart waits, and the
-//! view carries the attempt and the last error beside it
+//! view carries the attempt and the reason beside it
 //! ([`OutputView::restart`](crate::snapshot::OutputView::restart)). A
-//! dead ffmpeg is acted on one poll after it is first seen dead, so that
-//! the log reader has kept its last words, which are the reason shown.
+//! dead ffmpeg is acted on once its log has been read to its end, so
+//! that the reason shown is what it wrote as it ended (`ended`).
 //!
 //! [`OutputController::shutdown`] has a running encoder finished and waits
 //! for every helper thread, so no ffmpeg process or thread outlives the
@@ -77,7 +77,8 @@
 //!
 //! The controller's methods are split by their part in a session: the state
 //! machine above (start, stop, poll) here, starting a stopped encoder
-//! again in `restart`, pushing the program and reading the view in `tick`,
+//! again in `restart`, noticing that it stopped and saying why in
+//! `ended`, pushing the program and reading the view in `tick`,
 //! finishing encoders (in the background, at shutdown and on drop) in
 //! `finish`, and the keep-awake hold in `awake`.
 
@@ -95,6 +96,7 @@ use crate::snapshot::OutputState;
 
 mod awake;
 pub mod delay;
+mod ended;
 mod finish;
 pub mod mute;
 pub mod paths;
@@ -192,8 +194,9 @@ pub struct OutputController {
     ticks: u64,
     /// The tick at which the current encoder was up.
     running_since: u64,
-    /// The running encoder's ffmpeg was seen dead by the previous poll.
-    seen_dead: bool,
+    /// Polls that have found the running encoder's ffmpeg dead while
+    /// its last words were waited for (`ended`).
+    dead_polls: u64,
     /// What the operator asked for, from their Start until their Stop.
     wanted: Option<Wanted>,
     /// The restarts under way since the output last ran well.
@@ -246,7 +249,7 @@ impl OutputController {
             start_cancelled: false,
             ticks: 0,
             running_since: 0,
-            seen_dead: false,
+            dead_polls: 0,
             wanted: None,
             recovery: None,
             events,
@@ -401,7 +404,7 @@ impl OutputController {
         self.frames_pushed = 0;
         self.stop_after_start = false;
         self.start_cancelled = false;
-        self.seen_dead = false;
+        self.dead_polls = 0;
         Ok(())
     }
 
@@ -516,31 +519,6 @@ impl OutputController {
                 }
             }
         }
-    }
-
-    /// Notices that the running encoder's ffmpeg has exited by itself:
-    /// the session failed, and its encoder is finished (reaped) in the
-    /// background. It is acted on one poll after it is first seen, so the
-    /// reason is the encoder's last error whenever ffmpeg wrote one: its
-    /// last error line, or why its only recording could not be written.
-    fn watch_encoder(&mut self) {
-        if self.state != OutputState::Running {
-            return;
-        }
-        let Some(stats) = self.encoder.as_ref().map(ProgramEncoder::stats) else {
-            return;
-        };
-        if stats.ffmpeg_alive {
-            return;
-        }
-        if !std::mem::replace(&mut self.seen_dead, true) {
-            return;
-        }
-        let why = stats.last_error.as_deref().unwrap_or("ffmpeg exited");
-        self.session_failed(why);
-        // What the view shows until the finish reports the final ones.
-        self.last_stats = Some(stats);
-        self.finish_in_background();
     }
 }
 

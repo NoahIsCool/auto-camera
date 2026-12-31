@@ -55,8 +55,25 @@ does not pace it looked every 2 ms and found the queue full
 100 ms late to the engine, all that the sound pacer rides out; it runs in
 real time now. The suite passes with 17, 25, 34 and 50.
 
-Not done: the app shows only the last error line of an ffmpeg that ends,
-and here the reason stood one line before it.
+**What ffmpeg ended on.** The app reported an ffmpeg that ended with its
+last error line, and here the reason stood two lines before it. It now
+keeps the error lines that came in one go (within 10 s of the first: all
+of three or fewer, else the first two, `…` and the last) and reports the
+exit with them, the cause first (`ac-output/src/transport/errors.rs`,
+`EncoderStats::ended_on`). The stream's lines are kept apart and given
+only when ffmpeg wrote no others: a stream that is down logs with every
+attempt, and those lines would stand in front of the cause. An ffmpeg
+that is killed or crashes writes nothing. An error from earlier in the
+show is no longer given as its reason (only lines from the last 30 s
+before the exit count, and a recording that could not be written
+whatever its age), and neither is the pipe that broke when it went: the
+reason is then "ffmpeg was killed or crashed", with what it wrote as it
+ended after that, or its exit status. The engine often sees the exit
+before ffmpeg's last lines are read, so it waits for the end of ffmpeg's
+log (`EncoderStats::errors_final`, for at most 2 s of polls) before it
+fails the session (`ac-engine/src/output/ended.rs`). The Output card's
+state row wraps now; a long reason used to widen the card over the
+multiview.
 
 ## The camera's following, 2026-12-26
 

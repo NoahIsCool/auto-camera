@@ -1,6 +1,7 @@
 //! Unit tests for the shared state and the writer threads (the readers'
 //! are in `readers`).
 
+use super::errors::MAX_ERROR_CHARS;
 use super::*;
 use std::io::Read;
 use std::sync::mpsc::sync_channel;
@@ -174,6 +175,49 @@ fn pipe_errors_never_hide_ffmpeg_errors() {
     shared.record_stream_error("fifo: Error opening");
     shared.record_pipe_error("audio pipe: broken");
     assert_eq!(shared.last_error().as_deref(), Some("fifo: Error opening"));
+    let (newest, burst, _) = shared.errors();
+    assert_eq!(newest.as_deref(), Some("fifo: Error opening"));
+    assert_eq!(burst, ["fifo: Error opening"]);
+    // Nor does a symptom stand among the lines ffmpeg ended on.
+    shared.ffmpeg_ended();
+    assert_eq!(shared.errors().1, ["ffmpeg: the cause"]);
+}
+
+#[test]
+fn the_error_lines_that_came_in_one_go_are_kept_with_the_newest() {
+    let shared = Shared::default();
+    assert_eq!(shared.errors(), (None, Vec::new(), false));
+    shared.record_error("the cause");
+    shared.record_error("what came of it");
+    shared.record_error("and of that");
+    let (newest, burst, whole) = shared.errors();
+    assert_eq!(newest.as_deref(), Some("and of that"));
+    assert_eq!(burst, ["the cause", "what came of it", "and of that"]);
+    assert!(!whole);
+    // The stream's lines are a burst of their own, the newest now.
+    shared.record_stream_error("tcp: Connection refused");
+    assert_eq!(shared.errors().1, ["tcp: Connection refused"]);
+    // ffmpeg is gone a moment later: the other lines are what it ended
+    // on, and they may not be all yet.
+    shared.ffmpeg_ended();
+    let (newest, burst, whole) = shared.errors();
+    assert_eq!(newest.as_deref(), Some("tcp: Connection refused"));
+    assert_eq!(burst, ["the cause", "what came of it", "and of that"]);
+    assert!(!whole);
+    // Its error output was read to its end: they are.
+    shared.error_output_ended();
+    assert_eq!(shared.errors().1.len(), 3);
+    assert!(shared.errors().2);
+    // A cause in the operator's words stands alone, however often it is
+    // recorded.
+    shared.record_cause("the recording could not be written: the disk is full");
+    shared.record_cause("the recording could not be written: the disk is full");
+    let (newest, burst, _) = shared.errors();
+    assert_eq!(
+        burst,
+        ["the recording could not be written: the disk is full"]
+    );
+    assert_eq!(newest.as_deref(), burst.first().map(String::as_str));
 }
 
 #[test]
@@ -194,17 +238,19 @@ fn a_reconnection_clears_only_the_streams_error() {
     shared.record_stream_error("tcp: Connection refused");
     shared.record_error("ffmpeg: a newer cause");
     shared.clear_stream_error();
-    assert_eq!(
-        shared.last_error().as_deref(),
-        Some("ffmpeg: a newer cause")
-    );
+    let (newest, burst, _) = shared.errors();
+    assert_eq!(newest.as_deref(), Some("ffmpeg: a newer cause"));
+    // The stream's lines have left what ffmpeg would be said to end on.
+    assert_eq!(burst, ["aac: something else", "ffmpeg: a newer cause"]);
 }
 
 #[test]
 fn errors_are_truncated_and_buffers_pooled() {
     let shared = Shared::default();
     shared.record_error(&"x".repeat(10 * MAX_ERROR_CHARS));
-    assert_eq!(shared.last_error().unwrap().len(), MAX_ERROR_CHARS);
+    let (newest, burst, _) = shared.errors();
+    assert_eq!(newest.unwrap().len(), MAX_ERROR_CHARS);
+    assert_eq!(burst[0].len(), MAX_ERROR_CHARS);
     assert!(shared.take_buffer().is_empty());
     for _ in 0..POOL_FRAMES + 3 {
         shared.recycle(vec![0u8; 4]);

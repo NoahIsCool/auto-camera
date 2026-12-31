@@ -179,7 +179,7 @@ fn program(snap: &EngineSnapshot, live: bool, out: &mut Vec<Read>) {
 /// stopped in the middle of a show and is started again, see
 /// [`crate::output::restart`]) reads bad through the whole recovery: while
 /// the restart waits, while it starts, and while the restarted output is
-/// still young, with the attempt and the last error, so a flapping
+/// still young, with the attempt and the reason, so a flapping
 /// encoder is one standing alarm. A failure nobody mends reads bad while
 /// the output is `Failed`.
 fn failed(snap: &EngineSnapshot, out: &mut Vec<Read>) {

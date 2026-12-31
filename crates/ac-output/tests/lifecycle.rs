@@ -4,8 +4,10 @@
 //! either hangs without reading its input or fails at once. That makes the
 //! hard cases deterministic and needs no media tooling: a hung encoder must
 //! be killed by `finish` and by `Drop`, a full queue must drop and count
-//! without blocking, and an encoder that dies must be reported. Unix only,
-//! because the fake is a `/bin/sh` script.
+//! without blocking, and an encoder that dies must be reported, with all
+//! it wrote as it ended and not its last line alone, or, when it was
+//! killed, with nothing made up for it. Unix only, because the fake is a
+//! `/bin/sh` script.
 
 #![cfg(unix)]
 
@@ -29,15 +31,32 @@ enum Fake {
     Hang,
     /// Prints an error and exits with status 3.
     Fail,
+    /// Ends as ffmpeg 9.1 does when a queue length stands before an
+    /// input: three lines, the cause first, and status 234.
+    Refuse,
 }
+
+/// What ffmpeg 9.1 ends on then, as the encoder's log settings tag it.
+const REFUSAL: [&str; 3] = [
+    "[error] Option thread_queue_size (set the maximum number of queued packets per stream on \
+     the muxer) cannot be applied to input url pipe:0 -- you are trying to apply an input \
+     option to an output file or vice versa. Move this option before the file it belongs to.",
+    "[error] Error parsing options for input file pipe:0.",
+    "[fatal] Error opening input files: Invalid argument",
+];
 
 /// Writes the fake ffmpeg script and returns a config that uses it.
 fn fake_config(fake: Fake, name: &str) -> (OutputConfig, PathBuf) {
     let dir = common::scratch_dir(name);
     let script = dir.join("ffmpeg");
+    let refuse = format!(
+        "printf '%s\\n' '{}' '{}' '{}' >&2; exit 234",
+        REFUSAL[0], REFUSAL[1], REFUSAL[2]
+    );
     let behaviour = match fake {
         Fake::Hang => "exec sleep 30",
         Fake::Fail => "echo 'fake ffmpeg failed on purpose' >&2; exit 3",
+        Fake::Refuse => &refuse,
     };
     let body = format!(
         "#!/bin/sh\ncase \" $* \" in *\" -encoders \"*) \
@@ -173,6 +192,78 @@ fn an_encoder_that_dies_is_reported() {
     }
     // Nothing was recorded, so the name the encoder took is free again.
     assert!(!dir.join("program.mp4").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_encoder_that_ends_is_reported_with_all_it_wrote_as_it_ended() {
+    let (config, dir) = fake_config(Fake::Refuse, "refuse");
+    let enc = common::start(&config).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stats = loop {
+        let stats = enc.stats();
+        if !stats.ffmpeg_alive && stats.error_burst.len() == REFUSAL.len() {
+            break stats;
+        }
+        assert!(Instant::now() < deadline, "{stats:?}");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(stats.exit_code, Some(234));
+    // The lines as the operator reads them: without the level, in order.
+    let lines = REFUSAL.map(|line| line.split_once("] ").unwrap().1);
+    assert_eq!(stats.error_burst, lines);
+    // The newest line alone says only that something was wrong.
+    assert_eq!(stats.last_error.as_deref(), Some(lines[2]));
+    let told = lines.join(" / ");
+    assert_eq!(stats.ended_on().as_deref(), Some(told.as_str()));
+    assert!(told.starts_with("Option thread_queue_size"), "{told}");
+    match enc.finish() {
+        Err(error @ OutputError::Failed { .. }) => {
+            let text = error.to_string();
+            assert!(text.starts_with("ffmpeg exited with "), "{text}");
+            assert!(text.ends_with(&format!(": {told}")), "{text}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_encoder_that_is_killed_is_not_reported_with_the_pipe_it_broke() {
+    let (config, dir) = fake_config(Fake::Hang, "killed");
+    let enc = common::start(&config).unwrap();
+    // The fake reads nothing, so the writer is in the middle of a frame.
+    let frame = common::frame(320, 180, 0);
+    assert_eq!(enc.push_video(&frame).unwrap(), Push::Queued);
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &enc.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // Its exit, and the writer's broken pipe, the only error there is.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stats = loop {
+        let stats = enc.stats();
+        if !stats.ffmpeg_alive && stats.last_error.is_some() {
+            break stats;
+        }
+        assert!(Instant::now() < deadline, "{stats:?}");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(stats.exit_code, None, "a signal ended it");
+    let pipe = stats.last_error.as_deref().unwrap();
+    assert!(pipe.starts_with("video pipe: "), "{pipe}");
+    // The pipe says only that ffmpeg went: it is not what ffmpeg ended on.
+    assert_eq!(stats.error_burst, [""; 0]);
+    assert_eq!(stats.ended_on(), None);
+    match enc.finish() {
+        Err(error @ OutputError::Failed { .. }) => {
+            let text = error.to_string();
+            assert!(text.starts_with("ffmpeg exited with signal: 9"), "{text}");
+            assert!(text.ends_with(": no error output"), "{text}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

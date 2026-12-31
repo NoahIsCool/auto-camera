@@ -40,7 +40,8 @@ impl ProgramEncoder {
 
     /// Closes the inputs, waits up to `timeout` for ffmpeg to flush both
     /// outputs and exit, then kills it. Returns the final stats on a clean
-    /// exit, [`OutputError::Failed`] on a non-zero exit and
+    /// exit, [`OutputError::Failed`] on a non-zero exit, with what ffmpeg
+    /// wrote as it ended ([`EncoderStats::ended_on`]), and
     /// [`OutputError::Timeout`] if ffmpeg had to be killed.
     ///
     /// A timeout does not by itself mean the recording is damaged: the MP4
@@ -65,7 +66,7 @@ impl ProgramEncoder {
             Some(status) if status.success() => Ok(stats),
             Some(status) => Err(OutputError::Failed {
                 status: status.to_string(),
-                last_error: stats.last_error,
+                last_error: stats.ended_on(),
             }),
         }
     }

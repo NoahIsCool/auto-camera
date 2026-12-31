@@ -256,6 +256,8 @@ mod tests {
             ffmpeg_alive: false,
             exit_code: Some(1),
             last_error: Some("rtmp: refused".into()),
+            error_burst: Vec::new(),
+            errors_final: false,
             progress: Progress::default(),
             stream: Some(StreamHealth {
                 state: StreamState::Reconnecting { attempt: 2 },

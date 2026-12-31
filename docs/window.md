@@ -122,7 +122,10 @@ program on a subject lost for half a second, the program's source sending
 no new frame for over half a second, encoder drops, a failed output (and
 one whose encoder stopped in the middle of a show, which the engine starts
 again by itself after 1 s, doubling to 30 s: the alarm then counts down
-and gives the attempt and the last error), the stream reconnecting,
+and gives the attempt; an encoder that stopped is told with what ffmpeg
+wrote as it ended, the cause first, with that it was killed or crashed
+if it was, and with its exit status if it wrote nothing), the stream
+reconnecting,
 stalled (the ingest takes no packets) or down, a recording that stopped
 while the stream goes on (the disk is full, the drive is gone), a
 recording without audio (no audio track, or no source audio for 2 s),
