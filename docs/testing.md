@@ -96,6 +96,11 @@ every run:
   lateness it saw (a few milliseconds on a quiet machine).
 - The second-camera test's margin grows with the frames the first
   camera's mailbox lost (`ac-engine/tests/alignment.rs`).
+- What a clock jump made the engine skip is held to the clock, not to a
+  count: the test reads the clock as each tick after the jump is shown,
+  and no tick may be ahead of that. An engine that is behind when the
+  clock jumps skips that as well, a second's worth beside busy loops on
+  the fast clock (`ac-engine/tests/trace.rs`).
 
 ## End to end
 

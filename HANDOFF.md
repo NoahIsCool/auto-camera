@@ -88,7 +88,8 @@ a long reason used to widen the card over the multiview.
 
 **Tests that leaned on a quiet machine, 2026-12-31.** Main's own run
 after that merge failed two tests on the Mac leg that had passed an hour
-before on the same tree, and runs here with late sleeps found two more.
+before on the same tree, runs here with late sleeps found two more, and
+a run of the whole suite beside 16 busy loops a fifth.
 None was a fault of the app's, and each now follows what its own run
 measured (docs/testing.md gives the rules):
 
@@ -110,6 +111,18 @@ measured (docs/testing.md gives the rules):
 - The second-camera test compared the frames shown of two cameras, which
   are the same number only while the engine sees every frame of both.
   Its margin now grows with the frames the first camera's mailbox lost.
+- A trace test lets the clock jump five seconds and allowed the tick
+  after it 160 skipped ticks for the jump's 150. An engine that is
+  behind when the clock jumps skips that too, and beside the busy loops
+  on the fast clock it is up to a second behind: 181 in the suite's run,
+  and the old test failed 5 runs of 15 beside the loops and every run
+  with sleeps 150 ms late. The test now reads the clock as each tick
+  after the jump is shown: one of them must have taken the jump whole
+  (148 ticks at least), none may be ahead of the clock, and media time
+  must add up over every record. That is within a tick and a half of
+  the jump on a quiet machine, where the old limit left ten, and it
+  caught three planted faults the old test let pass (five ticks too
+  many, two too few, the jump taken in two parts).
 
 The suite still fails three tests with every sleep 100 ms late, each for
 a reason its docs give: the two silent ingests (ffmpeg's own limit, from
