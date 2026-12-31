@@ -17,6 +17,14 @@
 //!                                                 \--stop--> Finished
 //! ```
 //!
+//! `Stopping --> Finished` is the usual end of a stop. What the finish
+//! reports decides it (`ending`), and above all how the recording ended,
+//! which the encoder reads from the file: a session whose recording lost
+//! its end or cannot be read is `Failed` although ffmpeg exited well, and
+//! one whose ffmpeg exited badly or had to be killed is `Finished` all
+//! the same when its recording is whole, with a note for the operator
+//! ([`OutputView::finish_note`](crate::snapshot::OutputView::finish_note)).
+//!
 //! The operator's Stop wins over whatever is under way. A session they
 //! stop while it starts, by their own Start or by a restart, is `Stopping`
 //! until its start reports and `Finished` then, whatever the start came
@@ -80,14 +88,17 @@
 //! again in `restart`, noticing that it stopped and saying why in
 //! `ended`, pushing the program and reading the view in `tick`,
 //! finishing encoders (in the background, at shutdown and on drop) in
-//! `finish`, and the keep-awake hold in `awake`.
+//! `finish`, reading how a stopped session ended in `ending`, and the
+//! keep-awake hold in `awake`.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ac_output::{AudioFormat, AwakeMode, Caffeinate, EncoderStats, OutputError, ProgramEncoder};
+use ac_output::{
+    AudioFormat, AwakeMode, Caffeinate, EncoderStats, OutputError, ProgramEncoder, RecordingEnd,
+};
 
 use crate::audio::AudioPacer;
 use crate::command::{CommandError, CommandReply};
@@ -97,6 +108,7 @@ use crate::snapshot::OutputState;
 mod awake;
 pub mod delay;
 mod ended;
+mod ending;
 mod finish;
 pub mod mute;
 pub mod paths;
@@ -106,6 +118,7 @@ mod tick;
 
 use awake::SessionAwake;
 use delay::{Offset, PictureDelay};
+use ending::Ending;
 pub use finish::SHUTDOWN_LIMIT;
 use restart::{Recovery, Wanted};
 use sound::SoundPath;
@@ -177,10 +190,14 @@ pub struct OutputController {
     rtmp_url: Option<String>,
     /// Recording path of the current session.
     record_path: Option<PathBuf>,
-    /// Why ffmpeg gave the session's recording up while it streams on
-    /// ([`ProgramEncoder::recording_failure`]), kept from the first poll
-    /// that finds it until the next start.
+    /// Why the session's recording stopped while it streams on: ffmpeg
+    /// gave it up ([`ProgramEncoder::recording_failure`]), or a restart
+    /// could not make it again. Kept until the next start.
     recording_failed: Option<String>,
+    /// What the operator is told with a session that finished (`ending`):
+    /// its ffmpeg exited badly or had to be killed over a whole recording,
+    /// or its recording had stopped before. Kept until the next start.
+    finish_note: Option<String>,
     /// Stats of the newest finished (or failed) session.
     last_stats: Option<EncoderStats>,
     /// Stop as soon as the starting encoder is up.
@@ -244,6 +261,7 @@ impl OutputController {
             rtmp_url: None,
             record_path: None,
             recording_failed: None,
+            finish_note: None,
             last_stats: None,
             stop_after_start: false,
             start_cancelled: false,
@@ -401,6 +419,7 @@ impl OutputController {
         self.rtmp_url = wanted.rtmp_url.clone();
         self.record_path = wanted.record_path.clone();
         self.recording_failed = None;
+        self.finish_note = None;
         self.frames_pushed = 0;
         self.stop_after_start = false;
         self.start_cancelled = false;
@@ -501,23 +520,40 @@ impl OutputController {
                     result,
                     before,
                 } => {
-                    let (stats, error) = match result {
-                        Ok(stats) => (stats, None),
-                        Err(e) => (*before, Some(e.to_string())),
-                    };
-                    self.last_stats = Some(stats);
+                    let url = self.rtmp_url.as_deref();
+                    let told = self.recording_failed.as_deref();
+                    let (stats, ending) = ending::ending(result, *before, url, told);
                     // Only a session that is stopping waits for its
                     // finish: one that failed keeps its reason, and one
                     // the operator ended while its restart waited stays
                     // finished.
                     if session == self.session && self.state == OutputState::Stopping {
-                        self.state = match error {
-                            None => OutputState::Finished,
-                            Some(e) => OutputState::Failed(e),
-                        };
+                        self.stopped(&stats, ending);
                     }
+                    self.last_stats = Some(stats);
                 }
             }
+        }
+    }
+}
+
+impl OutputController {
+    /// Ends the session that was stopping, as its finish came out
+    /// (`ending`); `stats` are the finish's own. A recording ffmpeg gave
+    /// up as it finished is kept for the view like one lost earlier.
+    fn stopped(&mut self, stats: &EncoderStats, ending: Ending) {
+        if self.recording_failed.is_none()
+            && let Some(RecordingEnd::GivenUp(why)) = &stats.recording_end
+        {
+            self.recording_failed = Some(why.clone());
+        }
+        match ending {
+            Ending::Clean => self.state = OutputState::Finished,
+            Ending::Noted(note) => {
+                self.finish_note = Some(note);
+                self.state = OutputState::Finished;
+            }
+            Ending::Failed(why) => self.state = OutputState::Failed(why),
         }
     }
 }

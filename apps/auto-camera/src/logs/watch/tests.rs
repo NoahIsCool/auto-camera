@@ -41,6 +41,7 @@ fn streaming(state: StreamState) -> EncoderStats {
         exit_code: None,
         last_error: None,
         error_burst: Vec::new(),
+        recording_end: None,
         errors_final: false,
         progress: Progress::default(),
         stream: Some(StreamHealth {
@@ -186,6 +187,34 @@ fn a_clean_stop_and_a_finished_output_are_info() {
         ]
     );
     assert!(notes.iter().all(|(l, _)| *l == Level::INFO));
+}
+
+#[test]
+fn a_finish_that_had_to_stop_ffmpeg_warns_once_with_what_the_operator_is_told() {
+    let note = "The recording is complete. ffmpeg did not finish within 8 s and was killed.";
+    let mut w = Watcher::default();
+    let mut snap = fixtures::snapshot();
+    w.observe(&snap);
+    snap.output.state = OutputState::Finished;
+    snap.output.stats = Some(streaming(StreamState::Down));
+    snap.output.finish_note = Some(note.into());
+    let notes = w.observe(&snap);
+    assert_eq!(
+        texts(&notes),
+        [
+            "output finished: 90 frames written, 0 dropped",
+            note,
+            "stream down",
+        ]
+    );
+    assert_eq!(at(&notes, Level::WARN), [note]);
+    // The note stays in the snapshot until the next start, and is said
+    // once.
+    assert!(!texts(&w.observe(&snap)).contains(&note));
+    // A note that comes without its state's change is not a state.
+    let mut w = Watcher::default();
+    w.observe(&snap);
+    assert!(!texts(&w.observe(&snap)).contains(&note));
 }
 
 #[test]

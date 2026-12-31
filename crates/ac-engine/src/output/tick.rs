@@ -104,6 +104,7 @@ impl OutputController {
             rtmp_url: self.rtmp_url.as_deref().map(ac_output::config::redact_url),
             record_path: self.record_path.clone(),
             recording_failed: self.recording_failed.clone(),
+            finish_note: self.finish_note.clone(),
             restart: self.restart_view(),
             stats: self
                 .encoder

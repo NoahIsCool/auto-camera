@@ -338,6 +338,11 @@ pub struct OutputSummary {
     pub exit_code: Option<i32>,
     /// Newest ffmpeg error line.
     pub last_error: Option<String>,
+    /// What the engine says of an output that finished although ffmpeg
+    /// exited badly or had to be killed (that the recording is complete,
+    /// and what happened), or whose recording had stopped during the
+    /// run; `null` after a finish that needs no words.
+    pub finish_note: Option<String>,
     /// Times the output stopped by itself during the run and the engine
     /// set about starting it again. Each restart is a new session, whose
     /// recording is a numbered file beside the one before; the counts

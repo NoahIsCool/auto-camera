@@ -257,6 +257,7 @@ mod tests {
             exit_code: Some(1),
             last_error: Some("rtmp: refused".into()),
             error_burst: Vec::new(),
+            recording_end: None,
             errors_final: false,
             progress: Progress::default(),
             stream: Some(StreamHealth {

@@ -40,6 +40,13 @@ the server 8.1. To run the tests against another, put it first on the
 PATH=/opt/ffmpeg-9.1/bin:$PATH AC_REQUIRE_FFMPEG=1 cargo test --workspace
 ```
 
+Releases differ in what they report, too. When the last writes to a
+recording fail, 6.1 and 7.1 exit well without a word and 9.1 says so.
+`ac-output/tests/recording.rs` gives the ffmpeg at hand a file-size limit
+(`ulimit -f` in a wrapper) that the recording's header fits under and
+its first fragment does not, and holds the app to one answer with either:
+that recording is not reported whole.
+
 GitHub's macOS machines end a sleep late: by about 18 ms going by the
 counts of an engine test there, by over 50 ms when they are busy (a loop
 that sleeps 20 ms came round four times in 300 ms), and at moments by
@@ -71,7 +78,11 @@ its stream waits on an ingest drops the packets queued for the stream
 with a 10 ms sleep each, and once that takes longer than the 2 s between
 two attempts it begins another attempt and is killed at the finish's
 limit of 8 s (it ends in 5.1 s with a quick timer, 6.0 s with 50, 7 to
-over 8 s with 70 and 13 s with 100). With 150 the end-to-end shows lose
+over 8 s with 70 and 13 s with 100). On any machine a stop in the first
+seconds of an outage is killed at that limit: ffmpeg follows its first
+failed attempt with a second at once, ten seconds in all. The recording
+is finished before the stream is closed, so such a session reads
+finished, with a note. With 150 the end-to-end shows lose
 whole flashes and a sound test on the fast clock fails too. Look for a
 failure seen only on GitHub's machines this way first, and try more than
 one lateness and the busy loops: the loop above failed with 70 and not
@@ -81,7 +92,13 @@ Hold a new test that waits on time to twice their lateness, give one
 that needs a number of sleeps within a time 400 ms for each, count what
 happens instead of running for a fixed time, and run an engine that must
 keep time closely (sound without a gap, frames a few milliseconds apart)
-in real time (`start_real_time`).
+in real time (`start_real_time`). Wait for the thing itself, never for a
+moment after something else: a file's sound can outlast its picture by
+as long as a busy machine keeps its decoder waiting
+(`ac-sources/tests/segment.rs`), and a stand-in ffmpeg begins its file
+some time after it was started. Run the whole suite beside the busy
+loops as well, more than once: each of three such runs found a test
+that every other run had passed.
 
 A claim that is exact only on a machine that keeps time follows what its
 own run measured, so that it stays exact there and is not widened for
@@ -101,6 +118,10 @@ every run:
   and no tick may be ahead of that. An engine that is behind when the
   clock jumps skips that as well, a second's worth beside busy loops on
   the fast clock (`ac-engine/tests/trace.rs`).
+- What a headless run of 2 s must have counted (60 ticks, 10 detector
+  passes) is claimed of a run whose engine reports no late and no
+  skipped tick. Beside busy loops the engine ran 42 to 60 ticks in
+  those 2 s, and said so (`apps/auto-camera/tests/trace.rs`).
 
 ## End to end
 
@@ -111,8 +132,10 @@ It measures both outputs with ffprobe: H.264 at the configured size and
 30 fps, AAC, a frame for every 1/30 s, a clean decode, and every beep
 within EBU R37's window of its flash (sound at most 40 ms early, 60 ms
 late) with less than a frame of drift, each widened by what the
-machine's own late sleeps can cost (above). Two more runs kill the
-encoder mid-show and send `SIGTERM`. Never a real ingest.
+machine's own late sleeps can cost (above). Three more runs kill the
+encoder mid-show, send `SIGTERM` to the app, and send `SIGINT` to the
+app's whole process group, as a terminal's Ctrl-C does. Never a real
+ingest.
 
 ## The window
 

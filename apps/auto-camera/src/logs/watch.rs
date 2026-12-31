@@ -405,6 +405,10 @@ impl Watcher {
                 }),
                 state => info(format!("output {}", lower(state))),
             });
+            // A finish whose ffmpeg ended badly over a whole recording,
+            // or whose recording had stopped in mid-show, says so; the
+            // note comes with the state it explains.
+            notes.extend(o.finish_note.iter().map(|note| (Level::WARN, note.clone())));
         }
         // A mute is the operator's, but on air it is what a silent stretch
         // of a recording is traced back to: a warning whenever silence

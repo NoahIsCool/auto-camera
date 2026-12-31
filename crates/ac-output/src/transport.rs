@@ -179,6 +179,13 @@ impl Shared {
         self.record(msg, Kind::Cause);
     }
 
+    /// True when ffmpeg has said that the encode cannot go on
+    /// ([`Shared::record_cause`]): its only destination, the recording,
+    /// could not be written.
+    pub fn has_cause(&self) -> bool {
+        lock(&self.error_log).has_cause()
+    }
+
     /// Records a pipe failure unless an error is already known.
     ///
     /// A broken pipe is a symptom of ffmpeg exiting; ffmpeg's own stderr

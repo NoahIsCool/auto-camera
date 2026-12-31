@@ -23,6 +23,19 @@
 //! operator's words as the error, whether the failure comes late or (with
 //! a limit of nothing) at the file's header.
 //!
+//! The end of a recording is written at the finish: the fragment ffmpeg
+//! was at, and the index after it. A show shorter than one fragment, in a
+//! file with room for its header and no more, fails exactly there, and
+//! what ffmpeg makes of that depends on its version. ffmpeg 6.1 exits
+//! well without a word, alone and beside a stream (7.1 has the same
+//! code); 9.1 gives the tee's notice beside a stream and still exits
+//! well, and alone it exits badly with a notice of its own. Whichever
+//! ffmpeg runs, the encode must not be reported as one whose recording is
+//! whole: the final statistics say how the recording ended, read from the
+//! file where ffmpeg said nothing
+//! ([`EncoderStats::recording_end`](ac_output::EncoderStats)), or the
+//! finish fails with the reason.
+//!
 //! A drive that stalls is another wrapper's doing: it turns the file the
 //! encoder took for the recording into a named pipe, and the test is the
 //! drive at its far end, which takes what ffmpeg writes or, for a while,
@@ -67,7 +80,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ac_output::{Encoder, OutputConfig, OutputError, StreamState};
+use ac_output::recording_end::end_of;
+use ac_output::{Encoder, OutputConfig, OutputError, RecordingEnd, StreamState};
 use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
@@ -280,6 +294,112 @@ fn a_recording_that_cannot_start_beside_a_stream_is_given_up_and_leaves_no_file(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Largest file of the encode whose recording fails at its end: room
+/// for the file's header, which is under two thousand bytes, and not for
+/// a fragment of the show. A whole number of blocks at either block size
+/// ([`ulimit_block`]).
+const HEADER_ROOM_BYTES: u64 = 16_384;
+
+/// Frames of the show whose recording fails at its end: fewer than a
+/// keyframe interval ([`config`]: 30 frames), so that the show is one
+/// fragment, which ffmpeg writes when it is told to finish.
+const SHORT_SHOW_FRAMES: u32 = 20;
+
+/// Starts an encode whose recording has room for its header and no
+/// more, beside a stream nobody takes when `streams`, and pushes a show
+/// shorter than one fragment: its only writes come at the finish, and
+/// they fail. Returns the encoder, the scratch folder and the file.
+fn short_show_without_room(dir: &Path, streams: bool) -> (ac_output::ProgramEncoder, PathBuf) {
+    let path = dir.join("program.mp4");
+    // Nothing listens there. The stream is a destination of ffmpeg's all
+    // the same, so the recording's failure does not end the encode.
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", free_port());
+    let enc = common::start(&OutputConfig {
+        rtmp_url: streams.then_some(url),
+        ..config(dir, path.clone(), HEADER_ROOM_BYTES)
+    })
+    .unwrap();
+    for i in 0..SHORT_SHOW_FRAMES {
+        enc.push_video(&common::noise(320, 180, i)).unwrap();
+        thread::sleep(Duration::from_millis(33));
+    }
+    // Nothing of the show has been written yet, so nothing has failed.
+    assert_eq!(enc.recording_failure(), None, "{:?}", enc.stats());
+    assert!(enc.stats().ffmpeg_alive, "{:?}", enc.stats());
+    (enc, path)
+}
+
+/// Asserts that the file of [`short_show_without_room`] has its header
+/// and what fitted of the show, and no end.
+fn assert_cut_at_the_limit(path: &Path) {
+    let written = std::fs::metadata(path).unwrap().len();
+    assert!(
+        written > 0 && written <= HEADER_ROOM_BYTES,
+        "{written} bytes"
+    );
+    assert_eq!(end_of(path), RecordingEnd::Cut);
+}
+
+#[test]
+fn a_recording_whose_end_cannot_be_written_beside_a_stream_is_not_reported_whole() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails-at-the-end-streaming");
+    let (enc, path) = short_show_without_room(&dir, true);
+    // ffmpeg exits well either way: the stream was a destination still.
+    let done = enc.finish().unwrap();
+    assert_eq!(done.exit_code, Some(0), "{done:?}");
+    assert!(!format!("{done:?}").contains(KEY), "key leaked: {done:?}");
+    // An ffmpeg that says nothing of the failure (6.1, 7.1) leaves the
+    // file as the only witness, and it was read. One that gives the tee's
+    // notice as it finishes (9.1) is taken at its word.
+    let said = RecordingEnd::GivenUp("the file reached the largest size this disk allows".into());
+    let end = done.recording_end.clone();
+    assert!(
+        end == Some(RecordingEnd::Cut) || end == Some(said),
+        "{done:?}"
+    );
+    assert_cut_at_the_limit(&path);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recording_alone_whose_end_cannot_be_written_is_not_reported_whole() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("recording-fails-at-the-end-alone");
+    let (enc, path) = short_show_without_room(&dir, false);
+    match enc.finish() {
+        // An ffmpeg that does not notice exits well without a word (6.1,
+        // 7.1): the file is the only witness, and it was read.
+        Ok(done) => {
+            assert_eq!(done.exit_code, Some(0), "{done:?}");
+            assert_eq!(done.recording_end, Some(RecordingEnd::Cut), "{done:?}");
+            assert_eq!(done.last_error, None, "{done:?}");
+        }
+        // One that notices ends badly and says why (9.1): the reason is
+        // the error, in the operator's words, and the file was read all
+        // the same.
+        Err(OutputError::Failed {
+            last_error, stats, ..
+        }) => {
+            assert_eq!(
+                last_error.as_deref(),
+                Some(
+                    "the end of the recording could not be written: \
+                     the file reached the largest size this disk allows"
+                )
+            );
+            assert_eq!(stats.recording_end, Some(RecordingEnd::Cut), "{stats:?}");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+    assert_cut_at_the_limit(&path);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The reason ffmpeg's `File too large` is given to the operator as.
 const TOO_LARGE: &str =
     "the recording could not be written: the file reached the largest size this disk allows";
@@ -324,6 +444,15 @@ fn a_recording_that_fails_alone_ends_the_encode() {
         matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
         "{err:?}"
     );
+    // What the error says of the file is what the file says: it holds
+    // the show up to the failure, and has no end.
+    let text = err.to_string();
+    let tail = "; the end of the recording may be missing";
+    assert!(text.ends_with(tail), "{text}");
+    let OutputError::Failed { stats, .. } = err else {
+        unreachable!();
+    };
+    assert_eq!(stats.recording_end, Some(RecordingEnd::Cut), "{stats:?}");
     let written = std::fs::metadata(&path).unwrap().len();
     assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
     std::fs::remove_dir_all(dir).unwrap();
@@ -344,6 +473,12 @@ fn a_recording_alone_whose_header_cannot_be_written_ends_the_encode_and_leaves_n
         matches!(&err, OutputError::Failed { last_error: Some(why), .. } if why == TOO_LARGE),
         "{err:?}"
     );
+    let text = err.to_string();
+    assert!(text.ends_with("; nothing was recorded"), "{text}");
+    let OutputError::Failed { stats, .. } = err else {
+        unreachable!();
+    };
+    assert_eq!(stats.recording_end, Some(RecordingEnd::Empty), "{stats:?}");
     // The empty file that took the name is not left behind.
     assert!(!path.exists(), "{:?}", std::fs::metadata(&path));
     std::fs::remove_dir_all(dir).unwrap();

@@ -349,7 +349,10 @@ pub enum OutputState {
     Running,
     /// Finishing (flushing the recording).
     Stopping,
-    /// Finished cleanly; the stats are final.
+    /// Finished; the stats are final. If the session was encoding when it
+    /// was stopped, the recording it was writing is whole, as read from
+    /// its file, unless no frame was written or
+    /// [`OutputView::recording_failed`] says that it had stopped.
     Finished,
     /// Failed to start or exited with an error. While
     /// [`OutputView::restart`] is set the engine starts it again by
@@ -407,10 +410,21 @@ pub struct OutputView {
     /// Why the recording stopped while the stream goes on, in the
     /// operator's words ("the disk is full"): ffmpeg gave the file up and
     /// writes it no more this session, so [`Self::record_path`] holds only
-    /// what was recorded until then. `None` while the recording is written
-    /// and for a session that does not record; kept after the session ends,
-    /// until the next start.
+    /// what was recorded until then. That can come as late as the finish,
+    /// when the recording's end cannot be written; the session is then
+    /// `Failed`, with this reason in its own (an ffmpeg that fails there
+    /// without a word leaves this `None`). `None` while the recording is
+    /// written and for a session that does not record; kept after the
+    /// session ends, until the next start.
     pub recording_failed: Option<String>,
+    /// What the operator should know of a session that is `Finished`,
+    /// in whole sentences: that the recording is complete, read from its
+    /// file, although ffmpeg exited badly or did not exit in time and
+    /// was killed; or that the recording had stopped during the show.
+    /// `None` after a finish that needs no words and for a session that
+    /// failed, whose state carries the reason; kept until the next
+    /// start. A stream key in what ffmpeg wrote is redacted.
+    pub finish_note: Option<String>,
     /// The automatic restart under way: set when an output that had been
     /// running stops by itself, while the engine waits to start it again
     /// (`state` is `Failed`), starts it (`Starting`) and until the

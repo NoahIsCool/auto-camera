@@ -195,15 +195,31 @@ impl Played {
     }
 }
 
-/// Plays `config` unpaced to its end.
-fn play_to_end(config: &SourceConfig) -> Played {
+/// Plays `config` unpaced to its end, and drains its audio until
+/// `at_least` sample frames of it have come.
+///
+/// The audio may outlast the picture: the state turns `Stopped` with the
+/// last frame, and the audio decoder delivers the rest when it gets to
+/// it, at once on a quiet machine and much later on a busy one. So the
+/// wait is for the audio itself, the least of it that the caller goes on
+/// to claim, and only then a moment longer, for audio that should not
+/// come.
+fn play_to_end(config: &SourceConfig, at_least: usize) -> Played {
     let clock = Arc::new(VirtualClock::new());
     let mut src = open_source_with_clock(config, SourceId("file".into()), clock).unwrap();
     let mut blocks = Vec::new();
+    let mut frames = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
-    while src.state() != SourceState::Stopped {
-        blocks.extend(src.drain_audio());
-        assert!(Instant::now() < deadline, "the segment did not end");
+    while src.state() != SourceState::Stopped || frames < at_least {
+        let more = src.drain_audio();
+        frames += more.iter().map(|b| b.frames()).sum::<usize>();
+        blocks.extend(more);
+        assert!(
+            Instant::now() < deadline,
+            "the segment did not end, or its audio did not come: {frames} of {at_least} sample \
+             frames, {:?}",
+            src.state()
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     std::thread::sleep(Duration::from_millis(50));
@@ -245,7 +261,7 @@ fn a_file_opened_at_start_s_2_starts_at_pts_0_with_the_frame_from_2_s() {
 
     // Played as a live source, cut to one frame: that frame is the one
     // from 2 s, with sequence number 0 and PTS 0.
-    let played = play_to_end(&file_config(&clip, 2.0, 0.1));
+    let played = play_to_end(&file_config(&clip, 2.0, 0.1), 1);
     let first = &played.last;
     assert_eq!((first.seq, first.pts), (0, Duration::ZERO));
     assert_eq!(number(first), 20);
@@ -270,7 +286,7 @@ fn a_segment_ends_after_its_duration_with_its_audio() {
     let numbers: Vec<u64> = frames.iter().map(number).collect();
     assert_eq!(numbers, (20..30).collect::<Vec<u64>>());
     // A live source plays the same second, its audio cut with it.
-    let played = play_to_end(&file_config(&clip, 2.0, 1.0));
+    let played = play_to_end(&file_config(&clip, 2.0, 1.0), 48_000 - 480);
     let last = &played.last;
     assert_eq!((last.seq, last.pts), (9, Duration::from_millis(900)));
     assert_eq!(number(last), 29);
@@ -304,7 +320,7 @@ fn a_start_between_frames_starts_the_audio_with_the_next_frame() {
     let Some(tools) = tools() else { return };
     let dir = TempDir::new("between-audio");
     let clip = make_clip(&tools, &dir.0);
-    let played = play_to_end(&file_config(&clip, 2.05, 0.3));
+    let played = play_to_end(&file_config(&clip, 2.05, 0.3), 14_400 - 480);
     assert_eq!(
         number(&played.last),
         23,
@@ -340,7 +356,7 @@ fn an_mpegts_recording_opened_at_start_s_starts_with_the_frame_from_then() {
         assert_eq!((frames[0].seq, frames[0].pts), (0, Duration::ZERO));
     }
     // A live source of the TS plays the same frames with a second of audio.
-    let played = play_to_end(&file_config(&ts, 2.5, 1.0));
+    let played = play_to_end(&file_config(&ts, 2.5, 1.0), 48_000 - 1_200);
     assert_eq!((played.last.seq, number(&played.last)), (9, 34));
     let samples = played.samples;
     assert!(

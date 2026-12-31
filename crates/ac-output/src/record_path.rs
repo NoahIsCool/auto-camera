@@ -32,8 +32,11 @@
 //! again ([`discard_if_empty`]), so a failed start leaves nothing behind
 //! and does not use up a name.
 //!
-//! This is the crate's one place that touches the recording's file system;
+//! This is the crate's one place that changes the recording's file system;
 //! it runs on the thread that starts the encoder, never on the engine's.
+//! (Two others read from it: the recording's size while it is written,
+//! in the private `transport` module, and its end once ffmpeg is gone,
+//! in [`crate::recording_end`].)
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -70,15 +73,20 @@ fn folder_of(path: &Path) -> Option<&Path> {
     path.parent().filter(|dir| !dir.as_os_str().is_empty())
 }
 
+/// The operating system's text for an I/O error, without its error
+/// number.
+pub(crate) fn os_text(error: &io::Error) -> String {
+    let text = error.to_string();
+    match text.rfind(" (os error ") {
+        Some(at) => text[..at].to_owned(),
+        None => text,
+    }
+}
+
 /// An I/O error in the operator's words: the operating system's text
 /// without its error number, put plainly where [`plain_reason`] knows it.
 fn io_reason(error: &io::Error) -> String {
-    let text = error.to_string();
-    let text = match text.rfind(" (os error ") {
-        Some(at) => &text[..at],
-        None => &text,
-    };
-    plain_reason(text)
+    plain_reason(&os_text(error))
 }
 
 /// True when `path` is written as a folder: it ends with a separator.

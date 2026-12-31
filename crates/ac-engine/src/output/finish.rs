@@ -7,7 +7,9 @@
 //! threads. That can take seconds, so a session that stops while the engine
 //! runs (the operator stopped it, or ffmpeg died) is finished on an
 //! `ac-output-finish` helper thread, whose [`Event::Finished`] the next poll
-//! reads; stats read just before finishing stand in when the finish fails.
+//! reads; stats read just before finishing stand in when the finish
+//! brings none. What the result means for a session the operator stopped
+//! is read in `ending`.
 //!
 //! [`OutputController::shutdown`] ends everything. It cancels a restart
 //! that waits, has a running encoder finished the same way, and waits for
@@ -29,8 +31,9 @@
 //! returns, or with the process.
 //!
 //! The limit is the encoder's own finish timeout, after which the encoder
-//! kills ffmpeg, plus [`SHUTDOWN_MARGIN`] for a start that was under way
-//! and for the kill and the joins. So the limit never cuts short a finish
+//! kills ffmpeg, plus [`SHUTDOWN_MARGIN`] for a start that was under way,
+//! for the kill and the joins, and for the look at the recording's end
+//! that every finish ends with. So the limit never cuts short a finish
 //! that works: it only ends the wait for one that cannot end.
 //!
 //! # Invariants
@@ -60,8 +63,9 @@ use crate::snapshot::OutputState;
 
 /// What [`OutputController::shutdown`] allows beyond the encoder's own
 /// finish timeout: for a start that was under way (the encoder probe and
-/// the spawn), and for killing and reaping an ffmpeg that did not finish in
-/// time and joining its threads.
+/// the spawn), for killing and reaping an ffmpeg that did not finish in
+/// time and joining its threads, and for reading how its recording ends
+/// (each of the last two waits a second at most for a drive that hangs).
 pub const SHUTDOWN_MARGIN: Duration = Duration::from_secs(4);
 
 /// The longest [`OutputController::shutdown`] waits for its helpers; see

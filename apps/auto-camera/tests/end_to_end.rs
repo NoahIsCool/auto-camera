@@ -20,8 +20,10 @@
 //!
 //! Then the same with trouble: the encoder killed mid-show (the app starts
 //! it again, the receiver gets a second connection and the recording a
-//! second file, each of them whole), and the app stopped by `SIGTERM`
-//! (the recording is finished and whole up to the signal).
+//! second file, each of them whole), and the app stopped by a signal: by
+//! `SIGTERM` to the app alone, and by `SIGINT` to its whole process
+//! group, as a terminal's Ctrl-C sends it (the recording is finished and
+//! whole up to the signal, and the output says nothing else).
 //!
 //! These are claims about a show that runs in real time, and a machine
 //! that keeps the engine off the CPU cannot give one. The app counts when
@@ -287,12 +289,29 @@ fn start(show: &Show, seconds: u32) -> App {
 fn start_with(show: &Show, seconds: u32, ffmpeg: Option<&Path>) -> App {
     // From here on the machine's timer is watched for this show.
     timer::begin();
+    let mut app = command(show, seconds, ffmpeg);
+    App(app.spawn().expect("the app starts"))
+}
+
+/// [`start`], the app leading a process group of its own, as a job that
+/// a shell starts does. A signal to that group reaches the app and every
+/// child it has not given a group of its own, which is what a terminal's
+/// Ctrl-C does.
+fn start_as_a_job(show: &Show, seconds: u32) -> App {
+    use std::os::unix::process::CommandExt;
+    timer::begin();
+    let mut app = command(show, seconds, None);
+    App(app.process_group(0).spawn().expect("the app starts"))
+}
+
+/// The command that runs the app headless on `show` for `seconds`, with
+/// `ffmpeg` for its decoders and its encoder when one is given.
+fn command(show: &Show, seconds: u32, ffmpeg: Option<&Path>) -> Command {
     let mut app = Command::new(APP);
     if let Some(ffmpeg) = ffmpeg {
         app.env("AC_FFMPEG", ffmpeg);
     }
-    let child = app
-        .arg("--config")
+    app.arg("--config")
         .arg(&show.studio)
         .args(["--headless", "--seconds", &seconds.to_string(), "--record"])
         .arg(&show.record)
@@ -300,10 +319,8 @@ fn start_with(show: &Show, seconds: u32, ffmpeg: Option<&Path>) -> App {
         .arg(show.dir.join("logs"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the app starts");
-    App(child)
+        .stderr(Stdio::piped());
+    app
 }
 
 /// Waits up to `limit` for the app to exit (killing it after) and returns
@@ -699,11 +716,19 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn sigterm_mid_show_leaves_a_finished_recording_up_to_the_signal() {
+/// A show of a minute that a signal ends 8 s in: `SIGTERM` to the app
+/// alone, or, `from_the_terminal`, `SIGINT` to the process group the app
+/// leads. Either way the app exits with 130, its output is finished and
+/// has nothing to add, no encoder is left, and the recording and the
+/// stream are whole up to the signal.
+fn a_signal_ends_the_show(name: &str, from_the_terminal: bool) {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(show) = show("sigterm") else { return };
-    let app = start(&show, 60);
+    let Some(show) = show(name) else { return };
+    let app = if from_the_terminal {
+        start_as_a_job(&show, 60)
+    } else {
+        start(&show, 60)
+    };
     let deadline = Instant::now() + Duration::from_secs(60);
     while encoders_of(&show.record).is_empty() {
         assert!(Instant::now() < deadline, "the encoder never started");
@@ -711,20 +736,25 @@ fn sigterm_mid_show_leaves_a_finished_recording_up_to_the_signal() {
     }
     std::thread::sleep(Duration::from_secs(8));
     let pid = app.0.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    // A group is named by its leader's id with a minus sign before it.
+    let (signal, to) = if from_the_terminal {
+        ("INT", format!("-{pid}"))
+    } else {
+        ("TERM", pid)
+    };
+    let sent = Command::new("kill")
+        .args(["-s", signal, "--", &to])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "kill -s {signal} -- {to}");
     let (code, summary) = finish(app, Duration::from_secs(60));
     assert_eq!(code, Some(130), "{summary}");
-    assert_eq!(
-        summary["output"]["state"], "finished",
-        "{}",
-        summary["output"]
-    );
+    let output = &summary["output"];
+    assert_eq!(output["state"], "finished", "{output}");
+    // An ffmpeg that the signal reached as well would have ended the
+    // recording by itself and exited as from a failure, which a note
+    // would say.
+    assert!(output["finish_note"].is_null(), "{output}");
     assert!(encoders_of(&show.record).is_empty(), "no encoder is left");
     let load = Load::of(&summary);
     let Show {
@@ -740,4 +770,16 @@ fn sigterm_mid_show_leaves_a_finished_recording_up_to_the_signal() {
     assert_eq!(received.len(), 1, "{received:?}");
     check_file(&received[0], 7.0, &load);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sigterm_mid_show_leaves_a_finished_recording_up_to_the_signal() {
+    a_signal_ends_the_show("sigterm", false);
+}
+
+#[test]
+fn a_terminals_interrupt_mid_show_leaves_a_finished_recording_too() {
+    // Ctrl-C goes to every process of the terminal's foreground group.
+    // The encoder leads a group of its own, so the app alone ends it.
+    a_signal_ends_the_show("ctrl-c", true);
 }

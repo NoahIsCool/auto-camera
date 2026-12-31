@@ -4,6 +4,12 @@
 //! over RTMP and over RTMPS, whose TLS handshake is then never answered
 //! (spec M11, and M14: encoder status, visible errors).
 //!
+//! An ffmpeg whose stream waits on such an ingest cannot end before the
+//! attempt it is in has timed out, so a finish that waits less has to
+//! kill it. The recording was closed before that, and the finish must
+//! say so: that test finishes at a moment its own run found an attempt
+//! to have just begun, so that the kill is certain whatever the machine.
+//!
 //! The receiver and the feed that pushes frames on time are the shared
 //! helpers' (`common`), and so is the claim that an outage costs the
 //! recording no frame: it is counted from ffmpeg's start, not from the
@@ -21,7 +27,10 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ac_output::{EncoderStats, OutputConfig, StreamHealth, StreamState, mux_stats_supported};
+use ac_output::{
+    EncoderStats, OutputConfig, OutputError, RecordingEnd, StreamHealth, StreamState,
+    mux_stats_supported,
+};
 use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
@@ -300,6 +309,8 @@ struct SilentIngest {
     port: u16,
     /// Connections accepted so far.
     accepted: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// When the newest of them was accepted.
+    newest: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
     /// Tells the accepting thread to end.
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The accepting thread, which holds the connections open.
@@ -315,13 +326,15 @@ impl SilentIngest {
         let port = listener.local_addr().unwrap().port();
         let accepted = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (count, done) = (accepted.clone(), stop.clone());
+        let newest = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (count, done, at) = (accepted.clone(), stop.clone(), newest.clone());
         let thread = thread::spawn(move || {
             let mut held = Vec::new();
             while !done.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((connection, _)) => {
                         held.push(connection);
+                        *at.lock().unwrap() = Some(Instant::now());
                         count.fetch_add(1, Ordering::SeqCst);
                     }
                     Err(_) => thread::sleep(Duration::from_millis(20)),
@@ -331,9 +344,17 @@ impl SilentIngest {
         Self {
             port,
             accepted,
+            newest,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// How long ago the newest connection was accepted, if any was. The
+    /// accepting thread looks every 20 ms, so the connection is at least
+    /// this old and at most that much older.
+    fn newest_accepted(&self) -> Option<Duration> {
+        self.newest.lock().unwrap().map(|at| at.elapsed())
     }
 
     /// Connections accepted so far.
@@ -430,6 +451,54 @@ fn an_ingest_that_goes_silent_is_given_up_and_retried_within_ten_seconds() {
         return;
     }
     stream_to_a_silent_ingest("rtmp", "silent");
+}
+
+/// How long the finish of the test below waits for ffmpeg: well under
+/// the stream's I/O timeout of five seconds, which is how long ffmpeg
+/// stays in an attempt on an ingest that says nothing.
+const SHORT_FINISH: Duration = Duration::from_secs(2);
+
+/// For this long an attempt on the ingest counts as just begun: ffmpeg
+/// is then held in it for twice [`SHORT_FINISH`] still.
+const JUST_BEGUN: Duration = Duration::from_secs(1);
+
+#[test]
+fn an_ffmpeg_killed_while_its_stream_waits_leaves_a_whole_recording_and_says_so() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    let dir = common::scratch_dir("silent-killed");
+    let path = dir.join("program.mp4");
+    let ingest = SilentIngest::start();
+    let url = format!("rtmp://127.0.0.1:{}/live/{KEY}", ingest.port);
+    let enc = common::start(&config(path.clone(), url)).unwrap();
+    let mut feed = Feed::new(&enc);
+    let begun = feed.until_started();
+    let late_before = feed.late;
+    // The first attempt will do when ffmpeg was quick to report its first
+    // frame; on a machine where it was not, the next one comes after the
+    // timeout and the wait between attempts.
+    feed.until(Duration::from_secs(30), |_| {
+        ingest.newest_accepted().is_some_and(|ago| ago < JUST_BEGUN)
+    })
+    .unwrap_or_else(|| panic!("no attempt on the ingest: {:?}", enc.stats()));
+    let (frames, late_since) = (feed.frames, feed.late - late_before);
+    let err = enc.finish_with_timeout(SHORT_FINISH).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "ffmpeg did not finish within 2 s and was killed; the recording is complete"
+    );
+    let OutputError::Timeout(killed) = err else {
+        panic!("{err:?}");
+    };
+    let end = killed.stats.recording_end.clone();
+    assert_eq!(end, Some(RecordingEnd::Complete), "{killed:?}");
+    // The statistics are the final ones, and the file is the whole show.
+    assert!(!killed.stats.ffmpeg_alive, "{killed:?}");
+    assert_kept_up(&begun, &killed.stats, frames, late_since);
+    assert_eq!(recorded_frames(&path), frames, "the recording is whole");
+    drop(ingest);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

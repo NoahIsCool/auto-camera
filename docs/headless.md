@@ -32,7 +32,13 @@ in the window, and the run goes on: `output.restarts` counts those
 restarts and `output.restart_error` says why the newest was needed (each
 restart records to the next free file name, and the output's other counts
 are the last session's). The run fails only when the output failed for
-good, or is still down when its time is up:
+good, is still down when its time is up, or left a recording without its
+end or one that could not be read (the file is read after the stop, since
+ffmpeg does not always say). An ffmpeg that exited badly or had to be
+killed at the end does not fail a run whose recording is complete all
+the same: `output.finish_note` then says so, as it does when the
+recording had stopped during the run while the stream went on (`null`
+otherwise):
 
 ```json
 {

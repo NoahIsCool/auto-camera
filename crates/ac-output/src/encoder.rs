@@ -9,8 +9,11 @@
 //! audio listener (when audio is configured), takes a free name for the
 //! recording (the wanted one, or a numbered sibling when it exists:
 //! [`crate::record_path`]; the last step that can fail before ffmpeg, so
-//! an earlier failure leaves no file behind), spawns ffmpeg and starts
-//! four threads (video writer, audio
+//! an earlier failure leaves no file behind), spawns ffmpeg (in a process
+//! group of its own, so that a terminal's Ctrl-C reaches only the app,
+//! which then finishes ffmpeg like any other stop: an ffmpeg that takes
+//! the signal itself finishes the file and exits with a status that
+//! reads as a failure) and starts four threads (video writer, audio
 //! writer, progress reader, stderr reader, which owns the stream monitor
 //! and watches for the recording being given up, or failing as the only
 //! destination) and, for a recording, a fifth, the size reader: the only
@@ -66,6 +69,7 @@ use crate::args::{
 use crate::config::{Encoder, EncoderChoice, OutputConfig, choose_working_encoder};
 use crate::progress::Progress;
 use crate::record_path;
+use crate::recording_end::RecordingEnd;
 use crate::stream::{StreamHealth, StreamMonitor, settle_time};
 use crate::transport::{
     self, AUDIO_ACCEPT_TIMEOUT, AUDIO_QUEUE_BLOCKS, Shared, VIDEO_QUEUE_FRAMES,
@@ -74,13 +78,19 @@ use crate::transport::{
 mod finish;
 mod push;
 
+pub use finish::TimedOut;
+
 /// How long [`ProgramEncoder::finish`] waits for ffmpeg before killing it:
 /// the stream's I/O timeout and three seconds more. ffmpeg closes the
 /// recording first and then the stream, whose thread may be in the middle
 /// of an attempt to reach an ingest that does not answer; that attempt
 /// ends within [`RTMP_IO_TIMEOUT_SECONDS`], and ffmpeg then exits by
-/// itself. A shorter wait would kill it, and report a failed finish, for
-/// nothing worse than a stream that was down when the show ended.
+/// itself. A shorter wait would kill it for nothing worse than a stream
+/// that was down when the show ended. The wait does not cover every such
+/// ffmpeg: the first attempt that fails is followed by a second at once,
+/// so one told to end during the first seconds of an outage takes ten
+/// seconds, and is killed. Its recording was closed long before, which
+/// the finish reads from the file ([`crate::recording_end`]).
 pub const DEFAULT_FINISH_TIMEOUT: Duration =
     Duration::from_secs(RTMP_IO_TIMEOUT_SECONDS as u64 + 3);
 
@@ -147,6 +157,15 @@ pub struct EncoderStats {
     /// word, and neither is a pipe that broke because ffmpeg went. A
     /// reason in the operator's words stands alone, whatever its age.
     pub error_burst: Vec<String>,
+    /// How the recording ended: `None` while ffmpeg runs, and for an
+    /// encode that does not record. A finish fills it in once ffmpeg is
+    /// gone, from the end of the recording's file, or with ffmpeg's reason
+    /// for a recording it gave up
+    /// ([`ProgramEncoder::recording_failure`]). Nothing else says whether
+    /// a recording was written to its end: an ffmpeg whose last writes to
+    /// it failed still exits well, without a word
+    /// ([`crate::recording_end`]).
+    pub recording_end: Option<RecordingEnd>,
     /// True once ffmpeg's log was read to its end: no line of ffmpeg's
     /// can follow, so `error_burst` is all of what ffmpeg ended on. The
     /// log ends when ffmpeg exits, but its reader gets there on a thread
@@ -204,6 +223,10 @@ pub struct ProgramEncoder {
     /// most [`SIZE_JOIN_LIMIT`](transport::SIZE_JOIN_LIMIT), because a read
     /// of the recording's size can hang on its drive.
     size_thread: Option<JoinHandle<()>>,
+    /// True once a finish has read how the recording ended and given an
+    /// empty file's name back, within its limit: the drop that follows
+    /// then leaves the drive alone, which may be one that hangs.
+    settled: bool,
 }
 
 impl std::fmt::Debug for ProgramEncoder {
@@ -283,12 +306,18 @@ impl ProgramEncoder {
             config.record_path = Some(record_path::reserve(wanted)?);
         }
         let args = build_ffmpeg_args(&config, &encoder, audio_url.as_deref(), abilities);
-        let spawned = Command::new(&config.ffmpeg)
+        let mut command = Command::new(&config.ffmpeg);
+        command
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let spawned = command.spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {
@@ -311,6 +340,7 @@ impl ProgramEncoder {
             audio_tx: listener.is_some().then_some(audio_tx),
             threads: Vec::new(),
             size_thread: None,
+            settled: false,
             config,
         };
         // From here on, an early return drops `enc`, which kills ffmpeg.
@@ -434,6 +464,7 @@ impl ProgramEncoder {
             exit_code,
             last_error,
             error_burst,
+            recording_end: None,
             errors_final,
             progress,
             stream,

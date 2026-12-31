@@ -304,6 +304,16 @@ fn finish_detections(
     (Some(summary), first(error, failed, log))
 }
 
+/// Why a run fails on an output that is in `state` where it should be
+/// running or finished: the reason of one that failed, as the engine
+/// words it, and the state itself of any other.
+fn output_failed(state: &OutputState) -> String {
+    match state {
+        OutputState::Failed(why) => format!("the output failed: {why}"),
+        other => format!("the output did not finish: it is {other:?}"),
+    }
+}
+
 /// `why`, or why the engine died when it did (a dead engine also makes
 /// every wait end early).
 fn failure(h: &EngineHandle, why: &str) -> String {
@@ -428,7 +438,7 @@ fn drive(
             .ok_or_else(|| failure(&h, "the recording was not finalized in time"))?;
         sampler.record(&snap);
         if snap.output.state != OutputState::Finished {
-            return Err(format!("the output failed: {:?}", snap.output.state));
+            return Err(output_failed(&snap.output.state));
         }
     }
     never_delivered(&h.snapshot()).map_or(Ok(()), Err)
@@ -458,7 +468,7 @@ fn run_for(
             return Err(INTERRUPTED.into());
         }
         if matches!(snap.output.state, OutputState::Failed(_)) && snap.output.restart.is_none() {
-            return Err(format!("the output failed: {:?}", snap.output.state));
+            return Err(output_failed(&snap.output.state));
         }
         down = still_down(&snap.output);
     }

@@ -125,6 +125,19 @@ fn run_logged(args: &[&OsStr], logs: &Path) -> (ExitStatus, String, String) {
     (status, stdout.join().unwrap(), stderr.join().unwrap())
 }
 
+/// Whether the engine of the run that wrote `summary` kept time: it
+/// reports no tick that began late and none skipped. A run lasts its
+/// seconds of real time, and only an engine that kept time has covered
+/// as much of its own by the end: one that the machine held up has run
+/// fewer ticks and applied fewer passes, and says so here. What a run of
+/// a given length must have counted is therefore claimed of a run that
+/// kept time.
+fn kept_time(summary: &serde_json::Value) -> bool {
+    let timing = &summary["timing"];
+    let count = |name: &str| timing[name].as_u64().expect("a count in the timing");
+    count("late_ticks") + count("skipped_ticks") == 0
+}
+
 #[test]
 fn a_headless_demo_writes_one_trace_line_per_tick() {
     let path = temp_path("demo.jsonl");
@@ -135,7 +148,10 @@ fn a_headless_demo_writes_one_trace_line_per_tick() {
     let text = text.expect("the trace was written");
     let summary: serde_json::Value = serde_json::from_str(&summary).expect("a JSON summary");
     let ticks = summary["ticks"].as_u64().expect("a tick count");
-    assert!(ticks >= 60, "2 s at 30 fps and the setup: {ticks}");
+    assert!(
+        ticks >= 60 || !kept_time(&summary),
+        "2 s at 30 fps and the setup: {ticks}"
+    );
     assert_eq!(text.lines().count() as u64, ticks);
     assert_eq!(summary["trace"]["records"], ticks);
     assert_eq!(summary["trace"]["missing"], 0);
@@ -244,7 +260,10 @@ fn a_headless_demo_records_its_detections_for_replay() {
     assert!(status.success(), "{status:?}: {stderr}");
     let summary: serde_json::Value = serde_json::from_str(&summary).expect("a JSON summary");
     let applied = summary["sources"][0]["discovery_applied"].as_u64().unwrap();
-    assert!(applied >= 10, "10 passes a second for 2 s: {applied}");
+    assert!(
+        applied >= 10 || !kept_time(&summary),
+        "10 passes a second for 2 s: {applied}"
+    );
     assert_eq!(summary["detections"]["records"], applied);
     assert_eq!(summary["detections"]["missing"], 0);
     let passes = parse_pass_log(&text.expect("the log was written")).expect("every line a pass");

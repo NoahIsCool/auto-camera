@@ -423,6 +423,11 @@ pub fn output(
         };
         ui.label(RichText::new(output_status(out)).strong().color(color));
     });
+    // What the engine says of a finished session that needs a word: its
+    // recording is whole although ffmpeg ended badly, or had stopped.
+    if let Some(note) = &out.finish_note {
+        ui.label(note);
+    }
     if !idle || out.stats.is_some() {
         ui.label(RichText::new(destinations(out)).weak());
         ui.label(format!("{} frames pushed", out.frames_pushed));

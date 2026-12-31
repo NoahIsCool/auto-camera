@@ -160,6 +160,33 @@ fn a_cause_in_the_operators_words_stands_alone() {
 }
 
 #[test]
+fn a_cause_once_recorded_is_remembered_whatever_follows() {
+    let start = Instant::now();
+    let mut log = ErrorLog::default();
+    assert!(!log.has_cause());
+    // Lines of ffmpeg's and of the stream are no cause, nor is a pipe's
+    // failure.
+    log.record("mp4: Error writing", Kind::Other, start);
+    log.record("tcp: Connection refused", Kind::Stream, start);
+    assert!(!log.has_cause());
+    let mut piped = ErrorLog::default();
+    piped.record("the video pipe failed", Kind::Pipe, start);
+    assert!(!piped.has_cause());
+
+    log.record("the drive is full", Kind::Cause, after(start, 1));
+    assert!(log.has_cause());
+    // A line that begins a new burst long after it takes its place in
+    // what is read, and undoes nothing of what was said.
+    let later = after(start, 1) + BURST + BURST;
+    log.record("an ac-output thread panicked", Kind::Other, later);
+    assert_eq!(log.burst(), ["an ac-output thread panicked"]);
+    assert!(log.has_cause());
+    log.clear_stream();
+    log.close(later);
+    assert!(log.has_cause());
+}
+
+#[test]
 fn a_reconnection_forgets_the_streams_burst_and_no_other_line() {
     let start = Instant::now();
     let mut log = ErrorLog::default();
