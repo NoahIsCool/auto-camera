@@ -13,9 +13,9 @@
 //! with the stream has its line then, and not only when that session
 //! ends, which may be an hour later: the header and the alarm that say
 //! so in the window leave nothing behind. A part that left no file has
-//! its line too. Where its recording was known to have stopped, the
-//! file was named here then, as one that holds the show up to there,
-//! and the line names it again to take that back: `recording
+//! its line too. One whose recording was known to have stopped is told
+//! under its name: as a rule the file was named here then, as one that
+//! holds the show up to there, and the line takes that back: `recording
 //! /Volumes/Shows/show.mp4: nothing was recorded (the disk is full)`.
 //! Any other has no name, since no file is there and a later one may
 //! bear it: `recording: a part of the show was not recorded (the disk
@@ -51,7 +51,10 @@
 //!   missed: a show shorter than that which ends as the one before did,
 //!   in a file of the same name, is not noted a second time, and a file
 //!   whose end is read less than a poll before the operator's next
-//!   Start, which begins a new list, is not noted at all.
+//!   Start, which begins a new list, is not noted at all. And what
+//!   falls within one poll is told in the watcher's order, the output's
+//!   state first: the line of a file that held nothing then follows
+//!   that of a run which has taken its name already.
 //! * The part of a session that was given no frame has no line: the
 //!   engine forgets it. Nor has any file a line of how it ended when
 //!   the app gave up waiting for an engine that would not stop: that
@@ -82,8 +85,8 @@ fn is_told(part: &RecordingPart) -> bool {
 
 /// The line for `part`, of which something is told ([`is_told`]): a
 /// warning when the file needs a look. A part without a file is told
-/// under its name only where that name was told before, as a recording
-/// that stopped; see the module docs.
+/// under its name only when its recording was known to have stopped;
+/// see the module docs.
 fn note(part: &RecordingPart) -> Note {
     let level = if part.is_doubtful() {
         Level::WARN

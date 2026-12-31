@@ -489,8 +489,9 @@ fn a_show_of_which_nothing_was_recorded_says_so_at_its_end() {
     assert_eq!(c.view().record_path, None);
     assert!(!path.exists());
     // The same show with a restart in it: both sessions are parts
-    // without a file, the list is shown, and the note speaks of the
-    // time since the restart.
+    // without a file, the list is shown, and the note still says that
+    // nothing was recorded, not that nothing was since the restart:
+    // there is no file from before it either.
     c.start(Some(URL.to_owned()), Some(path.clone()), None)
         .unwrap();
     run_for(&mut c, ESTABLISHED_AFTER);
@@ -507,7 +508,7 @@ fn a_show_of_which_nothing_was_recorded_says_so_at_its_end() {
     assert_eq!(c.state(), &OutputState::Finished);
     assert_eq!(
         c.view().finish_note.as_deref(),
-        Some("Nothing was recorded since the output was last started again: the disk is full.")
+        Some("Nothing was recorded: the disk is full.")
     );
     assert_eq!(
         listed(&c),
@@ -1031,9 +1032,10 @@ fn a_note_calls_the_last_file_complete_when_the_show_is_in_several() {
             "show-2.mp4: complete",
         ]
     );
-    // One file again, listed beside one kept from the show before,
-    // whose end was still awaited at the Start: that one is no part
-    // of this show, and the recording is the one file.
+    // A file kept from the show before, whose end was still awaited
+    // at the Start, counts as a part of the list: the operator started
+    // again within a moment of the output's death, and the note agrees
+    // with the list under it.
     let mut c = by_hand();
     c.session = 1;
     c.parts.begin(1, Path::new("/rec/show.mp4"));
@@ -1047,7 +1049,10 @@ fn a_note_calls_the_last_file_complete_when_the_show_is_in_several() {
     assert_eq!(c.state(), &OutputState::Finished);
     assert_eq!(
         c.view().finish_note.as_deref(),
-        Some("The recording is complete. ffmpeg did not finish within 8 s and was killed.")
+        Some(
+            "The last file of the recording is complete. ffmpeg did not finish within 8 s and \
+             was killed."
+        )
     );
     assert_eq!(
         listed(&c),

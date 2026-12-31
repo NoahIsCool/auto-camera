@@ -370,8 +370,8 @@ pub struct RecordingSummary {
     /// The file; `null` for a part that ended `empty`, which left
     /// none. (The name such a part had is free for a later one, and a
     /// part that began without its recording has only the name that was
-    /// asked for, under which the run's first file lies: neither is a
-    /// name to act on.)
+    /// asked for, under which as a rule the run's first file lies:
+    /// neither is a name to act on.)
     pub path: Option<PathBuf>,
     /// How it ended, in a word: `complete`; `cut` (it lacks the end a
     /// finished recording has); `given_up` (ffmpeg gave the recording

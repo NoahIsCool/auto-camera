@@ -11,8 +11,10 @@
 //!   it, and its recording becomes a part of the show's list of files
 //!   ([`super::parts`]). A restart that had to go on without the
 //!   recording that was asked for becomes a part too, one without a
-//!   file from its beginning. A start that failed fails the session,
-//!   unless the operator had stopped it meanwhile.
+//!   file from its beginning, unless the operator's Stop came while it
+//!   started: that session is ended at once and is no part. A start
+//!   that failed fails the session, unless the operator had stopped it
+//!   meanwhile.
 //! * A finish closes the part of its own session, with how the file
 //!   ends as the encoder read it and with who ended the session. Only
 //!   the finish of the session that is being stopped also ends that
@@ -103,8 +105,8 @@ impl OutputController {
                     let told = self.recording_failed.as_deref();
                     // What is said of the file that was finished is said
                     // of the last of several when the show has others.
-                    let others = self.parts.has_others(session);
-                    let (stats, ending) = ending::ending(result, *before, url, told, others);
+                    let rest = self.parts.rest_of(session);
+                    let (stats, ending) = ending::ending(result, *before, url, told, rest);
                     // Only a session that is stopping waits for its
                     // finish: one that failed keeps its reason, and one
                     // the operator ended while its restart waited stays

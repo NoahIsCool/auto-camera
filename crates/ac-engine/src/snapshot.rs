@@ -411,14 +411,14 @@ pub struct OutputView {
     /// `None` again once that file proved empty and was removed.
     pub record_path: Option<PathBuf>,
     /// Why the recording stopped while the stream goes on, in the
-    /// operator's words ("the disk is full"): ffmpeg gave the file up and
-    /// writes it no more this session, so [`Self::record_path`] holds only
-    /// what was recorded until then. That can come as late as the finish,
-    /// when the recording's end cannot be written; the session is then
-    /// `Failed`, with this reason in its own (an ffmpeg that fails there
-    /// without a word leaves this `None`). `None` while the recording is
-    /// written and for a session that does not record; kept after the
-    /// session ends, until the next start.
+    /// operator's words ("the disk is full"): ffmpeg gave the file up, so
+    /// [`Self::record_path`] holds only what was recorded until then, or
+    /// the output was started again without it (and names no file). It
+    /// can come as late as the finish, when the recording's end cannot be
+    /// written; the session is then `Failed`, with this reason in its own
+    /// (an ffmpeg that fails there without a word leaves this `None`).
+    /// `None` while the recording is written and for a session that does
+    /// not record; kept after the session ends, until the next start.
     pub recording_failed: Option<String>,
     /// What the operator should know of a session that is `Finished`,
     /// in whole sentences: that the recording is complete, read from its

@@ -76,6 +76,9 @@ fn a_live_session_counts_its_output_time() {
         ["DIRECTOR SUGGEST", "ON AIR 1:15", "REC FAILED"]
     );
     assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
+    // It stays so while that session is being stopped.
+    snap.output.state = OutputState::Stopping;
+    assert_eq!(look(&snap, "REC FAILED"), Look::Warning);
     // Once the session is over the lamp is off, whatever the view
     // keeps of the loss.
     snap.output.state = OutputState::Finished;

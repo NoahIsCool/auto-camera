@@ -40,9 +40,10 @@
 //! running again in the next file, and two files would read as being
 //! written. A Start that comes in that time keeps such a part on the
 //! new show's list: what became of the file is still owed to the
-//! operator, and the list is the one place that tells it. It is no part
-//! of the new show, though, and what is said of that show's own parts
-//! leaves it out ([`Parts::has_others`]).
+//! operator, and the list is the one place that tells it. It counts
+//! there as a part like the new ones: the operator started the output
+//! again within a moment of its death, and the card and the notes of a
+//! finish speak of the two files as of one show's.
 //!
 //! Beside a stream a recording can stop while its session goes on:
 //! ffmpeg gives the file up when it cannot write it, and streams on.
@@ -119,10 +120,6 @@
 //! While a session runs whose recording was given up, its part reads
 //! "stopped during the show" although its file may hold nothing: that is
 //! known only once the session's finish has looked.
-//!
-//! A file kept from the show before is listed with the new show's parts
-//! and not marked as the older one: a reader of the list alone counts it
-//! with them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -274,8 +271,8 @@ impl RecordingPart {
     }
 
     /// The part in one line: the file's name and how it ended. A part
-    /// without a file ([`Self::has_file`]) is better told without the
-    /// name, which a later file may bear.
+    /// without a file ([`Self::has_file`]) is as a rule better told
+    /// without the name, which a later file may bear.
     pub fn in_words(&self) -> String {
         format!("{}: {}", self.name(), self.how())
     }
@@ -335,15 +332,24 @@ pub(super) enum EndedBy {
     Itself,
 }
 
+/// What a show's list holds beside the part of one session: what the
+/// note of that session's finish has to know of the rest of the show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rest {
+    /// Nothing: the session's part is the only one, if it has one.
+    Nothing,
+    /// Other parts, none of which has a file: of the rest of the show
+    /// there is no recording either.
+    Unrecorded,
+    /// Other parts, one of which at least has a file.
+    Recorded,
+}
+
 /// The files of the show's recording, oldest first; see the module docs.
 #[derive(Debug, Default)]
 pub(super) struct Parts {
     /// Each part with the number of the session that wrote it.
     entries: Vec<(u64, RecordingPart)>,
-    /// How many of the entries, the first ones, are kept from the show
-    /// before: files whose end was still awaited at the operator's
-    /// Start. They are listed, and are no parts of this show.
-    earlier: usize,
     /// The parts as the view carries them, made anew at every change so
     /// that a snapshot takes them without copying.
     listed: Arc<[RecordingPart]>,
@@ -354,7 +360,6 @@ impl Parts {
     /// end is still awaited stays on it (see the module docs).
     pub(super) fn begin_show(&mut self) {
         self.entries.retain(|(_, part)| !part.end.is_closed());
-        self.earlier = self.entries.len();
         self.relist();
     }
 
@@ -442,10 +447,6 @@ impl Parts {
             .position(|(of, part)| *of == session && !part.end.is_closed());
         if let Some(at) = open {
             self.entries.remove(at);
-            // One of the files kept from the show before: one fewer.
-            if at < self.earlier {
-                self.earlier -= 1;
-            }
             self.relist();
         }
     }
@@ -472,12 +473,20 @@ impl Parts {
         }
     }
 
-    /// True when the show has a part beside that of `session`: it is in
-    /// more than the one file `session` wrote, or a part of it is in no
-    /// file. A file kept from the show before is none of its parts.
-    pub(super) fn has_others(&self, session: u64) -> bool {
-        let mut of_this_show = self.entries.iter().skip(self.earlier);
-        of_this_show.any(|(of, _)| *of != session)
+    /// What the list holds beside the part of `session` ([`Rest`]): the
+    /// show may be in more than the one file `session` wrote, or parts
+    /// of it in no file. A file kept from the show before counts like
+    /// any other part (see the module docs).
+    pub(super) fn rest_of(&self, session: u64) -> Rest {
+        let mut others = self.entries.iter().filter(|(of, _)| *of != session);
+        let Some((_, first)) = others.next() else {
+            return Rest::Nothing;
+        };
+        if first.has_file() || others.any(|(_, part)| part.has_file()) {
+            Rest::Recorded
+        } else {
+            Rest::Unrecorded
+        }
     }
 
     /// The parts, for the view.

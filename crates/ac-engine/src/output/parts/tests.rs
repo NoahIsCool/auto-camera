@@ -245,8 +245,9 @@ fn a_restart_without_its_recording_is_a_part_without_a_file_from_its_beginning()
     let mut parts = Parts::default();
     parts.begin_without(1, Path::new("/rec/show.mp4"), "the folder is gone");
     assert!(worth_listing(&parts.listed()));
-    assert!(!parts.has_others(1));
-    assert!(parts.has_others(2));
+    // To a later session it is a part of the show, and no recording.
+    assert_eq!(parts.rest_of(1), Rest::Nothing);
+    assert_eq!(parts.rest_of(2), Rest::Unrecorded);
 }
 
 #[test]
@@ -492,67 +493,52 @@ fn the_view_is_handed_the_same_list_until_it_changes() {
 }
 
 #[test]
-fn a_list_knows_whether_the_show_is_in_other_files_too() {
+fn a_list_knows_what_the_show_has_beside_one_sessions_part() {
     let mut parts = Parts::default();
-    assert!(!parts.has_others(1));
+    assert_eq!(parts.rest_of(1), Rest::Nothing);
     parts.begin(1, Path::new("/rec/show.mp4"));
-    assert!(!parts.has_others(1), "its own file is no other");
-    // A session that has no file of its own (it only streams) asks too.
-    assert!(parts.has_others(2));
+    assert_eq!(parts.rest_of(1), Rest::Nothing, "its own file is no other");
+    // A session that has no part of its own (it only streams) asks too.
+    assert_eq!(parts.rest_of(2), Rest::Recorded);
     parts.begin(2, Path::new("/rec/show-2.mp4"));
-    assert!(parts.has_others(1) && parts.has_others(2));
-    // A part that left no file is a part of the show all the same.
+    assert_eq!(parts.rest_of(1), Rest::Recorded);
+    assert_eq!(parts.rest_of(2), Rest::Recorded);
+    // A part that left no file is a part of the show all the same, and
+    // no recording of it.
     parts.close(1, Some(RecordingEnd::Empty), EndedBy::Itself);
-    assert!(parts.has_others(2));
+    assert_eq!(parts.rest_of(2), Rest::Unrecorded);
+    assert_eq!(parts.rest_of(1), Rest::Recorded);
+    // One file among the others is enough, wherever it stands.
+    parts.begin_without(3, Path::new("/rec/show.mp4"), "the drive is gone");
+    assert_eq!(parts.rest_of(2), Rest::Unrecorded);
+    assert_eq!(parts.rest_of(3), Rest::Recorded);
+    assert_eq!(parts.rest_of(1), Rest::Recorded);
+    assert_eq!(parts.rest_of(4), Rest::Recorded);
+    let never = RecordingEnd::NeverBegun("the disk is full".into());
+    parts.close(2, Some(never), EndedBy::Itself);
+    assert_eq!(parts.rest_of(4), Rest::Unrecorded);
     // One that was forgotten is none.
     let mut parts = two_open();
     parts.forget(1);
-    assert!(!parts.has_others(2));
-    assert!(parts.has_others(1));
+    assert_eq!(parts.rest_of(2), Rest::Nothing);
+    assert_eq!(parts.rest_of(1), Rest::Recorded);
 }
 
 #[test]
-fn a_file_kept_from_the_show_before_is_no_part_of_the_new_show() {
-    // The old show's second file is still being read at the Start.
+fn a_file_kept_from_the_show_before_counts_as_a_part_of_the_list() {
+    // The old show's second file is still being read at the Start: the
+    // operator started again within a moment of the output's death,
+    // and what is said of the list's parts is said of both files.
     let mut parts = two_open();
     parts.close(1, Some(RecordingEnd::Complete), EndedBy::Itself);
     parts.interrupted(2);
     parts.begin_show();
     parts.begin(3, Path::new("/rec/show-3.mp4"));
     assert_eq!(listed(&parts).len(), 2);
-    assert!(!parts.has_others(3), "the new show is in one file");
-    // Nor is it one once its end is known.
-    parts.close(2, Some(RecordingEnd::Cut), EndedBy::Itself);
-    assert!(!parts.has_others(3));
-    // The new show's own second part is.
-    parts.begin(4, Path::new("/rec/show-4.mp4"));
-    assert!(parts.has_others(3) && parts.has_others(4));
-    // A kept file that proves to have held nothing is forgotten, and
-    // so is a part of the new show: either way the kept ones stay the
-    // older, and the new show's parts are counted as before.
-    let mut parts = two_open();
-    parts.interrupted(1);
-    parts.interrupted(2);
-    parts.begin_show();
-    parts.begin(3, Path::new("/rec/show-3.mp4"));
-    parts.forget(1);
-    assert_eq!(listed(&parts).len(), 2);
-    assert!(!parts.has_others(3));
-    parts.begin(4, Path::new("/rec/show-4.mp4"));
-    assert!(parts.has_others(3) && parts.has_others(4));
-    parts.forget(3);
-    assert!(!parts.has_others(4), "the kept file is still the older");
-    parts.forget(2);
-    assert!(!parts.has_others(4));
-    parts.begin(5, Path::new("/rec/show-5.mp4"));
-    assert!(parts.has_others(4) && parts.has_others(5));
-    // The Start after counts anew: what is kept then is the older.
-    parts.interrupted(4);
-    parts.close(5, Some(RecordingEnd::Complete), EndedBy::Stop);
-    parts.begin_show();
-    parts.begin(6, Path::new("/rec/show-6.mp4"));
-    assert_eq!(listed(&parts).len(), 2);
-    assert!(!parts.has_others(6));
+    assert_eq!(parts.rest_of(3), Rest::Recorded);
+    // One that proves to have held nothing is no recording.
+    parts.close(2, Some(RecordingEnd::Empty), EndedBy::Itself);
+    assert_eq!(parts.rest_of(3), Rest::Unrecorded);
 }
 
 #[test]

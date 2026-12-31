@@ -210,9 +210,9 @@ detector to be ready.
   see whether it is all there. "Stopped during the show" repeats the
   "Recording stopped" alarm of the show: the file holds the show up to
   there. "Nothing was recorded" says that there is no such file: the
-  recording stopped before anything was written, and "since the output
-  was last started again" when that is true only of the show's last
-  part, the earlier ones being in the files listed under it.
+  recording stopped before anything was written. It says "since the
+  output was last started again" when there is a file from before
+  that, which is listed under it.
 - **"Error compiling model"** when OWLv2 loads: a first compile was
   interrupted. Delete `models/owlv2-split-onnx/coreml-cache` and start
   again.

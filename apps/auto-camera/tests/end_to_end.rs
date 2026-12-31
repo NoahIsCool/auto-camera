@@ -506,18 +506,23 @@ fn recordings(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The files of the recording as `output`, a summary's, lists them: each
-/// file's name, its end in a word, and whether the output stopped by
-/// itself while it was written.
+/// file's name (`(no file)` for a part that left none), its end in a
+/// word, and whether the output stopped by itself while it was written.
 fn listed(output: &serde_json::Value) -> Vec<(String, String, bool)> {
     let files = output["recordings"].as_array().expect("the list of files");
     files
         .iter()
         .map(|file| {
-            let path = Path::new(file["path"].as_str().expect("a path"));
-            let name = path.file_name().expect("a file name").to_string_lossy();
+            let name = file["path"].as_str().map_or_else(
+                || "(no file)".to_owned(),
+                |path| {
+                    let name = Path::new(path).file_name().expect("a file name");
+                    name.to_string_lossy().into_owned()
+                },
+            );
             let end = file["end"].as_str().expect("an end");
             let interrupted = file["interrupted"].as_bool().expect("a flag");
-            (name.into_owned(), end.to_owned(), interrupted)
+            (name, end.to_owned(), interrupted)
         })
         .collect()
 }

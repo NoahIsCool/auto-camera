@@ -90,7 +90,10 @@
 //! one ([`super::parts`]). A note that calls the recording complete
 //! therefore says "the last file of the recording" when the show has
 //! other parts as well: it stands above that list, in which an earlier
-//! file may be the one to look at.
+//! file may be the one to look at. And a note that nothing was recorded
+//! says "since the output was last started again" when that list has a
+//! file from before, and only then: without one, nothing of the show
+//! was recorded at all.
 //!
 //! The words are this module's and the encoder's own, but for what
 //! ffmpeg wrote as it ended. Only that part is passed through the
@@ -113,6 +116,8 @@
 
 use ac_output::config::redact;
 use ac_output::{EncoderStats, OutputError, RecordingEnd, TimedOut};
+
+use super::parts::Rest;
 
 /// How the finish of a session that was told to stop came out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,10 +205,11 @@ fn stopped_early_note(told: &str) -> String {
 /// What the operator is told at the end of a session that recorded
 /// nothing, of which they were told while it ran that the recording had
 /// stopped, for the reason `told`: no file is left of it, which the
-/// alarm did not say. `others`: the show has other parts, so this is
-/// said of the time since the output was last started again.
-fn nothing_recorded_note(told: &str, others: bool) -> String {
-    let since = if others {
+/// alarm did not say. `file_before`: the show has a file from before,
+/// so this is said of the time since the output was last started
+/// again; without one it is said of the whole show.
+fn nothing_recorded_note(told: &str, file_before: bool) -> String {
+    let since = if file_before {
         " since the output was last started again"
     } else {
         ""
@@ -222,14 +228,14 @@ fn lost_at_the_end(why: &str) -> String {
 
 /// How a session ended whose ffmpeg exited well, from its final
 /// statistics (see the module's table); `told`: why its recording had
-/// stopped, if the operator was told so while the session ran; `others`:
-/// the show has other parts beside this session's.
-fn after_a_clean_exit(stats: &EncoderStats, told: Option<&str>, others: bool) -> Ending {
+/// stopped, if the operator was told so while the session ran; `rest`:
+/// what the show has beside this session's part.
+fn after_a_clean_exit(stats: &EncoderStats, told: Option<&str>, rest: Rest) -> Ending {
     match (&stats.recording_end, told) {
         (Some(RecordingEnd::Complete), _) | (None, None) => Ending::Clean,
         (Some(RecordingEnd::GivenUp(_)), Some(told)) => Ending::Noted(stopped_early_note(told)),
         (None | Some(RecordingEnd::NeverBegun(_)), Some(told)) => {
-            Ending::Noted(nothing_recorded_note(told, others))
+            Ending::Noted(nothing_recorded_note(told, rest == Rest::Recorded))
         }
         (Some(RecordingEnd::GivenUp(why)), None) => Ending::Failed(lost_at_the_end(why)),
         (Some(RecordingEnd::Cut), _) => Ending::Failed(NOT_FINISHED.to_owned()),
@@ -276,23 +282,26 @@ fn without_secrets(error: OutputError, url: Option<&str>) -> OutputError {
 /// docs). `before` are the statistics read before the finish began,
 /// kept when the finish brings none; `url`: where the session streams
 /// to, if it has a stream; `told`: why its recording had stopped, if the
-/// operator was told so while the session ran; `others`: the show has
-/// other parts beside the one of this session.
+/// operator was told so while the session ran; `rest`: what the show's
+/// list holds beside the part of this session.
 pub(super) fn ending(
     result: Result<EncoderStats, OutputError>,
     before: EncoderStats,
     url: Option<&str>,
     told: Option<&str>,
-    others: bool,
+    rest: Rest,
 ) -> (EncoderStats, Ending) {
     let streams = url.is_some();
     let error = match result {
         Ok(stats) => {
-            let ending = after_a_clean_exit(&stats, told, others);
+            let ending = after_a_clean_exit(&stats, told, rest);
             return (stats, ending);
         }
         Err(error) => without_secrets(error, url),
     };
+    // A whole recording is "the last file" beside any other part,
+    // with or without a file.
+    let others = rest != Rest::Nothing;
     // Its words end with what became of the recording.
     let why = error.to_string();
     match error {

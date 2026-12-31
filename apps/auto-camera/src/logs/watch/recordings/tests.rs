@@ -145,6 +145,10 @@ fn a_recording_lost_in_mid_show_has_its_line_when_it_is_lost() {
     assert_eq!(seen(&mut noted, &closed), []);
     // So it is when the loss and the end are first seen together.
     assert_eq!(seen(&mut Noted::default(), &closed), [unrecorded()]);
+    // And when the finish found the file empty without a word of
+    // ffmpeg's: the reason is the one the loss was told with.
+    let emptied = [lost(PartEnd::Stopped(Some(RecordingEnd::Empty)))];
+    assert_eq!(seen(&mut Noted::default(), &emptied), [unrecorded()]);
     // The restart loses its recording the same way, under the name
     // that is free again: another part, and another line, although it
     // ends as the one before did.
@@ -228,6 +232,19 @@ fn the_next_show_is_noted_anew() {
         seen(&mut noted, &[part("show.mp4", cut())]),
         [(Level::WARN, CUT.to_owned())]
     );
+    // A file of another name is another file, also when it ends as the
+    // one before did and no list was seen in between; one of the same
+    // name is then not known apart (a show shorter than a look).
+    let mut noted = Noted::default();
+    assert_eq!(seen(&mut noted, &[part("show.mp4", whole())]).len(), 1);
+    assert_eq!(
+        seen(&mut noted, &[part("show-2.mp4", whole())]),
+        [(
+            Level::INFO,
+            "recording /Volumes/Shows/show-2.mp4: complete".to_owned()
+        )]
+    );
+    assert_eq!(seen(&mut noted, &[part("show-2.mp4", whole())]), []);
 }
 
 #[test]
