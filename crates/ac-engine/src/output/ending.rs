@@ -36,12 +36,13 @@
 //! ffmpeg            the recording                      the session
 //! exited well       whole                              Finished
 //! exited well       none, and no loss told             Finished
-//! exited well       none or given up, a loss told      Finished, with a note
+//! exited well       given up, a loss told              Finished, with a note
+//! exited well       none, a loss told                  Finished, with a note: nothing
 //! exited well       given up, no loss told             Failed: could not be finished (why)
 //! exited well       cut off                            Failed: was not finished
 //! exited well       empty, though frames were written  Failed: nothing was recorded
 //! exited well       empty, and no frame written        Finished
-//! exited well       never begun, a loss told           Finished, with a note
+//! exited well       never begun, a loss told           Finished, with a note: nothing
 //! exited well       never begun, no loss told          as an empty one, with the reason
 //! exited well       unreadable                         Failed: could not be checked (why)
 //! exited badly      whole                              Finished, with a note
@@ -57,8 +58,12 @@
 //! session for it at the stop would raise a second alarm for the one
 //! loss; to say nothing would leave "finished" standing over half a
 //! show. So the session is finished, and the note repeats what the alarm
-//! said. A recording ffmpeg gave up as it finished nobody has been told
-//! of: that session fails.
+//! said. Where the session recorded nothing at all (the recording was
+//! given up before its first byte, or the restart had to do without
+//! it), the note says that instead: the alarm spoke of a recording that
+//! stopped, which lets one expect a file with the show up to then. A
+//! recording ffmpeg gave up as it finished nobody has been told of: that
+//! session fails.
 //!
 //! A recording that cannot be read once ffmpeg is gone (its drive does
 //! not answer, the file is no longer where it was) fails the session as
@@ -83,9 +88,9 @@
 //! the earlier files, and of a file whose encoder nobody stopped, is
 //! told by the list of the show's files, of which every finish closes
 //! one ([`super::parts`]). A note that calls the recording complete
-//! therefore says "the last file of the recording" when the show is in
-//! others as well: it stands above that list, in which an earlier file
-//! may be the one to look at.
+//! therefore says "the last file of the recording" when the show has
+//! other parts as well: it stands above that list, in which an earlier
+//! file may be the one to look at.
 //!
 //! The words are this module's and the encoder's own, but for what
 //! ffmpeg wrote as it ended. Only that part is passed through the
@@ -143,8 +148,8 @@ fn of_the_stream(streams: bool) -> &'static str {
 }
 
 /// What a note says first of a recording that is whole: the one file of
-/// the show, or, when the show is in `others` as well, the last of its
-/// files, which is the only one the note can speak for.
+/// the show, or, when the show has `others`, parts beside it, the last
+/// of its files, which is the only one the note can speak for.
 fn whole(others: bool) -> &'static str {
     if others {
         "The last file of the recording is complete."
@@ -184,11 +189,27 @@ fn bad_exit_note(status: &str, said: Option<&str>, streams: bool, others: bool) 
 
 /// What the operator is told again at the end of a session whose
 /// recording stopped while it ran, for the reason they were told then,
-/// `told`. Nothing is said of a file: one that could not be started
-/// left none.
+/// `told`: its file holds the show up to then.
 fn stopped_early_note(told: &str) -> String {
     format!(
         "The recording stopped during the show: {}.",
+        told.trim_end_matches('.')
+    )
+}
+
+/// What the operator is told at the end of a session that recorded
+/// nothing, of which they were told while it ran that the recording had
+/// stopped, for the reason `told`: no file is left of it, which the
+/// alarm did not say. `others`: the show has other parts, so this is
+/// said of the time since the output was started again.
+fn nothing_recorded_note(told: &str, others: bool) -> String {
+    let since = if others {
+        " since the output was started again"
+    } else {
+        ""
+    };
+    format!(
+        "Nothing was recorded{since}: {}.",
         told.trim_end_matches('.')
     )
 }
@@ -201,12 +222,14 @@ fn lost_at_the_end(why: &str) -> String {
 
 /// How a session ended whose ffmpeg exited well, from its final
 /// statistics (see the module's table); `told`: why its recording had
-/// stopped, if the operator was told so while the session ran.
-fn after_a_clean_exit(stats: &EncoderStats, told: Option<&str>) -> Ending {
+/// stopped, if the operator was told so while the session ran; `others`:
+/// the show has other parts beside this session's.
+fn after_a_clean_exit(stats: &EncoderStats, told: Option<&str>, others: bool) -> Ending {
     match (&stats.recording_end, told) {
         (Some(RecordingEnd::Complete), _) | (None, None) => Ending::Clean,
-        (None | Some(RecordingEnd::GivenUp(_) | RecordingEnd::NeverBegun(_)), Some(told)) => {
-            Ending::Noted(stopped_early_note(told))
+        (Some(RecordingEnd::GivenUp(_)), Some(told)) => Ending::Noted(stopped_early_note(told)),
+        (None | Some(RecordingEnd::NeverBegun(_)), Some(told)) => {
+            Ending::Noted(nothing_recorded_note(told, others))
         }
         (Some(RecordingEnd::GivenUp(why)), None) => Ending::Failed(lost_at_the_end(why)),
         (Some(RecordingEnd::Cut), _) => Ending::Failed(NOT_FINISHED.to_owned()),
@@ -253,8 +276,8 @@ fn without_secrets(error: OutputError, url: Option<&str>) -> OutputError {
 /// docs). `before` are the statistics read before the finish began,
 /// kept when the finish brings none; `url`: where the session streams
 /// to, if it has a stream; `told`: why its recording had stopped, if the
-/// operator was told so while the session ran; `others`: the show is in
-/// other files beside the one this session wrote.
+/// operator was told so while the session ran; `others`: the show has
+/// other parts beside the one of this session.
 pub(super) fn ending(
     result: Result<EncoderStats, OutputError>,
     before: EncoderStats,
@@ -265,7 +288,7 @@ pub(super) fn ending(
     let streams = url.is_some();
     let error = match result {
         Ok(stats) => {
-            let ending = after_a_clean_exit(&stats, told);
+            let ending = after_a_clean_exit(&stats, told, others);
             return (stats, ending);
         }
         Err(error) => without_secrets(error, url),

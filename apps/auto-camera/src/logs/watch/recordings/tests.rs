@@ -26,10 +26,11 @@ fn whole() -> PartEnd {
     PartEnd::Stopped(Some(RecordingEnd::Complete))
 }
 
-/// What `noted` adds for `parts`.
+/// What `noted` adds for `parts`, as a list of the engine's that it
+/// has not seen yet.
 fn seen(noted: &mut Noted, parts: &[RecordingPart]) -> Vec<Note> {
     let mut notes = Vec::new();
-    noted.observe(parts, &mut notes);
+    noted.observe(&parts.to_vec().into(), &mut notes);
     notes
 }
 
@@ -113,14 +114,29 @@ fn a_recording_lost_in_mid_show_has_its_line_when_it_is_lost() {
     assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), [stopped()]);
     let never = RecordingEnd::NeverBegun("the disk is full".into());
     let closed = [lost(PartEnd::Interrupted(Some(never)))];
+    let unrecorded = || {
+        let said = "recording: a part of the show was not recorded (the disk is full)";
+        (Level::WARN, said.to_owned())
+    };
+    assert_eq!(seen(&mut noted, &closed), [unrecorded()]);
+    assert_eq!(seen(&mut noted, &closed), []);
+    // The restart loses its recording the same way, under the name
+    // that is free again: another part, and another line, although it
+    // ends as the one before did.
+    let again = [closed[0].clone(), lost(PartEnd::Open)];
+    assert_eq!(seen(&mut noted, &again), [stopped()]);
+    let both = [closed[0].clone(), closed[0].clone()];
+    assert_eq!(seen(&mut noted, &both), [unrecorded()]);
+    assert_eq!(seen(&mut noted, &both), []);
+    // A part that had no reason to give has its line without one.
+    let empty = part("show.mp4", PartEnd::Interrupted(Some(RecordingEnd::Empty)));
     assert_eq!(
-        seen(&mut noted, &closed),
+        seen(&mut Noted::default(), &[empty]),
         [(
             Level::WARN,
-            "recording /Volumes/Shows/show.mp4: nothing was recorded (the disk is full)".to_owned()
+            "recording: a part of the show was not recorded".to_owned()
         )]
     );
-    assert_eq!(seen(&mut noted, &closed), []);
     // And the part of a session that was given no frame is forgotten
     // by the engine: nothing more is said of it.
     let mut noted = Noted::default();

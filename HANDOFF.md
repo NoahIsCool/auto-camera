@@ -193,19 +193,22 @@ from that poll on (`RecordingPart::lost`). A file that holds nothing is
 removed by the encoder, also one given up before its first byte
 (`RecordingEnd::NeverBegun`), and the view's `record_path` is cleared with
 it. A session that was given no frame is then forgotten (`Parts::forget`);
-one that had frames was on air without a recording, and its part stays
-without a file (`RecordingPart::has_file`): the card says in one line above
-the files that a part of the show was not recorded, the log "nothing was
-recorded", the summary `empty`. A restart may take the freed name, and
-neighbours without a file are one part, so an output that fails at every
-restart adds none. The operator's Start begins a new list and keeps only a
-file whose end is still awaited, and an engine thread that died publishes
-its list with nothing left written or checked. The Output card lists the
-files when there is more than one part or the output stopped by itself while
-one was written, whether or not its recording had stopped before, under a
-heading that says they do not join (`ui/recordings.rs`), the log has a line
-for each part once its end is known, and for a recording lost in mid-show at
-once (`logs/watch/recordings.rs`), and a headless run's summary has
+one that had frames ran without a recording, and its part stays without a
+file (`RecordingPart::has_file`), as does from its beginning a restart that
+has to go on without the recording (`Parts::begin_without`). The card says
+in one amber line above the files that a part of the show was not recorded
+(neighbours count as one stretch; "Nothing of the show was recorded" when no
+part has a file), the log "a part of the show was not recorded" for each,
+the summary `empty`, and the note of a Stop "Nothing was recorded" where the
+alarm had only said that the recording stopped. A restart may take the freed
+name. The operator's Start begins a new list and keeps only a file whose end
+is still awaited, and an engine thread that died publishes its list with
+nothing left written or checked. The Output card lists the files when there
+is more than one part or the output stopped by itself while one was written,
+whether or not its recording had stopped before, under a heading that says
+they do not join (`ui/recordings.rs`), the log has a line for each part once
+its end is known, and for a recording lost in mid-show at once
+(`logs/watch/recordings.rs`), and a headless run's summary has
 `output.recordings`. So a Stop while a restart waits, which reads finished
 at once, and an ffmpeg that ended by itself and was not started again now
 both say what became of the file, and a finish's note speaks of "the last

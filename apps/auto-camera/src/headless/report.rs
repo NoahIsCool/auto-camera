@@ -297,6 +297,7 @@ fn recording_summary(part: &RecordingPart) -> RecordingSummary {
             Some(RecordingEnd::Complete) => "complete",
             Some(RecordingEnd::Cut) => "cut",
             Some(RecordingEnd::GivenUp(_)) => "given_up",
+            // Parts without a file, which were said above.
             Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_)) => "empty",
             Some(RecordingEnd::Unknown(_)) | None => "unchecked",
         },

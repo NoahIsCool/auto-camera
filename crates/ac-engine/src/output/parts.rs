@@ -53,16 +53,20 @@
 //! ([`ac_output::recording_end::settle_within`]), and what becomes of
 //! its part depends on whether the show was in front of it. A session
 //! that was given no frame had nothing to record: its part is taken out
-//! of the list ([`Parts::forget`]). A session that was given frames, and
-//! whose recording was given up before its first byte, went on air with
-//! no recording at all: its part stays, without a file
+//! of the list ([`Parts::forget`]). A session that was given frames (its
+//! ffmpeg took pictures, which is all that is known of it: a stream it
+//! may have sent, or nothing when it only recorded) ran with no
+//! recording at all: its part stays, without a file
 //! ([`RecordingPart::has_file`]), so that the list goes on saying that a
 //! part of the show is in no recording. Such a part is never shown to
 //! the operator as a file. Its name is free again, and the next session
-//! may take it. Neighbours without a file are made one part, told as the
-//! newer of them was: nothing was recorded between them either, and an
-//! output that fails at every restart, its drive unplugged, would
-//! otherwise add a part a time for as long as the show lasts.
+//! may take it. A restart that has to go on without the recording
+//! (`restart::start_again`) is such a part from its beginning
+//! ([`Parts::begin_without`]), under the name the recording was asked
+//! for. Each of these sessions is a part of its own, also when an output
+//! that cannot write keeps failing and adds one at every restart: what
+//! is shown makes one stretch of neighbours, and the list stays what
+//! happened.
 //!
 //! What is said of a part ([`RecordingPart::how`]) is said of a named
 //! file, in a few words that can stand beside its name in a list or in a
@@ -85,7 +89,6 @@
 //!   interrupted, whoever asked for its finish.
 //! * After [`Parts::give_up`], which a shutdown ends with, every part
 //!   is closed.
-//! * No two neighbours on the list are both without a file.
 //! * [`RecordingPart::how`] says "complete" only of a file the encoder
 //!   read as complete, and never of one whose recording stopped in
 //!   mid-show. Of a part without a file it says that nothing was
@@ -139,7 +142,9 @@ pub enum PartEnd {
     Stopped(Option<RecordingEnd>),
     /// The output stopped by itself while the file was written (ffmpeg
     /// ended, or was killed): the file stops there, and this is how it
-    /// ends, or `None` when the finish brought no reading.
+    /// ends, or `None` when the finish brought no reading. Also the end
+    /// of a part that never had a file, because its session had to go
+    /// on without the recording: nobody's Stop ended that one either.
     Interrupted(Option<RecordingEnd>),
 }
 
@@ -160,7 +165,8 @@ impl PartEnd {
 /// One file of a show's recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPart {
-    /// The file.
+    /// The file; of a part without one ([`Self::has_file`]), the name it
+    /// had or was to have, under which no file is there now.
     pub path: PathBuf,
     /// How it ended, once it has.
     pub end: PartEnd,
@@ -339,6 +345,21 @@ impl Parts {
         self.relist();
     }
 
+    /// The encoder of `session` is up without the recording that was
+    /// asked for at `path`, which could not be prepared for the reason
+    /// `why`: the session is a part of the show that is in no file, and
+    /// nothing more will be learned of it.
+    pub(super) fn begin_without(&mut self, session: u64, path: &Path, why: &str) {
+        let never = RecordingEnd::NeverBegun(why.to_owned());
+        let part = RecordingPart {
+            path: path.to_path_buf(),
+            end: PartEnd::Interrupted(Some(never)),
+            lost: None,
+        };
+        self.entries.push((session, part));
+        self.relist();
+    }
+
     /// The recording of `session` stopped, for the reason `why`, while
     /// its encoder goes on with the stream. Changes nothing for a
     /// session without an open part, and nothing a second time.
@@ -382,22 +403,8 @@ impl Parts {
                 (EndedBy::Stop, PartEnd::Open) => PartEnd::Stopped(end),
                 _ => PartEnd::Interrupted(end),
             };
-            self.join_unrecorded();
             self.relist();
         }
-    }
-
-    /// Makes one part of neighbours that left no file, which is the
-    /// newer of them; see the module docs.
-    fn join_unrecorded(&mut self) {
-        self.entries.dedup_by(|newer, older| {
-            let both = !newer.1.has_file() && !older.1.has_file();
-            if both {
-                // The one that is kept is the newer.
-                std::mem::swap(newer, older);
-            }
-            both
-        });
     }
 
     /// The finish of the encoder of `session` reported that its file
@@ -437,8 +444,9 @@ impl Parts {
         }
     }
 
-    /// True when the list holds a file beside that of `session`: the
-    /// show is in more than the one file `session` wrote.
+    /// True when the list holds a part beside that of `session`: the
+    /// show is in more than the one file `session` wrote, or a part of
+    /// it is in no file.
     pub(super) fn has_others(&self, session: u64) -> bool {
         self.entries.iter().any(|(of, _)| *of != session)
     }

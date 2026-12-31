@@ -123,8 +123,17 @@ fn a_part_of_the_show_that_was_never_recorded_is_said_above_the_files() {
         }
     );
     assert!(!shown[1].doubtful);
-    // By itself, when no session recorded after it.
-    assert_eq!(texts(&lines(&[lost(1, never())])), [unrecorded]);
+    // By itself, when no session recorded after it, it is all there is
+    // of the show.
+    let nothing = "Nothing of the show was recorded (the disk is full)";
+    assert_eq!(
+        lines(&[lost(1, never())]),
+        [Line {
+            text: nothing.into(),
+            doubtful: true,
+            path: None,
+        }]
+    );
     // Such a part is no file: the heading and the count are of files.
     let parts = [part(1, cut()), lost(2, never()), part(2, whole())];
     assert_eq!(
@@ -136,9 +145,25 @@ fn a_part_of_the_show_that_was_never_recorded_is_said_above_the_files() {
             "show-2.mp4: complete",
         ]
     );
-    // Several, with files between them (the engine makes one part of
-    // neighbours), are said together, with the newest reason; an empty
-    // file of a session that had frames has none to give.
+    // Neighbours are one stretch of the show, however many sessions
+    // failed in it, and its reason is the newest that is known: an
+    // empty file of a session that had frames has none to give.
+    let empty = || PartEnd::Interrupted(Some(RecordingEnd::Empty));
+    let parts = [
+        lost(1, never()),
+        lost(1, never()),
+        part(1, empty()),
+        part(1, whole()),
+    ];
+    assert_eq!(texts(&lines(&parts)), [unrecorded, "show.mp4: complete"]);
+    // When that is all the show has, the Stop's own part included, it
+    // is not a part of the show that is missing.
+    let stopped = PartEnd::Stopped(Some(RecordingEnd::NeverBegun("the disk is full".into())));
+    assert_eq!(
+        texts(&lines(&[lost(1, never()), lost(1, stopped)])),
+        [nothing]
+    );
+    // Several stretches, with files between them, are said together.
     let other = PartEnd::Interrupted(Some(RecordingEnd::NeverBegun(
         "the drive was unplugged".into(),
     )));
@@ -157,8 +182,7 @@ fn a_part_of_the_show_that_was_never_recorded_is_said_above_the_files() {
             "show-2.mp4: being written",
         ]
     );
-    let empty = PartEnd::Interrupted(Some(RecordingEnd::Empty));
-    let parts = [part(1, empty), part(1, whole())];
+    let parts = [part(1, empty()), part(1, whole())];
     assert_eq!(
         texts(&lines(&parts)),
         ["A part of the show was not recorded", "show.mp4: complete"]

@@ -215,57 +215,76 @@ fn the_reason_nothing_was_recorded_is_ffmpegs_where_it_gave_one() {
 }
 
 #[test]
-fn neighbours_without_a_file_are_one_part() {
-    let never = |why: &str| Some(RecordingEnd::NeverBegun(why.into()));
-    let show = Path::new("/rec/show.mp4");
-    // An output whose drive is gone fails at every restart, each time
-    // under the name that is free again.
+fn a_restart_without_its_recording_is_a_part_without_a_file_from_its_beginning() {
     let mut parts = Parts::default();
-    let sessions = [
-        (1, "no such folder"),
-        (2, "no such folder"),
-        (3, "permission denied"),
-    ];
-    for (session, why) in sessions {
-        parts.begin(session, show);
-        parts.close(session, never(why), EndedBy::Itself);
-    }
-    // One stretch of the show without a recording, told as its newest
-    // session was.
-    assert_eq!(parts.listed().len(), 1);
-    assert_eq!(parts.listed()[0].why_nothing(), Some("permission denied"));
-    // A file between two of them keeps them apart, whoever ended them.
-    let mut parts = Parts::default();
-    parts.begin(1, show);
-    parts.close(1, never("a"), EndedBy::Itself);
-    parts.begin(2, show);
-    parts.close(2, Some(RecordingEnd::Cut), EndedBy::Itself);
-    parts.begin(3, Path::new("/rec/show-2.mp4"));
-    parts.close(3, Some(RecordingEnd::Empty), EndedBy::Stop);
-    let files: Vec<bool> = parts.listed().iter().map(RecordingPart::has_file).collect();
-    assert_eq!(files, [false, true, false]);
-    assert_eq!(parts.listed()[0].why_nothing(), Some("a"));
-    // So does a part whose end is still awaited, until that is known
-    // to be no file either: the three are one then, the newest.
-    let mut parts = Parts::default();
-    parts.begin(1, show);
-    parts.close(1, never("a"), EndedBy::Itself);
-    parts.begin(2, show);
-    parts.interrupted(2);
-    parts.begin(3, show);
-    parts.close(3, never("c"), EndedBy::Stop);
-    assert_eq!(parts.listed().len(), 3);
-    parts.close(2, never("b"), EndedBy::Itself);
-    assert_eq!(
-        *parts.listed(),
-        [part(PartEnd::Stopped(never("c")))],
-        "the part that is kept"
-    );
-    // Two files side by side are two files.
-    let mut parts = two_open();
+    parts.begin(1, Path::new("/rec/show.mp4"));
     parts.close(1, Some(RecordingEnd::Cut), EndedBy::Itself);
-    parts.close(2, Some(RecordingEnd::Cut), EndedBy::Stop);
-    assert_eq!(parts.listed().len(), 2);
+    // The restart cannot prepare the recording any more and goes on
+    // with the stream: no file, and nothing more to learn of it.
+    parts.begin_without(2, Path::new("/rec/show.mp4"), "the folder is gone");
+    let listed = parts.listed();
+    let [_, without] = &listed[..] else {
+        panic!("{listed:?}");
+    };
+    let never = RecordingEnd::NeverBegun("the folder is gone".into());
+    assert_eq!(*without, part(PartEnd::Interrupted(Some(never))));
+    assert!(!without.has_file());
+    assert_eq!(without.why_nothing(), Some("the folder is gone"));
+    assert_eq!(without.how(), "nothing was recorded (the folder is gone)");
+    assert!(!without.is_interrupted());
+    assert!(without.is_doubtful());
+    // It is closed: nothing that is said of its session changes it, and
+    // a shutdown finds nothing to give up.
+    parts.lost(2, "the disk is full");
+    parts.interrupted(2);
+    parts.close(2, None, EndedBy::Stop);
+    parts.give_up(Some(2));
+    assert!(Arc::ptr_eq(&listed, &parts.listed()));
+    // Alone on the list it is still worth showing: nobody's Stop ended
+    // it, and its session's own end says nothing of it.
+    let mut parts = Parts::default();
+    parts.begin_without(1, Path::new("/rec/show.mp4"), "the folder is gone");
+    assert!(worth_listing(&parts.listed()));
+    assert!(!parts.has_others(1));
+    assert!(parts.has_others(2));
+}
+
+#[test]
+fn neighbours_without_a_file_stay_parts_of_their_own() {
+    // An output that cannot write fails at every restart: the list is
+    // what happened, and what is shown makes one stretch of them.
+    let mut parts = Parts::default();
+    for session in 1..=3 {
+        parts.begin(session, Path::new("/rec/show.mp4"));
+        let never = RecordingEnd::NeverBegun(format!("reason {session}"));
+        parts.close(session, Some(never), EndedBy::Itself);
+    }
+    let reasons: Vec<_> = parts
+        .listed()
+        .iter()
+        .map(|part| part.why_nothing().map(str::to_owned))
+        .collect();
+    let told = |n: u32| Some(format!("reason {n}"));
+    assert_eq!(reasons, [told(1), told(2), told(3)]);
+}
+
+#[test]
+fn a_file_stops_where_the_output_stopped_only_if_it_was_written_then() {
+    let cut = || Some(RecordingEnd::Cut);
+    // From the moment the encoder is found gone, before its end is read.
+    assert!(part(PartEnd::Checking).is_interrupted());
+    assert!(part(PartEnd::Interrupted(None)).is_interrupted());
+    assert!(part(PartEnd::Interrupted(cut())).is_interrupted());
+    // Not one that is written, or that a Stop ended.
+    assert!(!part(PartEnd::Open).is_interrupted());
+    assert!(!part(PartEnd::Stopped(cut())).is_interrupted());
+    assert!(!part(PartEnd::Stopped(None)).is_interrupted());
+    // Not one whose recording had stopped before: it stops there.
+    assert!(!lost(PartEnd::Checking).is_interrupted());
+    assert!(!lost(PartEnd::Interrupted(cut())).is_interrupted());
+    // And a part without a file stops nowhere.
+    let empty = PartEnd::Interrupted(Some(RecordingEnd::Empty));
+    assert!(!part(empty).is_interrupted());
 }
 
 #[test]

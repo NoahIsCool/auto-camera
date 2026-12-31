@@ -35,7 +35,8 @@ are the last session's). `output.recordings` lists the files the
 recording is in, oldest first, each with how it ended: `end` in a word
 (`complete`; `cut`, without the end a finished recording has; `given_up`,
 ffmpeg gave the recording up, during the run or as it finished; `empty`,
-nothing was recorded and no file is left, though the output was on air;
+the output ran and nothing was recorded, so no file is left and `path` is
+the name it had or was to have;
 `unchecked`, nobody read its end), `interrupted` (the output stopped by
 itself while it was written) and `words` as the window says it. Nothing
 is recorded between two files. The run fails only when the output failed

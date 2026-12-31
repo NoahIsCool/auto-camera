@@ -329,7 +329,7 @@ fn a_session_that_only_streams_lists_nothing() {
 }
 
 #[test]
-fn a_restart_without_its_recording_adds_no_file() {
+fn a_restart_without_its_recording_is_listed_as_a_part_in_no_file() {
     let fake = FakeFfmpeg::new("parts-drive-gone");
     let mut c = OutputController::new(fake.settings());
     let url = "rtmp://127.0.0.1:9/live/secret".to_owned();
@@ -362,13 +362,100 @@ fn a_restart_without_its_recording_adds_no_file() {
         gone.in_words()
     );
     assert!(gone.is_doubtful());
-    // The restart streams on without a recording: no new file.
+    // The restart streams on without a recording: no new file, and
+    // the list says from the start that this part of the show is in
+    // none, under the name that was asked for.
     ticks(&mut c, FPS);
     wait_for(&mut c, |s| *s == OutputState::Running);
-    assert_eq!(c.view().record_path, None);
-    assert_eq!(c.view().recordings.len(), 1);
+    let view = c.view();
+    assert_eq!(view.record_path, None);
+    let why = view.recording_failed.clone().expect("the loss is told");
+    let [_, without] = &view.recordings[..] else {
+        panic!("{:?}", view.recordings);
+    };
+    assert_eq!(without.path, fake.path("drive/show.mp4"));
+    assert_eq!(
+        without.end,
+        interrupted(RecordingEnd::NeverBegun(why.clone()))
+    );
+    assert!(!without.has_file());
+    assert_eq!(without.how(), format!("nothing was recorded ({why})"));
+    // The Stop says it again, of the time since the output was started
+    // again, and changes nothing on the list.
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.state(), &OutputState::Finished);
+    let again = c.view();
+    let note = format!(
+        "Nothing was recorded since the output was started again: {}.",
+        why.trim_end_matches('.')
+    );
+    assert_eq!(again.finish_note, Some(note));
+    assert_eq!(again.recordings, view.recordings);
     c.shutdown();
-    assert_eq!(c.view().recordings.len(), 1);
+    assert_eq!(c.view().recordings, view.recordings);
+}
+
+#[test]
+fn a_show_of_which_nothing_was_recorded_says_so_at_its_end() {
+    // A disk that is full from the start: no session's file gets a
+    // byte, ffmpeg gives each up at once and streams on.
+    let fake = FakeFfmpeg::new("parts-nothing-at-all");
+    fake.say(DISK_FULL);
+    fake.write_nothing(true);
+    let mut c = OutputController::new(fake.settings());
+    let path = fake.path("show.mp4");
+    let never = || RecordingEnd::NeverBegun("the disk is full".into());
+    // One session, which the operator stops. A list of one part that a
+    // Stop ended is not shown, so the note has to say that there is no
+    // file: the alarm spoke of a recording that stopped.
+    c.start(Some(URL.to_owned()), Some(path.clone()), None)
+        .unwrap();
+    await_loss(&mut c);
+    give_a_frame(&mut c);
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(
+        c.view().finish_note.as_deref(),
+        Some("Nothing was recorded: the disk is full.")
+    );
+    assert_eq!(listed(&c), [part("show.mp4", stopped(never()))]);
+    assert!(!worth_listing(&c.view().recordings));
+    assert_eq!(c.view().record_path, None);
+    assert!(!path.exists());
+    // The same show with a restart in it: both sessions are parts
+    // without a file, the list is shown, and the note speaks of the
+    // time since the restart.
+    c.start(Some(URL.to_owned()), Some(path.clone()), None)
+        .unwrap();
+    run_for(&mut c, ESTABLISHED_AFTER);
+    await_loss(&mut c);
+    give_a_frame(&mut c);
+    kill_and_notice(&mut c, &fake, 2);
+    await_helpers(&c);
+    ticks(&mut c, FPS);
+    wait_for(&mut c, |s| *s == OutputState::Running);
+    await_loss(&mut c);
+    give_a_frame(&mut c);
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(
+        c.view().finish_note.as_deref(),
+        Some("Nothing was recorded since the output was started again: the disk is full.")
+    );
+    assert_eq!(
+        listed(&c),
+        [
+            part("show.mp4", interrupted(never())),
+            part("show.mp4", stopped(never())),
+        ]
+    );
+    let view = c.view();
+    assert!(worth_listing(&view.recordings));
+    assert!(view.recordings.iter().all(|part| !part.has_file()));
+    assert!(!path.exists());
 }
 
 #[test]
@@ -506,9 +593,9 @@ fn a_recording_given_up_before_its_first_byte_stays_listed_without_a_file() {
     assert_eq!(c.view().recordings[0].in_words(), said);
     assert_eq!(c.view().record_path, Some(path.clone()));
     // The output stops by itself. Its finish finds the file empty and
-    // removes it. The show was on air meanwhile, so the part stays, as
-    // one that left no file: nobody is sent to look for one, and the
-    // view names none.
+    // removes it. The session was given the show meanwhile, so the part
+    // stays, as one that left no file: nobody is sent to look for one,
+    // and the view names none.
     kill_and_notice(&mut c, &fake, 1);
     await_helpers(&c);
     ticks(&mut c, 1);

@@ -407,7 +407,8 @@ pub struct OutputView {
     pub rtmp_url: Option<String>,
     /// The recording: the path asked for while the session starts, and
     /// from then on the file really recorded to, which is a numbered
-    /// sibling (`show-2.mp4`) when the name asked for existed already.
+    /// sibling (`show-2.mp4`) when the name asked for existed already;
+    /// `None` again once that file proved empty and was removed.
     pub record_path: Option<PathBuf>,
     /// Why the recording stopped while the stream goes on, in the
     /// operator's words ("the disk is full"): ffmpeg gave the file up and
@@ -421,8 +422,8 @@ pub struct OutputView {
     pub recording_failed: Option<String>,
     /// What the operator should know of a session that is `Finished`,
     /// in whole sentences: that the recording is complete, read from its
-    /// file, although ffmpeg exited badly or did not exit in time and
-    /// was killed; or that the recording had stopped during the show.
+    /// file, although ffmpeg exited badly or did not exit in time and was
+    /// killed; or that the recording had stopped, or nothing was recorded.
     /// `None` after a finish that needs no words and for a session that
     /// failed, whose state carries the reason; kept until the next
     /// start. A stream key in what ffmpeg wrote is redacted.

@@ -66,6 +66,15 @@ const TOLD: &str = "the drive is no longer connected";
 /// recording stopped as [`TOLD`] says.
 const TOLD_AGAIN: &str = "The recording stopped during the show: the drive is no longer connected.";
 
+/// What the operator is told at the end of a session that recorded
+/// nothing and whose loss was told as [`TOLD`] says, of a show that has
+/// no other part.
+const NOTHING_TOLD: &str = "Nothing was recorded: the drive is no longer connected.";
+
+/// [`NOTHING_TOLD`], of a show that has other parts.
+const NOTHING_SINCE: &str =
+    "Nothing was recorded since the output was started again: the drive is no longer connected.";
+
 /// Where the sessions of the table's tests stream to, when they do.
 const URL: &str = "rtmp://example.invalid/live/a-stream-key";
 
@@ -128,11 +137,14 @@ fn a_session_without_a_recording_finishes_unless_it_lost_one() {
     // A stream alone: there never was a recording.
     assert_eq!(read(Ok(last(None)), true, false), (42, Ending::Clean));
     // An output that was started again without the recording it could
-    // no longer make: the operator was told then, and is told again.
+    // no longer make: the operator was told then that the recording had
+    // stopped, and is told now that this session recorded nothing.
     assert_eq!(
         read(Ok(last(None)), true, true),
-        (42, Ending::Noted(TOLD_AGAIN.into()))
+        (42, Ending::Noted(NOTHING_TOLD.into()))
     );
+    let (_, said) = ending(Ok(last(None)), before(), Some(URL), Some(TOLD), true);
+    assert_eq!(said, Ending::Noted(NOTHING_SINCE.into()));
 }
 
 #[test]
@@ -195,12 +207,25 @@ fn an_empty_recording_fails_the_session_only_if_frames_were_written() {
 #[test]
 fn a_recording_given_up_before_its_first_byte_left_no_file_to_speak_of() {
     let never = || last(Some(RecordingEnd::NeverBegun("the disk is full".into())));
-    // The operator was told when it happened: the note repeats it, as
-    // for any recording that stopped while the session ran.
+    // The operator was told when it happened that the recording had
+    // stopped. That lets them expect a file with the show up to then,
+    // and there is none: the note says what the finish found.
     assert_eq!(
         read(Ok(never()), true, true),
-        (42, Ending::Noted(TOLD_AGAIN.into()))
+        (42, Ending::Noted(NOTHING_TOLD.into()))
     );
+    // Beside other parts of the show it is said of this session's time.
+    let (_, said) = ending(Ok(never()), before(), Some(URL), Some(TOLD), true);
+    assert_eq!(said, Ending::Noted(NOTHING_SINCE.into()));
+    // A reason that is a sentence already does not get a second stop.
+    let told = Some("The disk is full.");
+    let (_, said) = ending(Ok(never()), before(), Some(URL), told, false);
+    let note = "Nothing was recorded: The disk is full.";
+    assert_eq!(said, Ending::Noted(note.into()));
+    // A recording that was given up later left the show up to then:
+    // of that one the alarm's words stand, whatever else is listed.
+    let (_, said) = ending(Ok(disk_full()), before(), Some(URL), Some(TOLD), true);
+    assert_eq!(said, Ending::Noted(TOLD_AGAIN.into()));
     // Nobody was told: the show was given to ffmpeg and none of it is
     // on the drive, and the reason is the only thing left to give.
     assert_eq!(
@@ -663,7 +688,7 @@ fn the_controller_says_again_that_a_restart_went_on_without_the_recording() {
     finish(&mut c, 1, Ok(last(None)));
     let view = c.view();
     assert_eq!(view.state, OutputState::Finished);
-    assert_eq!(view.finish_note.as_deref(), Some(TOLD_AGAIN));
+    assert_eq!(view.finish_note.as_deref(), Some(NOTHING_TOLD));
     assert_eq!(view.recording_failed.as_deref(), Some(TOLD));
     // A stream alone that lost nothing is told nothing.
     let mut c = stopping(true);

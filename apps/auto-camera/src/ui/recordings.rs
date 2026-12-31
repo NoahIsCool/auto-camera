@@ -11,11 +11,12 @@
 //! file a line, the oldest first.
 //!
 //! The list is shown only when it tells something the card does not say
-//! already ([`worth_listing`]): one file that the operator's Stop ended
-//! is covered by the state and its note, and one whose recording was
-//! lost in mid-show by the header's word of that while its session
-//! runs. Once the output has stopped by itself nothing else on the card
-//! speaks of the file, lost recording or not. It stays after the
+//! already ([`worth_listing`]): one part that the operator's Stop ended
+//! is covered by the state and its note, which also say when nothing
+//! was recorded, and one whose recording was lost in mid-show by the
+//! header's word of that while its session runs. Once the output has
+//! stopped by itself nothing else on the card speaks of the part, lost
+//! recording or not, file or none. It stays after the
 //! show, since that is when the files are collected, until the engine
 //! begins a new list at the next Start ([`ac_engine::output::parts`]),
 //! or until the engine itself is started anew: an Apply in Sources or
@@ -27,13 +28,17 @@
 //! since "its last moments may be missing" speaks of the first file's
 //! end alone.
 //!
-//! A session whose recording was given up before its first byte went
-//! on air and left no file ([`RecordingPart::has_file`]). The engine
-//! keeps its part, and the card says of all such parts together, in one
-//! line above the files, that a part of the show was not recorded, with
-//! the newest reason. They are not listed as files and not counted
-//! among them: the name such a part had is free, and a later file may
-//! bear it.
+//! A session whose recording was given up before its first byte, or
+//! that had to go on without the recording, ran and left no file
+//! ([`RecordingPart::has_file`]). The engine keeps its part, and the
+//! card says of all such parts together, in one line above the files,
+//! that a part of the show was not recorded, with the newest reason
+//! that is known. Neighbours are one stretch of the show (nothing was
+//! recorded between them either, and an output that cannot write adds
+//! one at every restart), so the line counts stretches and not
+//! sessions. When no part has a file it says that nothing of the show
+//! was recorded. Such parts are not listed as files and not counted
+//! among them: the name one had is free, and a later file may bear it.
 //!
 //! An output that keeps failing can leave dozens of files, and the card
 //! is small. Past [`MAX_ROWS`] the oldest are counted in one line, which
@@ -48,7 +53,8 @@
 //!   counted, and a count that holds a doubtful file is itself doubtful.
 //! * A list that is shown and holds a part without a file says, in a
 //!   line that is always amber, that a part of the show was not
-//!   recorded; no file's line and no count stands for such a part.
+//!   recorded, and that nothing was when no part has a file; no file's
+//!   line and no count stands for such a part.
 //! * A line is amber when a file it tells of needs a look
 //!   ([`RecordingPart::is_doubtful`]), and only then.
 
@@ -104,15 +110,23 @@ fn counted(files: usize, doubtful: usize) -> Line {
 }
 
 /// The line for the parts of `parts` that left no file: that a part of
-/// the show was not recorded, or how many, with the reason of the
-/// newest where one is known. `None` when every part has its file.
+/// the show was not recorded, or how many stretches of it, or that
+/// nothing was when no part has a file, with the newest reason that is
+/// known. `None` when every part has its file.
 fn unrecorded(parts: &[RecordingPart]) -> Option<Line> {
-    let without: Vec<&RecordingPart> = parts.iter().filter(|part| !part.has_file()).collect();
-    let why = without
-        .last()?
-        .why_nothing()
+    let without = || parts.iter().filter(|part| !part.has_file());
+    // Neighbours are one stretch: nothing was recorded between them.
+    let stretches = parts
+        .chunk_by(|a, b| a.has_file() == b.has_file())
+        .filter(|run| run.first().is_some_and(|part| !part.has_file()))
+        .count();
+    let why = without()
+        .rev()
+        .find_map(RecordingPart::why_nothing)
         .map_or_else(String::new, |why| format!(" ({why})"));
-    let text = match without.len() {
+    let text = match stretches {
+        0 => return None,
+        _ if without().count() == parts.len() => format!("Nothing of the show was recorded{why}"),
         1 => format!("A part of the show was not recorded{why}"),
         n => format!("{n} parts of the show were not recorded{why}"),
     };

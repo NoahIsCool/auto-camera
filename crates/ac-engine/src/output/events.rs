@@ -60,8 +60,15 @@ impl OutputController {
                     // The file really recorded to: the name asked for, or
                     // a numbered sibling when that one existed.
                     self.record_path = encoder.config().record_path.clone();
-                    if let Some(path) = &self.record_path {
-                        self.parts.begin(self.session, path);
+                    let asked = self.wanted.as_ref().and_then(|w| w.record_path.as_deref());
+                    match (&self.record_path, asked, &recording_lost) {
+                        (Some(path), ..) => self.parts.begin(self.session, path),
+                        // A restart that goes on without the recording:
+                        // this part of the show is in no file.
+                        (None, Some(asked), Some(why)) => {
+                            self.parts.begin_without(self.session, asked, why);
+                        }
+                        _ => {}
                     }
                     self.recording_failed = recording_lost;
                     self.encoder = Some(encoder);

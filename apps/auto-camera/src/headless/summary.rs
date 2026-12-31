@@ -357,7 +357,7 @@ pub struct OutputSummary {
     /// it ended: one file, and one more for each restart that recorded.
     /// Between two of them lies the time the output was down, which is
     /// in neither. A part whose end reads `empty` left no file: the
-    /// output was on air for that part of the run without a recording.
+    /// output ran for that part of the run without a recording.
     pub recordings: Vec<RecordingSummary>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
@@ -367,14 +367,16 @@ pub struct OutputSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecordingSummary {
     /// The file, or for a part that ended `empty` the name its file
-    /// had: no file is there, and a later part may bear the name.
+    /// had or was to have: no file is there, and a later part may bear
+    /// the name.
     pub path: PathBuf,
     /// How it ended, in a word: `complete`; `cut` (it lacks the end a
     /// finished recording has); `given_up` (ffmpeg gave the recording
     /// up, during the run or as it finished, as when the disk fills);
     /// `empty` (nothing was recorded, and no file is left: the
-    /// recording was given up before its first byte, or the output
-    /// ended before it had written one); `unchecked` (nobody read its
+    /// recording was given up before its first byte, the output ended
+    /// before it had written one, or it had to be started again
+    /// without the recording); `unchecked` (nobody read its
     /// end: its drive did not answer, or the engine was done waiting
     /// for the finish).
     pub end: &'static str,
