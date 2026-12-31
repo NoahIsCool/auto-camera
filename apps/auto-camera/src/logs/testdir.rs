@@ -12,16 +12,11 @@ pub struct TempDir {
 }
 
 impl TempDir {
-    /// Creates a folder whose name contains `name`, the process id and the
-    /// time, so tests running at once never share one.
+    /// Creates a folder whose name ends in `name`, at a path no other
+    /// call gets ([`crate::testing::temp_path`]), so tests running at
+    /// once never share one.
     pub fn new(name: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!(
-            "auto-camera-logs-{}-{nanos}-{name}",
-            std::process::id()
-        ));
+        let path = crate::testing::temp_path(&format!("logs-{name}"));
         std::fs::create_dir_all(&path).expect("a temporary folder");
         Self { path }
     }

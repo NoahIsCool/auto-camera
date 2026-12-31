@@ -12,16 +12,7 @@ use ac_sources::SourceConfig;
 
 use super::*;
 
-/// A fresh, unique path in the temp directory (not created).
-fn temp_path(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!(
-        "auto-camera-trace-{}-{nanos}-{name}",
-        std::process::id()
-    ))
-}
+use crate::testing::temp_path;
 
 /// An empty record of tick `tick`.
 fn record(tick: u64) -> TraceRecord {

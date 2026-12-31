@@ -2,8 +2,16 @@
 //! installed (CI requires it, so its tests run rather than skip there),
 //! fresh temporary paths, and a clock that makes an engine hang
 //! ([`Holdable`]).
+//!
+//! A temporary path is told from every other by a count of the calls,
+//! not by the time ([`temp_path`]). A Mac's wall clock moves in steps
+//! of a microsecond (it is read through `gettimeofday`), and two tests
+//! that start together read the same step now and then: once in a
+//! hundred runs on Linux with a clock cut to such steps. With the time
+//! alone in the name they then wrote, and removed, each other's files.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// True when `tool -version` succeeds. When it does not and
@@ -24,12 +32,21 @@ pub fn have(tool: &str) -> bool {
     found
 }
 
-/// A fresh, unique path in the temp directory (not created).
+/// A fresh, unique path in the temp directory (not created), ending in
+/// `name`. No two calls in a process give the same path, whenever they
+/// are made: the name holds the number of the call (see the module
+/// docs). The process's id and the time keep it apart from what an
+/// earlier run left behind.
 pub fn temp_path(name: &str) -> PathBuf {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("auto-camera-{}-{nanos}-{name}", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "auto-camera-{}-{nanos}-{call}-{name}",
+        std::process::id()
+    ))
 }
 
 /// A real-time clock whose sleeps can be held. An engine on it hangs, as
@@ -81,5 +98,46 @@ impl ac_sources::Clock for Holdable {
         }
         drop(state);
         self.real.sleep(duration);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier};
+
+    use super::temp_path;
+
+    #[test]
+    fn temporary_paths_of_one_name_differ_whatever_the_clock_reads() {
+        // Four threads ask for the same name from the same instant on.
+        // With the clock's reading struck out of each name, the field
+        // after the process's id, the names must still differ: that
+        // holds on a clock of any step, where a look at whole names
+        // would pass on a fine clock by luck.
+        let (threads, calls) = (4, 2_000);
+        let gate = Arc::new(Barrier::new(threads));
+        let asking: Vec<_> = (0..threads)
+            .map(|_| {
+                let gate = gate.clone();
+                std::thread::spawn(move || {
+                    gate.wait();
+                    (0..calls).map(|_| temp_path("same")).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let pid = format!("-{}-", std::process::id());
+        let mut seen = HashSet::new();
+        for thread in asking {
+            for path in thread.join().unwrap() {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let (before, after) = name.split_once(&pid).expect("the process's id");
+                let (_time, rest) = after.split_once('-').expect("the time");
+                assert!(rest.ends_with("-same"), "{name} has nothing but the time");
+                let timeless = format!("{before}{pid}{rest}");
+                assert!(seen.insert(timeless), "only the time tells {name} apart");
+            }
+        }
+        assert_eq!(seen.len(), threads * calls);
     }
 }

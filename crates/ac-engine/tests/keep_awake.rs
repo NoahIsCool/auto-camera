@@ -3,12 +3,21 @@
 //! given the display flag because the studio's monitors show program, ends
 //! with the session and is reaped, also when the engine shuts down with the
 //! output running. Skipped when ffmpeg is not installed.
+//!
+//! Each test's stand-in writes to a file of the test's own, which the test
+//! removes at its end. The two tests here start together and ask for
+//! that file's name at the same point, so the name must not hang on the
+//! time: on a clock of microsecond steps both once got the same one, and
+//! the test that ended first removed what the other was waiting for
+//! ("the stand-in never ran"). The last test here holds the names apart.
 
 #![cfg(unix)]
 
 mod common;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use ac_core::ShotId;
@@ -139,4 +148,37 @@ fn shutting_down_with_the_output_running_ends_the_hold() {
     assert!(!exists(pid), "{pid} is left behind");
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&record);
+}
+
+#[test]
+fn temporary_paths_of_one_name_differ_whatever_the_clock_reads() {
+    // Four threads ask for the same name from the same instant on. With
+    // the clock's reading struck out of each name, the field after the
+    // process's id, the names must still differ: that holds on a clock
+    // of any step, where a look at whole names would pass on a fine
+    // clock by luck.
+    let (threads, calls) = (4, 2_000);
+    let gate = Arc::new(Barrier::new(threads));
+    let asking: Vec<_> = (0..threads)
+        .map(|_| {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                (0..calls).map(|_| temp_path("same")).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let pid = format!("-{}-", std::process::id());
+    let mut seen = HashSet::new();
+    for thread in asking {
+        for path in thread.join().unwrap() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let (before, after) = name.split_once(&pid).expect("the process's id");
+            let (_time, rest) = after.split_once('-').expect("the time");
+            assert!(rest.ends_with("-same"), "{name} has nothing but the time");
+            let timeless = format!("{before}{pid}{rest}");
+            assert!(seen.insert(timeless), "only the time tells {name} apart");
+        }
+    }
+    assert_eq!(seen.len(), threads * calls);
 }
