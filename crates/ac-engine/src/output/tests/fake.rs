@@ -21,12 +21,22 @@
 //! the recording the tee names, so that every run leaves a file of its own,
 //! prints the `stderr` file if the test wrote one, and then reads its input
 //! away until either the input ends (a finish: it takes the time the
-//! `flush` file names, if any, notes the run in the `finished` file and
-//! exits with 0) or the test tells run `n` to die (the `die-<n>` file
-//! appears: it prints an error and exits with 3, as a crashed ffmpeg
-//! would). A run told to die before it starts dies at once. The test can
-//! also take the program away, so that no encoder starts until it is put
-//! back.
+//! `flush` file names, if any, ends the recording as ffmpeg ends one,
+//! notes the run in the `finished` file and exits with 0, or with the
+//! status that the `status` file names) or the test
+//! tells run `n` to die (the `die-<n>` file appears: it prints an error
+//! and exits with 3, as a crashed ffmpeg would). A run told to die before
+//! it starts dies at once. The test can also take the program away, so
+//! that no encoder starts until it is put back.
+//!
+//! What ends a recording is the index a fragmented MP4 ends with, here an
+//! empty one ([`WHOLE_END`]): it is what the encoder's finish reads the
+//! file for ([`ac_output::recording_end`]), so a run that finished leaves
+//! a recording that reads as complete ([`whole`]) and one that died
+//! leaves one that reads as cut ([`cut`]). With an `endless` file a run
+//! that finishes leaves that end out and exits with 0 all the same, as
+//! an ffmpeg does that could not write the last of its recording and
+//! did not say so.
 //!
 //! The script is run once here before a controller gets it: another test
 //! thread forking while the script was written can keep it "busy" for an
@@ -71,9 +81,28 @@ while kill -0 "$reader" 2> /dev/null; do
   sleep 0.02
 done
 [ -e "$dir/flush" ] && sleep "$(cat "$dir/flush")"
+[ -n "$file" ] && [ ! -e "$dir/endless" ] &&
+  printf '\000\000\000\030mfra\000\000\000\020mfro\000\000\000\000\000\000\000\030' >> "$file"
 echo "$n" >> "$dir/finished"
+[ -e "$dir/status" ] && exit "$(cat "$dir/status")"
 exit 0
 "#;
+
+/// What a run that finishes appends to its recording: an `mfra` box that
+/// holds nothing but the `mfro` box that ends it, as the bytes the
+/// script's `printf` writes.
+pub(crate) const WHOLE_END: &str = "\0\0\0\x18mfra\0\0\0\x10mfro\0\0\0\0\0\0\0\x18";
+
+/// The recording that run `n` leaves when it finished by itself.
+pub(crate) fn whole(n: u32) -> String {
+    format!("{}{WHOLE_END}", cut(n))
+}
+
+/// The recording that run `n` leaves when it did not finish: it died, or
+/// could not write the end.
+pub(crate) fn cut(n: u32) -> String {
+    format!("run {n}\n")
+}
 
 /// The stand-in and its folder, which is removed when this is dropped.
 pub(crate) struct FakeFfmpeg {
@@ -143,6 +172,19 @@ impl FakeFfmpeg {
         }
     }
 
+    /// Waits until run `n` has begun its recording `name`, for at most
+    /// 20 s. A run is counted before it writes its first words, and it
+    /// writes them to the recording's name, not to an open file as ffmpeg
+    /// does: a test that moves the recording away waits for this first,
+    /// or a run that starts late makes a new file where the old one was.
+    pub(crate) fn await_recording(&self, name: &str, n: u32) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while std::fs::read_to_string(self.path(name)).ok() != Some(cut(n)) {
+            assert!(Instant::now() < deadline, "run {n} never began {name}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Takes the program away (`gone`), so that starting an encoder
     /// fails, or puts it back.
     pub(crate) fn set_gone(&self, gone: bool) {
@@ -166,6 +208,19 @@ impl FakeFfmpeg {
     /// ended, as an ffmpeg flushing a long recording does.
     pub(crate) fn set_flush(&self, seconds: f32) {
         std::fs::write(self.dir.join("flush"), seconds.to_string()).unwrap();
+    }
+
+    /// Makes every later run that finishes leave the end of its recording
+    /// out, and exit with 0 as if it had written it.
+    pub(crate) fn leave_the_end_out(&self) {
+        std::fs::write(self.dir.join("endless"), b"").unwrap();
+    }
+
+    /// Makes every later run that finishes exit with `status` once it
+    /// has ended its recording, as an ffmpeg does that was sent a signal
+    /// of its own: the file is finished, and the exit is a failure's.
+    pub(crate) fn exit_with(&self, status: u8) {
+        std::fs::write(self.dir.join("status"), status.to_string()).unwrap();
     }
 
     /// The runs that finished by themselves (their input ended), in order.

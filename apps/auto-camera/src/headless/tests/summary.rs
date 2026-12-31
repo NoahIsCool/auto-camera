@@ -193,6 +193,7 @@ fn streaming(state: OutputState, stream: Option<ac_output::StreamHealth>) -> Out
         exit_code: None,
         last_error: None,
         error_burst: Vec::new(),
+        recording_end: None,
         errors_final: false,
         progress: Default::default(),
         stream,
@@ -203,6 +204,42 @@ fn streaming(state: OutputState, stream: Option<ac_output::StreamHealth>) -> Out
         stats: Some(stats),
         ..OutputView::default()
     }
+}
+
+#[test]
+fn a_finish_that_had_to_stop_ffmpeg_is_in_the_summary_of_a_run_that_is_ok() {
+    let note = "The recording is complete. ffmpeg did not finish within 8 s and was killed.";
+    let summary = |finish_note: Option<&str>| {
+        let mut snap = (*preparing_snapshot()).clone();
+        snap.output = OutputView {
+            finish_note: finish_note.map(str::to_owned),
+            ..streaming(OutputState::Finished, None)
+        };
+        let sampler = Sampler::default();
+        let s = summarize(
+            Path::new("x.toml"),
+            &options(1.0, Some("/rec/program.mp4".into())),
+            Instant::now(),
+            None,
+            Totals {
+                ticks: 0,
+                threads_joined: 0,
+                trace: None,
+                detections: None,
+            },
+            sampler.last.as_deref(),
+            Some(&snap),
+            &sampler,
+        );
+        serde_json::to_value(&s).unwrap()
+    };
+    let v = summary(None);
+    assert_eq!(v["ok"], true);
+    assert!(v["output"]["finish_note"].is_null());
+    let v = summary(Some(note));
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["output"]["state"], "finished");
+    assert_eq!(v["output"]["finish_note"], note);
 }
 
 #[test]

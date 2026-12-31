@@ -63,6 +63,18 @@
 //! * **No orphans.** [`ProgramEncoder::finish`] closes both inputs, waits with
 //!   a timeout and then kills; dropping an unfinished encoder kills ffmpeg.
 //!   Either way the child is reaped before the call returns.
+//! * **How ffmpeg went is not how the recording ended.** An ffmpeg that had
+//!   to be killed while it closed its stream has left a whole recording,
+//!   and one whose last writes to the recording failed exits well without
+//!   a word. So every finish reads the end of the recording's file once
+//!   ffmpeg is gone, however it went, and its final statistics say how
+//!   the recording ended ([`EncoderStats::recording_end`]). See
+//!   [`recording_end`].
+//! * **Signals go to the app.** The ffmpeg that encodes leads a process
+//!   group of its own, as `caffeinate` does: a terminal's Ctrl-C reaches
+//!   the app, which finishes the encode as for any stop, and not ffmpeg,
+//!   which would end with a status that reads as a failure. An ffmpeg
+//!   whose app is gone ends by itself when its inputs close.
 //! * **Awake while live.** On macOS, [`Caffeinate::hold`] runs `caffeinate`
 //!   as a supervised child, so neither the system nor (when program feeds
 //!   one) the display sleeps while a session runs. The caller owns the
@@ -93,11 +105,11 @@ pub mod logline;
 pub mod progress;
 pub mod record_path;
 pub mod recording;
+pub mod recording_end;
 pub mod stream;
 mod transport;
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use thiserror::Error;
 
@@ -106,9 +118,12 @@ pub use args::build_ffmpeg_args;
 pub use config::{
     AudioFormat, Encoder, EncoderChoice, OutputConfig, choose_encoder, choose_working_encoder,
 };
-pub use encoder::{DEFAULT_FINISH_TIMEOUT, EncoderStats, ProgramEncoder, Push, detect_encoder};
+pub use encoder::{
+    DEFAULT_FINISH_TIMEOUT, EncoderStats, ProgramEncoder, Push, TimedOut, detect_encoder,
+};
 pub use keep_awake::{AwakeMode, Caffeinate, KeepAwake, NotHeld, caffeinate_args};
 pub use progress::Progress;
+pub use recording_end::RecordingEnd;
 pub use stream::{StreamHealth, StreamState};
 
 /// Errors from configuring, running or stopping the program encoder.
@@ -166,8 +181,13 @@ pub enum OutputError {
     /// ffmpeg has exited or closed the input, so nothing more can be encoded.
     #[error("the encoder has stopped")]
     Stopped,
-    /// ffmpeg exited unsuccessfully.
-    #[error("ffmpeg exited with {status}: {}", last_error.as_deref().unwrap_or("no error output"))]
+    /// ffmpeg exited unsuccessfully. The message ends with how the
+    /// recording ended, if there is one ("; the recording is complete").
+    #[error(
+        "ffmpeg exited with {status}: {}{}",
+        last_error.as_deref().unwrap_or("no error output"),
+        stats.recording_words()
+    )]
     Failed {
         /// Exit status as reported by the OS.
         status: String,
@@ -176,10 +196,17 @@ pub enum OutputError {
         /// ([`EncoderStats::ended_on`]), or why its only recording could
         /// not be written. `None` when it ended without a word.
         last_error: Option<String>,
+        /// The encode's final statistics: ffmpeg is gone, its log was
+        /// read to its end, and how the recording ended is among them
+        /// ([`EncoderStats::recording_end`]).
+        stats: Box<EncoderStats>,
     },
-    /// ffmpeg did not exit within the finish timeout and was killed.
-    #[error("ffmpeg did not finish within {0:?} and was killed")]
-    Timeout(Duration),
+    /// ffmpeg did not exit within the finish timeout and was killed. What
+    /// is known of the encode then comes with it ([`TimedOut`]): its final
+    /// statistics, with how the recording ended, which the message says
+    /// too ("; the recording is complete").
+    #[error("{}{}", .0.in_words(), .0.stats.recording_words())]
+    Timeout(Box<TimedOut>),
     /// An operating-system error while starting or talking to ffmpeg.
     #[error("output I/O: {0}")]
     Io(#[from] std::io::Error),

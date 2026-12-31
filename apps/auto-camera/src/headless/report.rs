@@ -233,6 +233,7 @@ pub(super) fn summarize(
                 .map(|st| st.encoder.ffmpeg_name().to_owned()),
             exit_code: o.stats.as_ref().and_then(|st| st.exit_code),
             last_error: o.stats.as_ref().and_then(|st| st.last_error.clone()),
+            finish_note: o.finish_note.clone(),
             restarts: sampler.restarts,
             restart_error: sampler.restart_error.clone(),
             stream: stream_summary(sampler.stream, o.stats.as_ref().and_then(|st| st.stream)),

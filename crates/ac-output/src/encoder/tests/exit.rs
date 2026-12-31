@@ -42,7 +42,7 @@ case " $* " in *" -f lavfi "*) exit 0;; esac
 /// Writes a stand-in for ffmpeg that answers a start's questions and then
 /// runs `encode` (shell text) into a folder of its own named after
 /// `name`, and returns the folder with a config that uses it.
-fn stand_in(name: &str, encode: &str) -> (PathBuf, OutputConfig) {
+pub(super) fn stand_in(name: &str, encode: &str) -> (PathBuf, OutputConfig) {
     let dir = std::env::temp_dir().join(format!("ac-output-exit-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("ffmpeg");

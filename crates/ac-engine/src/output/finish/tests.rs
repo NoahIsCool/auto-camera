@@ -1,7 +1,8 @@
 //! Unit tests for the shutdown: an encoder that runs or is just starting
-//! is finished and its helpers are joined, a start that fails under the
-//! shutdown is reported, and a helper that is stuck is left behind at the
-//! limit instead of holding the shutdown.
+//! is finished and its helpers are joined, how its recording ended is in
+//! the final state as after a stop, a start that fails under the shutdown
+//! is reported, and a helper that is stuck is left behind at the limit
+//! instead of holding the shutdown.
 //!
 //! The encoder is the stand-in ffmpeg of the controller's tests
 //! ([`FakeFfmpeg`]), whose probe can be held back to make a start hang, so
@@ -49,7 +50,7 @@ mod process {
     use ac_output::{AwakeMode, Caffeinate};
 
     use super::*;
-    use crate::output::tests::fake::FakeFfmpeg;
+    use crate::output::tests::fake::{FakeFfmpeg, whole};
     use crate::snapshot::KeepAwakeState;
 
     /// Polls `c`, one tick every 5 ms, until `done` holds for it; at most
@@ -97,6 +98,45 @@ mod process {
     }
 
     #[test]
+    fn a_shutdown_says_how_the_recording_ended_as_a_stop_does() {
+        // An ffmpeg that could not write the last of its recording exits
+        // well without a word: the final state must not read finished.
+        let fake = FakeFfmpeg::new("shutdown-cut");
+        fake.leave_the_end_out();
+        let mut c = OutputController::new(fake.settings());
+        c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+        poll_until(&mut c, |c| {
+            *c.state() == OutputState::Running && c.helpers.is_empty()
+        });
+        assert_eq!(c.shutdown(), 1, "the helper that finished the encoder");
+        assert_eq!(
+            c.state(),
+            &OutputState::Failed("the recording was not finished: its end may be missing".into())
+        );
+        assert_eq!(fake.finished(), [1], "ffmpeg ended by itself");
+        assert_eq!(c.view().stats.and_then(|s| s.exit_code), Some(0));
+        assert_eq!(c.view().finish_note, None);
+
+        // An ffmpeg that was sent a signal of its own while the app quit
+        // finishes its file and calls its exit a failure.
+        let fake = FakeFfmpeg::new("shutdown-whole-badly");
+        fake.exit_with(255);
+        let mut c = OutputController::new(fake.settings());
+        c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+        poll_until(&mut c, |c| {
+            *c.state() == OutputState::Running && c.helpers.is_empty()
+        });
+        assert_eq!(c.shutdown(), 1, "the helper that finished the encoder");
+        assert_eq!(c.state(), &OutputState::Finished);
+        assert_eq!(
+            c.view().finish_note.as_deref(),
+            Some("The recording is complete. As it finished, ffmpeg exited with exit status: 255.")
+        );
+        let recorded = std::fs::read_to_string(fake.path("show.mp4")).unwrap();
+        assert_eq!(recorded, whole(1));
+    }
+
+    #[test]
     fn a_start_under_way_is_waited_for_and_its_encoder_finished() {
         let fake = FakeFfmpeg::new("shutdown-starting");
         fake.hold_probe(true);
@@ -116,7 +156,7 @@ mod process {
         assert_eq!(fake.finished(), [1], "the encoder was finished, not killed");
         assert!(!fake.is_running());
         let recorded = std::fs::read_to_string(fake.path("show.mp4")).unwrap();
-        assert_eq!(recorded, "run 1\n");
+        assert_eq!(recorded, whole(1));
     }
 
     #[test]

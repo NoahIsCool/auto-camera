@@ -150,10 +150,7 @@ fn an_output_that_failed_for_good_ends_the_run_at_once() {
     ];
     let started = Instant::now();
     let (ended, sampler) = run_over(&script, 60.0);
-    assert_eq!(
-        ended.unwrap_err(),
-        "the output failed: Failed(\"no encoder works\")"
-    );
+    assert_eq!(ended.unwrap_err(), "the output failed: no encoder works");
     assert!(started.elapsed() < Duration::from_secs(20), "at once");
     assert_eq!(sampler.restarts, 0);
     // So is a restart the engine gave up: the failure it leaves is final.
@@ -162,10 +159,7 @@ fn an_output_that_failed_for_good_ends_the_run_at_once() {
         output(failed("ffmpeg exited"), None),
     ];
     let (ended, sampler) = run_over(&script, 60.0);
-    assert_eq!(
-        ended.unwrap_err(),
-        "the output failed: Failed(\"ffmpeg exited\")"
-    );
+    assert_eq!(ended.unwrap_err(), "the output failed: ffmpeg exited");
     assert_eq!(sampler.restarts, 1);
 }
 

@@ -192,6 +192,23 @@ in all, also when ffmpeg is stuck (say on a recording drive that stopped
 answering). The recording is a fragmented MP4, so what was written plays
 either way.
 
+After every Stop the app reads the end of the recording's file. The
+Output panel reads "finished", with nothing under it, only when the file
+it was writing was written to its end. When the end is not there (the
+disk filled up in the last seconds, which ffmpeg itself often does not
+report), or the file could not be read just then (it was moved, or its
+drive did not answer), the output reads "failed" and says which; what was
+written before plays. An ffmpeg that had to be killed was most often only
+held up closing its stream (the server had stopped answering), long after
+it had finished the file: the output then reads "finished", with "The
+recording is complete." and what became of ffmpeg under it. A recording
+that stopped in mid-show, as its alarm said then, is said again there:
+"The recording stopped during the show". When the output stopped by
+itself and was started again, the show is in several files, and only the
+last is read at the stop; a Stop while the app waits to start the output
+again reads "finished" at once and reads none. When the app is quit
+during a show, the same verdict goes to the log only.
+
 ## During a transition
 
 A running transition does not block the controls. A shot staged during

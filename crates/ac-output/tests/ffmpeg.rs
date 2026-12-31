@@ -6,6 +6,13 @@
 //! lifecycle against the actual encoder, a kill in the middle of a
 //! recording included. No network is used: the RTMP test targets a closed
 //! loopback port.
+//!
+//! They also hold the ffmpeg at hand to what `ac_output::recording_end`
+//! reads a recording's end from: one that ffmpeg finished ends with its
+//! fragment index, alone and beside a stream, and one whose ffmpeg was
+//! killed does not. An ffmpeg that stopped writing that index would make
+//! every killed finish report a recording that may lack its end, and
+//! these are the tests that would say so first.
 
 mod common;
 
@@ -13,7 +20,10 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ac_output::{AudioFormat, Encoder, EncoderChoice, OutputConfig, OutputError, StreamState};
+use ac_output::recording_end::end_of;
+use ac_output::{
+    AudioFormat, Encoder, EncoderChoice, OutputConfig, OutputError, RecordingEnd, StreamState,
+};
 
 /// A small 30 fps libx264 config recording to `path`.
 fn small(path: std::path::PathBuf) -> OutputConfig {
@@ -139,6 +149,9 @@ fn encodes_frames_and_sine_to_a_playable_fragmented_mp4() {
     // Fragmented MP4: movie fragments, so a crash keeps what was written.
     let bytes = std::fs::read(&path).unwrap();
     assert!(bytes.windows(4).any(|w| w == b"moof"), "no moof box");
+    // And it ends with the index of its fragments, which ffmpeg writes
+    // last: the mark of a recording that was finished.
+    assert_eq!(end_of(&path), RecordingEnd::Complete);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -265,6 +278,7 @@ fn unreachable_rtmp_does_not_stop_the_recording() {
     }
     let stats = enc.finish().unwrap();
     assert_eq!(stats.frames_written, 45);
+    assert_eq!(stats.recording_end, Some(RecordingEnd::Complete));
     let err = stats.last_error.expect("the RTMP failure is reported");
     assert!(!err.contains("test-stream-key"), "key leaked: {err}");
     let stream = stats.stream.expect("the encode streamed");
@@ -284,6 +298,8 @@ fn unreachable_rtmp_does_not_stop_the_recording() {
     );
     assert_eq!(video["codec_name"], "h264");
     assert_eq!(video["nb_read_frames"], "45");
+    // Finished like a recording without a stream, through its own queue.
+    assert_eq!(end_of(&path), RecordingEnd::Complete);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -375,8 +391,17 @@ fn kill_mid_recording(name: &str, rtmp_url: Option<String>) {
         thread::sleep(Duration::from_millis(10));
     }
     let size = on_disk();
-    let end = enc.finish();
-    assert!(matches!(end, Err(OutputError::Failed { .. })), "{end:?}");
+    let err = enc.finish().unwrap_err();
+    // It has no end: the index that closes a finished recording was
+    // never written, and the error says so.
+    let text = err.to_string();
+    let tail = "; the end of the recording may be missing";
+    assert!(text.ends_with(tail), "{text}");
+    let OutputError::Failed { stats, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(stats.recording_end, Some(RecordingEnd::Cut), "{stats:?}");
+    assert_eq!(end_of(&path), RecordingEnd::Cut);
     // The file is what it was, and it plays: at least a second of it.
     assert_eq!(on_disk(), size);
     let video = common::probe(
@@ -480,4 +505,136 @@ fn a_missing_recording_folder_is_made_and_an_unusable_one_is_reported() {
         "{err:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Records noise to a scratch directory named `name`, also streaming to
+/// `rtmp_url` if there is one, interrupts ffmpeg once a megabyte is on
+/// the disk, and checks what the finish says of the recording. Returns
+/// the finish's error as the operator reads it.
+#[cfg(unix)]
+fn interrupt_mid_recording(name: &str, rtmp_url: Option<String>) -> String {
+    let dir = common::scratch_dir(name);
+    let path = dir.join("program.mp4");
+    let enc = common::start(&OutputConfig {
+        video_bitrate_kbps: 4000,
+        rtmp_url,
+        ..small(path.clone())
+    })
+    .unwrap();
+    let on_disk = || std::fs::metadata(&path).map_or(0, |m| m.len());
+    let mut feed = common::Feed::of(&enc, common::noise);
+    feed.until(Duration::from_secs(30), |_| on_disk() > 1_000_000)
+        .unwrap_or_else(|| panic!("nothing reaches the disk: {:?}", enc.stats()));
+    // As `killall -INT ffmpeg` ends it, or a terminal's Ctrl-C would if
+    // ffmpeg were in the app's process group: ffmpeg takes the signal
+    // for a request to end, finishes its file, and exits with a
+    // failure's status all the same.
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &enc.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    // ffmpeg looks for the signal between two frames, so the show goes
+    // on until it has exited; from then on it takes no more.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while enc.stats().ffmpeg_alive {
+        assert!(Instant::now() < deadline, "ffmpeg ignores the signal");
+        if feed.push().is_err() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let err = enc.finish().unwrap_err();
+    let text = err.to_string();
+    let OutputError::Failed { stats, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(stats.exit_code, Some(255), "{stats:?}");
+    assert_eq!(
+        stats.recording_end,
+        Some(RecordingEnd::Complete),
+        "{stats:?}"
+    );
+    assert_eq!(end_of(&path), RecordingEnd::Complete);
+    // And it plays to its end: every frame ffmpeg had encoded.
+    let video = common::probe(
+        &path,
+        &[
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_name,nb_read_frames",
+        ],
+    );
+    assert_eq!(video["codec_name"], "h264");
+    let frames = common::num(&video, "nb_read_frames");
+    assert!(frames >= 30.0, "{frames} frames");
+    std::fs::remove_dir_all(dir).unwrap();
+    text
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_ffmpeg_exits_badly_over_a_recording_it_finished() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    // ffmpeg calls it no error, and the recording is what was asked.
+    assert_eq!(
+        interrupt_mid_recording("interrupted", None),
+        "ffmpeg exited with exit status: 255: no error output; the recording is complete"
+    );
+    // Beside a stream too: the recording is closed before the stream.
+    // What ffmpeg ended on is then what the stream's attempts wrote, to a
+    // port that was just free and refuses them.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("rtmp://127.0.0.1:{port}/live/test-stream-key");
+    let text = interrupt_mid_recording("interrupted-streaming", Some(url));
+    assert!(
+        text.starts_with("ffmpeg exited with exit status: 255: "),
+        "{text}"
+    );
+    assert!(text.ends_with("; the recording is complete"), "{text}");
+    assert!(!text.contains("test-stream-key"), "{text}");
+}
+
+#[test]
+fn an_encode_ended_before_its_first_frame_or_just_after_it_leaves_a_finished_recording() {
+    if !common::have_ffmpeg() {
+        return;
+    }
+    // What a session comes to that the operator stops as soon as they
+    // have started it. ffmpeg finishes the file all the same, so such a
+    // session is not taken for one whose recording lost its end.
+    for frames in [0u32, 1, 2] {
+        for streams in [false, true] {
+            let dir = common::scratch_dir(&format!("short-{frames}-{streams}"));
+            let path = dir.join("program.mp4");
+            // A port that was just free: connections to it are refused.
+            let port = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let config = OutputConfig {
+                rtmp_url: streams.then(|| format!("rtmp://127.0.0.1:{port}/live/a-key")),
+                ..small(path.clone())
+            };
+            let enc = common::start(&config).unwrap();
+            for i in 0..frames {
+                enc.push_video(&common::frame(320, 180, i)).unwrap();
+            }
+            let done = enc.finish().unwrap();
+            let case = format!("{frames} frames, stream {streams}: {done:?}");
+            assert_eq!(done.exit_code, Some(0), "{case}");
+            assert_eq!(done.frames_written, u64::from(frames), "{case}");
+            assert_eq!(done.recording_end, Some(RecordingEnd::Complete), "{case}");
+            assert_eq!(end_of(&path), RecordingEnd::Complete, "{case}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }

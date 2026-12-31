@@ -218,6 +218,9 @@ pub struct ErrorLog {
     ended: Option<Instant>,
     /// ffmpeg's error output was read to its end.
     whole: bool,
+    /// A cause in the operator's words was recorded. Never unset: a line
+    /// that takes its place in what is read does not undo what it said.
+    caused: bool,
 }
 
 impl ErrorLog {
@@ -228,6 +231,7 @@ impl ErrorLog {
             return;
         }
         let text: String = msg.chars().take(MAX_ERROR_CHARS).collect();
+        self.caused |= kind == Kind::Cause;
         let stream = kind == Kind::Stream;
         if !stream {
             self.other = Some(text.clone());
@@ -270,6 +274,12 @@ impl ErrorLog {
     /// ([`ErrorLog::close`]): what ffmpeg ended on is then all there.
     pub fn is_whole(&self) -> bool {
         self.whole
+    }
+
+    /// True once a cause in the operator's words was recorded
+    /// ([`Kind::Cause`]), whatever was recorded after it.
+    pub fn has_cause(&self) -> bool {
+        self.caused
     }
 
     /// True once the log was told of ffmpeg's exit, for the tests of who

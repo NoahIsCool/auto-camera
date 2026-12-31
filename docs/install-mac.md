@@ -195,6 +195,17 @@ detector to be ready.
   while the stream goes on: the alarm says why (the disk is full, the
   drive was unplugged). The stream is not touched; free some space or
   choose another recording file before the next start.
+- **After Stop the Output panel says something about the recording**:
+  the app reads the end of the file after every stop. "The recording is
+  complete" needs nothing from you: the file is whole, though ffmpeg did
+  not end as it should (most often it "was killed" because the stream's
+  server had stopped answering and it did not end within 8 s). "Its end
+  may be missing" means the last seconds were not written: the disk
+  filled up, or the drive was too slow or stopped answering; what came
+  before plays. "Could not be checked" means the file could not be read
+  just then (it was moved, or its drive did not answer): play its end to
+  see whether it is all there. "Stopped during the show" repeats the
+  "Recording stopped" alarm of the show.
 - **"Error compiling model"** when OWLv2 loads: a first compile was
   interrupted. Delete `models/owlv2-split-onnx/coreml-cache` and start
   again.

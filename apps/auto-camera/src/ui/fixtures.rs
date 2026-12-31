@@ -108,6 +108,7 @@ pub fn encoder_stats() -> EncoderStats {
         exit_code: None,
         last_error: None,
         error_burst: Vec::new(),
+        recording_end: None,
         errors_final: false,
         progress: Progress {
             frame: 298,

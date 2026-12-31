@@ -16,6 +16,14 @@
 //! signal exits at once with status 130, for a shutdown that hangs; the
 //! sidecar's own parent watchdog then ends it.
 //!
+//! The ffmpeg that encodes the program leads a group of its own as well
+//! (`ac_output`), so that the first signal leaves it to be finished by
+//! the app like any stop, and the recording ends as it should. After a
+//! second signal nobody finishes it: it ends by itself once its inputs
+//! have closed with the app, and still closes the recording first. One
+//! that is stuck (in a write to a drive that does not answer) stays
+//! until that write returns.
+//!
 //! # Invariants
 //!
 //! * The handler is installed at most once per process (`ctrlc` refuses a

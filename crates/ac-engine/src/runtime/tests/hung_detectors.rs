@@ -32,7 +32,7 @@ use ac_vision::{Detector, ScriptedDetector};
 use super::*;
 use crate::config::{DetectorSettings, QuerySettings, SourceEntry};
 use crate::discovery::{DetectorLoader, STOP_TIMEOUT};
-use crate::output::tests::fake::FakeFfmpeg;
+use crate::output::tests::fake::{FakeFfmpeg, whole};
 use crate::snapshot::OutputState;
 
 /// How long the recording may take to be final once the engine is told to
@@ -203,7 +203,7 @@ fn a_shutdown_finishes_the_recording_before_it_waits_for_hung_detectors() {
     assert_eq!(report.final_snapshot.output.state, OutputState::Finished);
     assert_eq!(fake.finished(), [1], "ffmpeg ended by itself, once");
     let recorded = std::fs::read_to_string(fake.path("show.mp4")).unwrap();
-    assert_eq!(recorded, "run 1\n");
+    assert_eq!(recorded, whole(1));
     assert!(
         report.threads_joined >= 3,
         "the helper that finished the encoder, and both workers once their passes returned: {}",

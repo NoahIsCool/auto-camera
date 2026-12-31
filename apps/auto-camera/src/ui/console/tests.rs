@@ -228,6 +228,22 @@ fn dropped_text(shot: &ShotId) -> String {
 }
 
 #[test]
+fn a_finish_that_had_to_stop_ffmpeg_is_said_on_the_output_card() {
+    let note = "The recording is complete. ffmpeg did not finish within 8 s and was killed.";
+    let mut snap = snapshot();
+    snap.output.state = OutputState::Finished;
+    let mut h = window(snap.clone());
+    h.run();
+    assert!(h.query_by_label(note).is_none());
+    // The engine's words, whole, as text of their own under the state.
+    snap.output.finish_note = Some(note.into());
+    h.state_mut().snap = snap;
+    h.run();
+    assert_eq!(h.get_by_label(note).accesskit_node().role(), Role::Label);
+    assert_eq!(sent(&mut h), []);
+}
+
+#[test]
 fn a_dropped_take_raises_one_notice_until_it_expires() {
     let mut h = window(snapshot());
     let wide = h.state().snap.shots[0].id.clone();

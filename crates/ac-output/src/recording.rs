@@ -38,6 +38,20 @@
 //! destination is the recording: there the muxer is the tee with the
 //! recording as its only slave, so every such notice is about the file.
 //!
+//! The last writes of a recording, as ffmpeg finishes, fail with a notice
+//! of their own, which [`fatal`] reads as well:
+//!
+//! ```text
+//! [out#0/tee @ 0x…] [error] Error writing trailer: No space left on device
+//! ```
+//!
+//! Only an ffmpeg that sees that failure says so and exits badly: 9.1
+//! does. Beside a stream 9.1 exits well and says it in the tee's line of
+//! the section before (`Slave muxer #0 failed: …`), which [`failure`]
+//! reads. ffmpeg 6.1 and 7.1 exit well without a word, alone and beside
+//! a stream; what they leave is read from the end of the file instead
+//! ([`crate::recording_end`]).
+//!
 //! # What the log cannot say
 //!
 //! * A disk that stops answering without an error (a drive that hangs):
@@ -48,6 +62,8 @@
 //!   fall behind and drop frames.
 //! * A file removed or renamed while it is written: the writes go on into
 //!   the open file.
+//! * With ffmpeg 6.1 and 7.1, that the end of the recording could not be
+//!   written (above).
 //!
 //! Like the stream monitor, this module is pure: a log line in, a reason
 //! out. The stderr reader keeps the first reason for the encoder's handle.
@@ -78,28 +94,38 @@ const SLAVE_NOTICES: [&str; 2] = ["': error opening:", "': error writing header:
 /// packet.
 const MUXER_NOTICE: &str = "Error submitting a packet to the muxer:";
 
-/// Why the recording cannot be written, as a sentence in the operator's
-/// words, when `line` is ffmpeg's notice of that in an encode whose only
-/// destination is the recording (see the module docs); `None` for every
-/// other line.
+/// The words before the reason in ffmpeg's notice that the last of its
+/// output could not be written, as it finished.
+const TRAILER_NOTICE: &str = "Error writing trailer:";
+
+/// Why the recording cannot be written, or its end as ffmpeg finishes, as
+/// a sentence in the operator's words, when `line` is ffmpeg's notice of
+/// that in an encode whose only destination is the recording (see the
+/// module docs); `None` for every other line.
 pub fn fatal(line: &LogLine) -> Option<String> {
     let message = line.message;
-    let why = if line.context == Some("tee") && message.starts_with("Slave '") {
+    let (what, why) = if line.context == Some("tee") && message.starts_with("Slave '") {
         // The slave's own text, with the file's path, comes before the
         // words: the reason is what follows their last occurrence.
-        SLAVE_NOTICES
+        let why = SLAVE_NOTICES
             .iter()
             .filter_map(|words| message.rsplit_once(words))
             .map(|(_, why)| why)
-            .min_by_key(|why| why.len())?
+            .min_by_key(|why| why.len())?;
+        ("the recording", why)
+    } else if let Some(why) = message.strip_prefix(MUXER_NOTICE) {
+        ("the recording", why)
     } else {
-        message.strip_prefix(MUXER_NOTICE)?
+        (
+            "the end of the recording",
+            message.strip_prefix(TRAILER_NOTICE)?,
+        )
     };
     let why = match why.trim() {
         "" => NO_REASON.to_owned(),
         why => plain_reason(why),
     };
-    Some(format!("the recording could not be written: {why}"))
+    Some(format!("{what} could not be written: {why}"))
 }
 
 /// The `<why>` of `Slave muxer #<k> failed: <why>, continuing with …`.
@@ -273,6 +299,38 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_recording_alone_whose_end_cannot_be_written_says_that() {
+        // As ffmpeg 9.1 logs it, after the tee's `All tee outputs failed.`
+        for (text, why) in [
+            (
+                "[out#0/tee @ 0x55d0c1a2b3c0] [error] Error writing trailer: File too large",
+                "the file reached the largest size this disk allows",
+            ),
+            (
+                "[out#0/tee @ 0x1] [error] Error writing trailer: No space left on device",
+                "the disk is full",
+            ),
+            (
+                "[out#0/tee @ 0x1] [error] Error writing trailer: ",
+                NO_REASON,
+            ),
+        ] {
+            assert_eq!(
+                sentence(text),
+                Some(format!(
+                    "the end of the recording could not be written: {why}"
+                )),
+                "{text}"
+            );
+        }
+        // Words about a trailer elsewhere in a line are no such notice.
+        assert_eq!(
+            sentence("[out#0/tee @ 0x1] [error] No Error writing trailer: here"),
+            None
+        );
     }
 
     #[test]

@@ -130,6 +130,79 @@ a reason its docs give: the two silent ingests (ffmpeg's own limit, from
 50 ms. If that one fails on GitHub, give it a measure of the machine's
 sleeps like the end-to-end test's.
 
+**How a recording ended, 2026-12-31.** A session the operator stopped
+read finished whenever ffmpeg exited well and failed whenever ffmpeg
+exited badly or had to be killed, and none of those says what became of
+the recording. ffmpeg closes the recording before its stream, so one that
+hung on a silent ingest and was killed at the finish's limit had finished
+the file seconds before: the session failed, with an alarm, over a whole
+recording. An ffmpeg that takes a signal of its own finishes the file and
+exits with 255: a Ctrl-C in the terminal of a headless run went to ffmpeg
+as well as to the app, and the run read failed over a whole recording. And
+when the last writes to a recording fail (the fragment ffmpeg was at and
+the index, both written as it ends: a disk that filled in the last
+seconds), ffmpeg 6.1 and 7.1 exit well and log nothing. Their MP4 muxer
+answers the trailer with the size of the index, and ffmpeg looks at the
+write error only where a muxer answers zero (`mov_write_trailer`,
+`av_write_trailer`); the tee and the fifo drop the result of the close as
+well. ffmpeg 9.1 says so: beside a stream in a line of the tee, alone by
+its exit. So the session read finished over a recording without its end.
+
+The encoder now reads the end of the recording's file at every finish,
+once ffmpeg is gone and however it went
+(`ac-output/src/recording_end.rs`: a finished fragmented MP4 ends with
+its index, whose last 16 bytes give the index's length). It asks the
+drive once and waits a second at most, and its final statistics say how
+the recording ended (`EncoderStats::recording_end`); they come with the
+error of a bad exit or a kill too. ffmpeg runs in a process group of its
+own, so a terminal's Ctrl-C reaches only the app, which finishes the
+output. The engine reads the session's end by the table in
+`ac-engine/src/output/ending.rs`: finished without a word only when the
+file it was writing was read as complete; failed, with "its end may be
+missing", for one that is cut; failed, with "play its end to see whether
+it is all there", for one that could not be read (moved during the show,
+a drive that does not answer); finished with a note under the Output
+card's state when ffmpeg exited badly or had to be killed and the
+recording is complete all the same, or when the recording had stopped in
+mid-show (its alarm ends with the session, so the note says it again).
+The note is a warning in the log and `output.finish_note` of a headless
+run as well.
+
+The tests: `ac-output/tests/recording.rs` gives a real ffmpeg a file-size
+limit that the header fits under and the first fragment does not, alone
+and beside a stream (with 6.1 only the file says so, with 9.1 ffmpeg
+does, and the tests pass with both); `tests/stream.rs` has an ffmpeg
+killed while its stream waits on a silent ingest; `tests/ffmpeg.rs` holds
+the ffmpeg at hand to the index, also for an encode ended before its
+first frame, and interrupts one in mid-show; `tests/lifecycle.rs` puts a
+named pipe in the recording's place for a drive that does not answer,
+and has a stand-in that writes its file only as it ends; and the engine
+tests' stand-in ffmpeg ends its recordings as ffmpeg does, leaves the end
+out or exits badly when a test says so.
+
+Left out, and next: only the file being written at the stop is read. A
+show whose output stopped by itself and was started again is in several
+files, and a stop while a restart waits reads finished at once: neither
+says anything of the earlier files, which may lack their end (each was
+reported when its encoder stopped; a failed session's final statistics
+now carry how its file ended, so the words can be built from them). A
+quit says nothing the operator sees: closing the window, Cmd-Q, Ctrl-C
+and SIGTERM finish the output and put the verdict in the log, and the
+window is gone; it should stay up with the result when that is not a
+plain finish. An ffmpeg that ends by itself during a show is still
+reported by what it wrote alone, and that reason still passes the key
+filter whole (`session_failed`), so a key that is an everyday word is
+struck from the app's own words there. A stream alone whose ffmpeg is
+killed during an outage still fails its session. The finish's limit of
+8 s is short for a stop in the first seconds of an outage (ffmpeg follows
+its first failed attempt with a second at once, ten seconds in all): that
+kill costs only the note, since the recording is finished first. After a
+second Ctrl-C nobody finishes or kills ffmpeg: it ends by itself when its
+inputs close (1.5 s as measured, recording complete); one stuck on a
+drive stays. And on a drive that reports a failed write only when the
+file is closed (some network shares) a recording can end with its index
+and still have lost data: neither ffmpeg nor the check waits for that.
+
 ## The camera's following, 2026-12-26
 
 A shot's camera trailed anyone who walks. A framer axis is a critically

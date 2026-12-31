@@ -21,7 +21,7 @@
 
 use std::time::Instant;
 
-use super::fake::{FakeFfmpeg, Released};
+use super::fake::{FakeFfmpeg, Released, cut, whole};
 use super::*;
 use crate::output::ended::LAST_WORDS;
 use crate::output::restart::{ESTABLISHED_AFTER, RECOVERED_AFTER};
@@ -168,11 +168,12 @@ fn an_encoder_that_dies_mid_show_is_started_again_in_the_next_free_file() {
     wait_for(&mut c, |s| *s == OutputState::Finished);
     assert_eq!(c.state(), &OutputState::Finished);
     assert_eq!(c.view().restart, None);
+    // The runs that died left their files cut; the one stopped finished.
     let text = |name: &str| std::fs::read_to_string(fake.path(name)).unwrap();
-    assert_eq!(text("show.mp4"), "run 1\n");
+    assert_eq!(text("show.mp4"), cut(1));
     assert_eq!(text("show-2.mp4"), "an older take");
-    assert_eq!(text("show-3.mp4"), "run 2\n");
-    assert_eq!(text("show-4.mp4"), "run 3\n");
+    assert_eq!(text("show-3.mp4"), cut(2));
+    assert_eq!(text("show-4.mp4"), whole(3));
 }
 
 #[test]

@@ -1,9 +1,10 @@
 //! Unit tests for the encoder paths that fail before or without ffmpeg
 //! (the real encodes live in `tests/ffmpeg.rs` and `tests/lifecycle.rs`),
 //! in `hung_drive` for an encoder whose recording's drive does not
-//! answer, which needs the crate's own seam for the size function, and in
+//! answer, which needs the crate's own seam for the size function, in
 //! `exit` for who tells the error record that ffmpeg is gone, which needs
-//! a look at the record.
+//! a look at the record, and in `settled` for the one call a finish makes
+//! to the recording's drive, which needs the finish taken apart.
 
 use super::*;
 
@@ -11,6 +12,8 @@ use super::*;
 mod exit;
 #[cfg(unix)]
 mod hung_drive;
+#[cfg(unix)]
+mod settled;
 
 /// A config whose ffmpeg cannot exist, for paths that fail before spawn.
 fn config() -> OutputConfig {

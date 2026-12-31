@@ -39,7 +39,7 @@ impl OutputController {
 }
 
 /// Polls `c` until `done` holds for its state, for at most 20 s.
-fn wait_for(c: &mut OutputController, done: impl Fn(&OutputState) -> bool) {
+pub(crate) fn wait_for(c: &mut OutputController, done: impl Fn(&OutputState) -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !done(c.state()) && std::time::Instant::now() < deadline {
         c.poll();
@@ -83,14 +83,14 @@ fn existing_recordings_are_never_overwritten_and_never_stop_a_start() {
     wait_for(&mut c, |s| *s == OutputState::Finished);
     assert_eq!(c.view().record_path, Some(second.clone()), "kept after");
     assert_eq!(std::fs::read(&wanted).unwrap(), b"yesterday's service");
-    assert_eq!(std::fs::read_to_string(&second).unwrap(), "run 1\n");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), fake::whole(1));
     // The next show with the same settings records beside both.
     c.start(None, Some(wanted.clone()), None).unwrap();
     wait_for(&mut c, |s| *s == OutputState::Running);
     assert_eq!(c.view().record_path, Some(fake.path("show-3.mp4")));
     c.shutdown();
     assert_eq!(std::fs::read(&wanted).unwrap(), b"yesterday's service");
-    assert_eq!(std::fs::read_to_string(&second).unwrap(), "run 1\n");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), fake::whole(1));
 }
 
 #[cfg(unix)]
@@ -126,7 +126,7 @@ fn a_tilde_is_the_home_folder_and_a_missing_folder_is_made() {
     assert_eq!(c.view().record_path, Some(file.clone()));
     c.stop().unwrap();
     wait_for(&mut c, |s| *s == OutputState::Finished);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "run 1\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), fake::whole(1));
     // The config's default path is expanded the same way.
     let mut settings = fake.settings();
     settings.record_path = Some("~/default.mp4".into());
@@ -226,6 +226,7 @@ pub(super) fn stats(frames: u64) -> EncoderStats {
         exit_code: Some(0),
         last_error: None,
         error_burst: Vec::new(),
+        recording_end: None,
         errors_final: false,
         progress: Default::default(),
         stream: None,
