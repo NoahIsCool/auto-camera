@@ -59,7 +59,10 @@
 //! ([`RecordingPart::has_file`]), so that the list goes on saying that a
 //! part of the show is in no recording. Such a part is never shown to
 //! the operator as a file. Its name is free again, and the next session
-//! may take it.
+//! may take it. Neighbours without a file are made one part, told as the
+//! newer of them was: nothing was recorded between them either, and an
+//! output that fails at every restart, its drive unplugged, would
+//! otherwise add a part a time for as long as the show lasts.
 //!
 //! What is said of a part ([`RecordingPart::how`]) is said of a named
 //! file, in a few words that can stand beside its name in a list or in a
@@ -82,6 +85,7 @@
 //!   interrupted, whoever asked for its finish.
 //! * After [`Parts::give_up`], which a shutdown ends with, every part
 //!   is closed.
+//! * No two neighbours on the list are both without a file.
 //! * [`RecordingPart::how`] says "complete" only of a file the encoder
 //!   read as complete, and never of one whose recording stopped in
 //!   mid-show. Of a part without a file it says that nothing was
@@ -378,8 +382,22 @@ impl Parts {
                 (EndedBy::Stop, PartEnd::Open) => PartEnd::Stopped(end),
                 _ => PartEnd::Interrupted(end),
             };
+            self.join_unrecorded();
             self.relist();
         }
+    }
+
+    /// Makes one part of neighbours that left no file, which is the
+    /// newer of them; see the module docs.
+    fn join_unrecorded(&mut self) {
+        self.entries.dedup_by(|newer, older| {
+            let both = !newer.1.has_file() && !older.1.has_file();
+            if both {
+                // The one that is kept is the newer.
+                std::mem::swap(newer, older);
+            }
+            both
+        });
     }
 
     /// The finish of the encoder of `session` reported that its file

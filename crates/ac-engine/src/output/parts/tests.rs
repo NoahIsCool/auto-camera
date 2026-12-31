@@ -215,6 +215,60 @@ fn the_reason_nothing_was_recorded_is_ffmpegs_where_it_gave_one() {
 }
 
 #[test]
+fn neighbours_without_a_file_are_one_part() {
+    let never = |why: &str| Some(RecordingEnd::NeverBegun(why.into()));
+    let show = Path::new("/rec/show.mp4");
+    // An output whose drive is gone fails at every restart, each time
+    // under the name that is free again.
+    let mut parts = Parts::default();
+    let sessions = [
+        (1, "no such folder"),
+        (2, "no such folder"),
+        (3, "permission denied"),
+    ];
+    for (session, why) in sessions {
+        parts.begin(session, show);
+        parts.close(session, never(why), EndedBy::Itself);
+    }
+    // One stretch of the show without a recording, told as its newest
+    // session was.
+    assert_eq!(parts.listed().len(), 1);
+    assert_eq!(parts.listed()[0].why_nothing(), Some("permission denied"));
+    // A file between two of them keeps them apart, whoever ended them.
+    let mut parts = Parts::default();
+    parts.begin(1, show);
+    parts.close(1, never("a"), EndedBy::Itself);
+    parts.begin(2, show);
+    parts.close(2, Some(RecordingEnd::Cut), EndedBy::Itself);
+    parts.begin(3, Path::new("/rec/show-2.mp4"));
+    parts.close(3, Some(RecordingEnd::Empty), EndedBy::Stop);
+    let files: Vec<bool> = parts.listed().iter().map(RecordingPart::has_file).collect();
+    assert_eq!(files, [false, true, false]);
+    assert_eq!(parts.listed()[0].why_nothing(), Some("a"));
+    // So does a part whose end is still awaited, until that is known
+    // to be no file either: the three are one then, the newest.
+    let mut parts = Parts::default();
+    parts.begin(1, show);
+    parts.close(1, never("a"), EndedBy::Itself);
+    parts.begin(2, show);
+    parts.interrupted(2);
+    parts.begin(3, show);
+    parts.close(3, never("c"), EndedBy::Stop);
+    assert_eq!(parts.listed().len(), 3);
+    parts.close(2, never("b"), EndedBy::Itself);
+    assert_eq!(
+        *parts.listed(),
+        [part(PartEnd::Stopped(never("c")))],
+        "the part that is kept"
+    );
+    // Two files side by side are two files.
+    let mut parts = two_open();
+    parts.close(1, Some(RecordingEnd::Cut), EndedBy::Itself);
+    parts.close(2, Some(RecordingEnd::Cut), EndedBy::Stop);
+    assert_eq!(parts.listed().len(), 2);
+}
+
+#[test]
 fn a_session_that_was_given_no_frame_is_forgotten() {
     let rest = [("show-2.mp4".to_owned(), PartEnd::Open)];
     let mut parts = two_open();

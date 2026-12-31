@@ -136,17 +136,25 @@ fn a_part_of_the_show_that_was_never_recorded_is_said_above_the_files() {
             "show-2.mp4: complete",
         ]
     );
-    // Several are said together, with the newest reason; an empty file
-    // of a session that had frames has none to give.
+    // Several, with files between them (the engine makes one part of
+    // neighbours), are said together, with the newest reason; an empty
+    // file of a session that had frames has none to give.
     let other = PartEnd::Interrupted(Some(RecordingEnd::NeverBegun(
         "the drive was unplugged".into(),
     )));
-    let parts = [lost(1, never()), part(1, other), part(1, PartEnd::Open)];
+    let parts = [
+        lost(1, never()),
+        part(1, cut()),
+        part(2, other),
+        part(2, PartEnd::Open),
+    ];
     assert_eq!(
         texts(&lines(&parts)),
         [
             "2 parts of the show were not recorded (the drive was unplugged)",
-            "show.mp4: being written",
+            "Recorded in 2 files, with a gap between them:",
+            CUT,
+            "show-2.mp4: being written",
         ]
     );
     let empty = PartEnd::Interrupted(Some(RecordingEnd::Empty));
