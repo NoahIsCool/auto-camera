@@ -2,7 +2,9 @@
 //! with its own Acknowledge button, as soon as a snapshot shows its cause;
 //! acknowledging dims it and sends nothing to the engine; it stays listed
 //! until its cause clears, beside the notices, which keep their own path.
-//! And a studio with `start_on_wide` opens with the wide on program.
+//! The reason a failed output gives, which can be several lines of
+//! ffmpeg's, wraps inside the Output card. And a studio with
+//! `start_on_wide` opens with the wide on program.
 
 use super::switching::{shot_of, studio_with};
 use super::*;
@@ -140,4 +142,49 @@ fn a_studio_that_starts_on_the_wide_opens_with_it_on_program() {
     assert!(name.contains("on program"), "{name}");
     h.get_by_label(&name);
     assert!(h.query_by_label_contains("ALARM").is_none());
+}
+
+/// What the session keeps as the reason when ffmpeg 9.1 refuses a queue
+/// length before an input: three lines of ffmpeg's in one.
+const LONG_REASON: &str = "Option thread_queue_size (set the maximum number of queued packets \
+    per stream on the muxer) cannot be applied to input url pipe:0 -- you are trying to apply \
+    an input option to an output file or vice versa. Move this option before the file it \
+    belongs to. / Error parsing options for input file pipe:0. / Error opening input files: \
+    Invalid argument";
+
+/// A window whose output failed because of `why`, settled, and where it
+/// draws the Start button, the output's state and the Record field, in
+/// points.
+fn failed_output(why: &str) -> [egui::Rect; 3] {
+    let mut snap = snapshot();
+    snap.output.state = OutputState::Failed(why.into());
+    let mut h = window(snap);
+    h.run();
+    h.step();
+    let scale = h.ctx.pixels_per_point();
+    let state = format!("failed: {why}");
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).collect();
+    [
+        h.get_by_role_and_label(Role::Button, "Start").rect() / scale,
+        h.get_by_role_and_label(Role::Label, &state).rect() / scale,
+        // The Output card's two fields are the first two of the window.
+        fields[1].rect() / scale,
+    ]
+}
+
+#[test]
+fn a_long_reason_for_a_failed_output_wraps_inside_the_output_card() {
+    let [start, state, field] = failed_output("ffmpeg exited");
+    assert!(state.left() > start.right() && state.right() < field.right());
+    let row = state.height();
+    let [long_start, long_state, long_field] = failed_output(LONG_REASON);
+    // The card is where it was: a reason that did not wrap would widen it
+    // over the multiview.
+    assert_eq!((long_start, long_field), (start, field));
+    // All of the reason is on the card, in several rows.
+    assert!(
+        long_state.left() >= start.left() && long_state.right() <= field.right() + 0.01,
+        "{long_state:?} leaves the card, whose field ends at {field:?}"
+    );
+    assert!(long_state.height() > 2.5 * row, "{long_state:?} is one row");
 }

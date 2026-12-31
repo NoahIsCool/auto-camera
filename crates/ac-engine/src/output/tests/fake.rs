@@ -7,8 +7,18 @@
 //! as an ffmpeg that hangs would. Asked whether it takes a queue length
 //! before an input (a test run of a `lavfi` picture) it does, and that
 //! run is not counted. Run as an encoder it numbers the run (the
-//! `runs` file holds the newest number), writes `run <n>` into the
-//! recording the tee names, so that every run leaves a file of its own,
+//! `runs` file holds the newest number). If the test wrote a `crash`
+//! file, the run prints that (as a rule nothing) and kills itself at
+//! once, without a status, as an ffmpeg that the system kills ends. If
+//! the test wrote a `refuse` file, the run prints that and exits with
+//! 234 at once, as an ffmpeg that refuses its command line does. A
+//! `late` file is printed too, but only 0.3 s after the run has exited
+//! with 234, by a process it leaves behind: last words that are read
+//! after the exit is seen. With a `held` file the run exits with 234
+//! and leaves a process behind that says nothing and keeps the run's
+//! stderr open until the test releases it (or the stand-in is dropped),
+//! so that the end of its log never comes. Otherwise it writes `run <n>` into
+//! the recording the tee names, so that every run leaves a file of its own,
 //! prints the `stderr` file if the test wrote one, and then reads its input
 //! away until either the input ends (a finish: it takes the time the
 //! `flush` file names, if any, notes the run in the `finished` file and
@@ -41,6 +51,10 @@ case " $* " in
 esac
 n=$(($(cat "$dir/runs" 2>/dev/null || echo 0) + 1))
 echo "$n" > "$dir/runs"
+if [ -e "$dir/crash" ]; then cat "$dir/crash" >&2; kill -KILL $$; fi
+if [ -e "$dir/refuse" ]; then cat "$dir/refuse" >&2; exit 234; fi
+if [ -e "$dir/late" ]; then (sleep 0.3; cat "$dir/late" >&2) & exit 234; fi
+if [ -e "$dir/held" ]; then sleep 60 & echo "$!" > "$dir/holder"; exit 234; fi
 for last; do :; done
 file=$(printf '%s' "$last" | sed -n "s/^'\[[^]]*\]file:\([^']*\)'.*/\1/p")
 [ -n "$file" ] && echo "run $n" > "$file"
@@ -176,11 +190,65 @@ impl FakeFfmpeg {
     pub(crate) fn say(&self, lines: &str) {
         std::fs::write(self.dir.join("stderr"), lines).unwrap();
     }
+
+    /// Makes every later run end at once with `lines` on its stderr and
+    /// status 234, as an ffmpeg that refuses its command line does.
+    pub(crate) fn refuse(&self, lines: &str) {
+        std::fs::write(self.dir.join("refuse"), lines).unwrap();
+    }
+
+    /// Makes every later run kill itself at once: no word, no status.
+    pub(crate) fn crash(&self) {
+        self.crash_saying("");
+    }
+
+    /// Makes every later run print `lines` on its stderr and kill itself
+    /// at once: no status.
+    pub(crate) fn crash_saying(&self, lines: &str) {
+        std::fs::write(self.dir.join("crash"), lines).unwrap();
+    }
+
+    /// Makes every later run exit at once with status 234, and `lines`
+    /// come on its stderr only 0.3 s after that.
+    pub(crate) fn say_late(&self, lines: &str) {
+        std::fs::write(self.dir.join("late"), lines).unwrap();
+    }
+
+    /// Makes every later run exit at once with status 234 and without a
+    /// word, while its stderr stays open until [`FakeFfmpeg::release`].
+    pub(crate) fn hold_stderr(&self) {
+        std::fs::write(self.dir.join("held"), b"").unwrap();
+    }
+
+    /// Ends the process that holds a run's stderr open, if there is one,
+    /// so that the run's log ends.
+    pub(crate) fn release(&self) {
+        let holder = self.dir.join("holder");
+        if let Ok(pid) = std::fs::read_to_string(&holder) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+            let _ = std::fs::remove_file(holder);
+        }
+    }
+}
+
+/// Releases the stand-in's held stderr when dropped
+/// ([`FakeFfmpeg::release`]). Declared after a controller it goes first,
+/// so that a test which fails does not leave the controller's encoder
+/// waiting for a log that is still held.
+pub(crate) struct Released<'a>(pub(crate) &'a FakeFfmpeg);
+
+impl Drop for Released<'_> {
+    /// Ends the hold.
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 impl Drop for FakeFfmpeg {
-    /// Removes the folder with everything the runs left in it.
+    /// Ends a process that still holds a run's stderr, and removes the
+    /// folder with everything the runs left in it.
     fn drop(&mut self) {
+        self.release();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

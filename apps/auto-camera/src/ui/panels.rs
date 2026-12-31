@@ -384,7 +384,9 @@ pub fn output(
                 ui.end_row();
             });
     });
-    ui.horizontal(|ui| {
+    // Wrapped: the state of an output that failed carries the reason, which
+    // can be several lines of ffmpeg's.
+    ui.horizontal_wrapped(|ui| {
         if idle {
             let ready = form.command();
             let button = if ready.is_ok() {

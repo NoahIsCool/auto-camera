@@ -225,6 +225,8 @@ pub(super) fn stats(frames: u64) -> EncoderStats {
         ffmpeg_alive: false,
         exit_code: Some(0),
         last_error: None,
+        error_burst: Vec::new(),
+        errors_final: false,
         progress: Default::default(),
         stream: None,
     }

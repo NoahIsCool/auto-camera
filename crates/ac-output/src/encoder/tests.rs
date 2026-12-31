@@ -1,10 +1,14 @@
 //! Unit tests for the encoder paths that fail before or without ffmpeg
 //! (the real encodes live in `tests/ffmpeg.rs` and `tests/lifecycle.rs`),
-//! and, in `hung_drive`, for an encoder whose recording's drive does not
-//! answer, which needs the crate's own seam for the size function.
+//! in `hung_drive` for an encoder whose recording's drive does not
+//! answer, which needs the crate's own seam for the size function, and in
+//! `exit` for who tells the error record that ffmpeg is gone, which needs
+//! a look at the record.
 
 use super::*;
 
+#[cfg(unix)]
+mod exit;
 #[cfg(unix)]
 mod hung_drive;
 

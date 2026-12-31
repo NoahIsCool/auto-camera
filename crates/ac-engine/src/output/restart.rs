@@ -19,7 +19,7 @@
 //! that fails, in its start or by its encoder stopping again, is one more
 //! attempt; the count starts over once a restarted encoder has run for
 //! [`RECOVERED_AFTER`]. Until then the view shows the restart
-//! ([`OutputRestart`]: the attempt, the last error, the time to the next
+//! ([`OutputRestart`]: the attempt, the reason, the time to the next
 //! start), from which the alarms keep the operator told.
 //!
 //! Not every failure is worth a retry. A start the operator just asked
@@ -137,7 +137,7 @@ pub(super) fn ticks(time: Duration, fps: u32) -> u64 {
 
 impl OutputController {
     /// `time` of engine time in this controller's ticks, rounded up.
-    fn ticks_in(&self, time: Duration) -> u64 {
+    pub(super) fn ticks_in(&self, time: Duration) -> u64 {
         ticks(time, self.settings.fps)
     }
 

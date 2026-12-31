@@ -40,6 +40,8 @@ fn streaming(state: StreamState) -> EncoderStats {
         ffmpeg_alive: true,
         exit_code: None,
         last_error: None,
+        error_burst: Vec::new(),
+        errors_final: false,
         progress: Progress::default(),
         stream: Some(StreamHealth {
             state,

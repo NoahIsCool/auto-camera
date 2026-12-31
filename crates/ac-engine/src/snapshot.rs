@@ -364,8 +364,9 @@ pub struct OutputRestart {
     /// Which restart this is since the output last ran well: 1 for the
     /// first.
     pub attempt: u32,
-    /// Why the output stopped last: ffmpeg's last error, or why the last
-    /// restart could not start. The stream key is redacted.
+    /// Why the output stopped last: what ffmpeg wrote as it ended or how
+    /// it ended (see `output::ended`), or why the last restart could not
+    /// start. The stream key is redacted.
     pub error: String,
     /// Engine time until the encoder is started again; `None` once that
     /// start is under way and while the restarted encoder runs.

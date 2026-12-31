@@ -171,7 +171,10 @@ pub enum OutputError {
     Failed {
         /// Exit status as reported by the OS.
         status: String,
-        /// Last line ffmpeg wrote to stderr, with stream keys redacted.
+        /// What ffmpeg wrote to stderr as it ended, with stream keys
+        /// redacted: its last error lines in one
+        /// ([`EncoderStats::ended_on`]), or why its only recording could
+        /// not be written. `None` when it ended without a word.
         last_error: Option<String>,
     },
     /// ffmpeg did not exit within the finish timeout and was killed.

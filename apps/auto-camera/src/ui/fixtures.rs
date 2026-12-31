@@ -107,6 +107,8 @@ pub fn encoder_stats() -> EncoderStats {
         ffmpeg_alive: true,
         exit_code: None,
         last_error: None,
+        error_burst: Vec::new(),
+        errors_final: false,
         progress: Progress {
             frame: 298,
             fps: Some(30.0),

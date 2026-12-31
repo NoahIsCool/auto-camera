@@ -18,17 +18,20 @@
 //!
 //! # Errors
 //!
-//! [`Shared`] keeps the newest error line, and apart from it the newest one
-//! that was not the stream's ([`ErrorLog`]). A reconnection of the stream
-//! drops the stream's error, so a stream that recovered shows no error and
-//! an older error of something else shows again. Why the tee gave the
-//! recording up, if it did while the stream goes on, is kept apart from
-//! both ([`Shared::recording_failure`]): it is final for the encode, and no
+//! [`Shared`] keeps the newest error line, and with it the lines that came
+//! in one go, so that an ffmpeg which ends is reported with what it ended
+//! on and not with its last line alone ([`ErrorLog`]; the `errors` child
+//! module has the rules). ffmpeg's exit can be seen before its last lines
+//! are read, so the record also knows when the error output was read to
+//! its end ([`Shared::error_output_ended`]), and a report of the exit
+//! waits for that. Why the tee gave the recording up, if it did
+//! while the stream goes on, is kept apart from them
+//! ([`Shared::recording_failure`]): it is final for the encode, and no
 //! later error or reconnection may hide it. One error is not a line of
 //! ffmpeg's: when a recording that is the only destination cannot be
-//! written, the stderr reader records why in the operator's words, and
-//! again for every error line after it, so that it is the error ffmpeg's
-//! exit is reported with.
+//! written, the stderr reader records why in the operator's words
+//! ([`Shared::record_cause`]), and again for every error line after it, so
+//! that it alone is what ffmpeg's exit is reported with.
 //!
 //! # Drops keep the clock
 //!
@@ -66,10 +69,12 @@ use std::time::{Duration, Instant};
 use crate::progress::Progress;
 use crate::stream::StreamMonitor;
 
+mod errors;
 mod forward;
 mod readers;
 mod recording_size;
 
+use errors::{ErrorLog, Kind};
 pub use readers::{Watch, progress_reader, stderr_reader};
 pub use recording_size::{
     SIZE_JOIN_LIMIT, Wake, file_size, join_within, size_mailbox, size_reader,
@@ -87,9 +92,6 @@ pub const MAX_DEBT_SECONDS: u64 = 10;
 /// How long ffmpeg has to connect to the audio input.
 pub const AUDIO_ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Longest error line kept, in characters.
-const MAX_ERROR_CHARS: usize = 512;
-
 /// Frame buffers kept for reuse, so steady state allocates nothing.
 const POOL_FRAMES: usize = VIDEO_QUEUE_FRAMES + 2;
 
@@ -99,17 +101,6 @@ const SILENCE_CHUNK: usize = 4096;
 /// Locks `m`, ignoring poisoning (the data are plain snapshots).
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The newest error lines; see the module docs.
-#[derive(Debug, Default)]
-pub struct ErrorLog {
-    /// The newest error line.
-    newest: Option<String>,
-    /// `newest` was the stream's.
-    newest_is_stream: bool,
-    /// The newest error line that was not the stream's.
-    other: Option<String>,
 }
 
 /// State shared between the encoder handle and its threads.
@@ -147,8 +138,9 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// Set when ffmpeg's stdout reached end of file (it has exited).
     pub stdout_closed: AtomicBool,
-    /// Newest error lines from ffmpeg or a writer, redacted.
-    pub last_error: Mutex<ErrorLog>,
+    /// The error lines from ffmpeg or a writer, redacted: the newest, and
+    /// what ffmpeg ended on.
+    pub error_log: Mutex<ErrorLog>,
     /// Newest complete progress report, as ffmpeg gave it: without a
     /// bitrate for a tee. Read it with [`Shared::progress`].
     pub progress: Mutex<Progress>,
@@ -172,24 +164,19 @@ pub struct Shared {
 impl Shared {
     /// Records `msg` as the newest error, truncated to a sane length.
     pub fn record_error(&self, msg: &str) {
-        self.record(msg, false);
+        self.record(msg, Kind::Other);
     }
 
     /// Records `msg`, an error of the stream, as the newest error; the
     /// stream's next reconnection clears it ([`Shared::clear_stream_error`]).
     pub fn record_stream_error(&self, msg: &str) {
-        self.record(msg, true);
+        self.record(msg, Kind::Stream);
     }
 
-    /// Records `msg` as the newest error, the stream's or not.
-    fn record(&self, msg: &str, stream: bool) {
-        let msg: String = msg.chars().take(MAX_ERROR_CHARS).collect();
-        let mut log = lock(&self.last_error);
-        if !stream {
-            log.other = Some(msg.clone());
-        }
-        log.newest = Some(msg);
-        log.newest_is_stream = stream;
+    /// Records `msg`, why the encode cannot go on in the operator's words,
+    /// as the newest error. It stands alone in what ffmpeg ended on.
+    pub fn record_cause(&self, msg: &str) {
+        self.record(msg, Kind::Cause);
     }
 
     /// Records a pipe failure unless an error is already known.
@@ -198,24 +185,50 @@ impl Shared {
     /// line says why, and stderr lines always win, so the symptom never
     /// hides the cause regardless of which thread notices first.
     pub fn record_pipe_error(&self, msg: &str) {
-        if lock(&self.last_error).newest.is_none() {
-            self.record(msg, false);
-        }
+        self.record(msg, Kind::Pipe);
+    }
+
+    /// Records `msg` as an error line that came now. The clock is read
+    /// before the lock is taken.
+    fn record(&self, msg: &str, kind: Kind) {
+        let at = Instant::now();
+        lock(&self.error_log).record(msg, kind, at);
     }
 
     /// Drops the newest error if it was the stream's, so the newest other
     /// error (if any) shows again: the stream reconnected.
     pub fn clear_stream_error(&self) {
-        let mut log = lock(&self.last_error);
-        if log.newest_is_stream {
-            log.newest = log.other.clone();
-            log.newest_is_stream = false;
-        }
+        lock(&self.error_log).clear_stream();
     }
 
-    /// The newest error line.
+    /// Notes that ffmpeg was seen, now, to have exited: an error from
+    /// earlier in the show is from then on no part of what it ended on.
+    /// Whoever sees the exit says so, and the earliest time counts.
+    pub fn ffmpeg_ended(&self) {
+        let at = Instant::now();
+        lock(&self.error_log).end(at);
+    }
+
+    /// Notes that ffmpeg's error output was read to its end, now: ffmpeg
+    /// has exited, and every error line it wrote is in the record.
+    pub fn error_output_ended(&self) {
+        let at = Instant::now();
+        lock(&self.error_log).close(at);
+    }
+
+    /// The newest error line alone, as the tests read it.
+    #[cfg(test)]
     pub fn last_error(&self) -> Option<String> {
-        lock(&self.last_error).newest.clone()
+        self.errors().0
+    }
+
+    /// The newest error line, the lines that came in one go with it as
+    /// they are to be read ([`ErrorLog::burst`]), and whether ffmpeg's
+    /// error output was read to its end, so that no line can follow
+    /// ([`ErrorLog::is_whole`]): all three from one moment.
+    pub fn errors(&self) -> (Option<String>, Vec<String>, bool) {
+        let log = lock(&self.error_log);
+        (log.newest(), log.burst(), log.is_whole())
     }
 
     /// The bitrate ffmpeg muxed over the newest window, when measured.
