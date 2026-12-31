@@ -24,7 +24,9 @@
 //! at work when they are not. An output that streams also reports how the
 //! stream's connection stood while the output last ran, and how often it
 //! was lost and opened again (spec M14); one that stopped by itself and
-//! was started again says how often, and why last. With audio it also carries the
+//! was started again says how often, and why last, and every output that
+//! recorded lists the files its recording is in with how each ended,
+//! which is one file unless it was started again. With audio it also carries the
 //! program's loudness and peaks (spec M12), and each audio input's drift
 //! correction (spec C.3; drift corrections to 0.1 ppm).
 
@@ -351,8 +353,31 @@ pub struct OutputSummary {
     /// Why the output stopped before the newest of those restarts (the
     /// stream key redacted); `null` without one.
     pub restart_error: Option<String>,
+    /// The files the run's recording is in, oldest first, each with how
+    /// it ended: one file, and one more for each restart whose encoder
+    /// came up. A file that turned out empty is not among them.
+    pub recordings: Vec<RecordingSummary>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
+}
+
+/// One file of the run's recording in the summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordingSummary {
+    /// The file.
+    pub path: PathBuf,
+    /// How it ended, in a word: `complete`; `cut` (it lacks the end a
+    /// finished recording has); `given_up` (the recording stopped during
+    /// the run, as when the disk fills); `unchecked` (nobody could read
+    /// its end); `empty` (it holds nothing, and could not be removed).
+    /// A run that did not wait for the file's end says `open` or, of a
+    /// file whose encoder had stopped by itself, `checking`.
+    pub end: &'static str,
+    /// The output stopped by itself while this file was written: the
+    /// file stops there, and not where the run stopped the output.
+    pub interrupted: bool,
+    /// How it ended in words, as the window and the log say it.
+    pub words: String,
 }
 
 /// The stream in the summary: its connection as the output last saw it

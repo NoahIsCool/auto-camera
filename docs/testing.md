@@ -142,10 +142,12 @@ It measures both outputs with ffprobe: H.264 at the configured size and
 30 fps, AAC, a frame for every 1/30 s, a clean decode, and every beep
 within EBU R37's window of its flash (sound at most 40 ms early, 60 ms
 late) with less than a frame of drift, each widened by what the
-machine's own late sleeps can cost (above). Three more runs kill the
-encoder mid-show, send `SIGTERM` to the app, and send `SIGINT` to the
-app's whole process group, as a terminal's Ctrl-C does. Never a real
-ingest.
+machine's own late sleeps can cost (above). Four more runs kill the
+encoder mid-show, tell it to end (`SIGTERM`, which makes ffmpeg finish
+its file), send `SIGTERM` to the app, and send `SIGINT` to the app's
+whole process group, as a terminal's Ctrl-C does. The first two also
+hold the summary and the log to both files of the show and to how each
+ended. Never a real ingest.
 
 ## The window
 

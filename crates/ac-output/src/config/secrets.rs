@@ -22,10 +22,13 @@
 //!
 //! [`redact_url`] renders a URL for display: scheme, host and app name,
 //! then one [`REDACTED`] for all that follows. [`redact`] hides the secrets
-//! of a URL in any text. Every line of ffmpeg's log and every error of a
-//! session goes through it before it reaches the app's log or the screen:
-//! ffmpeg prints the URL whole when it opens it, and a server's error text
-//! may repeat the key alone or with its path.
+//! of a URL in any text. Every line of ffmpeg's log goes through it as it
+//! is read, and what a session's error quotes of ffmpeg once more, before
+//! it reaches the app's log or the screen: ffmpeg prints the URL whole
+//! when it opens it, and a server's error text may repeat the key alone
+//! or with its path. It is for what ffmpeg wrote, not for the app's own
+//! sentences: those hold no secret, and a key that is one of their words
+//! would be struck from them (`rtmp://host/live/status`).
 //!
 //! # Keys and other secrets
 //!
@@ -42,7 +45,7 @@
 //!   the key ends, and the pieces of a query part between slashes. The
 //!   user info and its two parts are treated like one. A key is hidden
 //!   however ordinary it looks: in `rtmp://host/live/show` the key is
-//!   `show`, and no message may show it.
+//!   `show`, and nothing ffmpeg wrote may show it.
 //! * Every *other* secret (a segment between the app name and the key, a
 //!   query value, a query part without a name) is hidden wherever it
 //!   occurs only when it reads like a credential: [`LONG_SECRET`] or more

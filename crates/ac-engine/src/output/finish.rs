@@ -58,6 +58,7 @@ use std::time::{Duration, Instant};
 
 use ac_output::DEFAULT_FINISH_TIMEOUT;
 
+use super::parts::EndedBy;
 use super::{Event, OutputController};
 use crate::snapshot::OutputState;
 
@@ -116,8 +117,16 @@ impl OutputController {
         match spawned {
             Ok(h) => self.helpers.push(h),
             // Could not spawn: the encoder was moved into the failed closure
-            // and dropped with it, which kills and reaps ffmpeg.
-            Err(e) => self.state = OutputState::Failed(format!("cannot finish output: {e}")),
+            // and dropped with it, which kills and reaps ffmpeg. Nobody
+            // read how its recording ended.
+            Err(e) => {
+                let by = match self.state {
+                    OutputState::Stopping => EndedBy::Stop,
+                    _ => EndedBy::Itself,
+                };
+                self.parts.close(session, None, by);
+                self.state = OutputState::Failed(format!("cannot finish output: {e}"));
+            }
         }
     }
 
@@ -158,6 +167,10 @@ impl OutputController {
             left += stuck;
             self.take_events();
         }
+        // No finish reports any more: a file whose end nobody read is
+        // said to be unchecked, not left as if it were being written.
+        let stopping = (self.state == OutputState::Stopping).then_some(self.session);
+        self.parts.give_up(stopping);
         if left > 0 && self.state == OutputState::Stopping {
             self.state = OutputState::Failed(format!(
                 "the output had not finished {} s after it was told to; \

@@ -110,6 +110,7 @@ pub use config::{
 };
 pub use core::{EngineCore, SourceFeed, TickOutput};
 pub use detection_log::{PassRecord, PassSender};
+pub use output::parts::{PartEnd, RecordingPart};
 pub use program_audio::{AudioInputView, ProgramAudio};
 pub use queries::{PromptReader, build_query, default_presets, read_prompt, shot_presets};
 pub use readiness::{Readiness, SystemInspector};

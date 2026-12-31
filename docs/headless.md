@@ -31,7 +31,12 @@ stops by itself in the middle of a run is started again by the engine, as
 in the window, and the run goes on: `output.restarts` counts those
 restarts and `output.restart_error` says why the newest was needed (each
 restart records to the next free file name, and the output's other counts
-are the last session's). The run fails only when the output failed for
+are the last session's). `output.recordings` lists the files the
+recording is in, oldest first, each with how it ended: `end` in a word
+(`complete`; `cut`, without the end a finished recording has; `given_up`,
+stopped during the run; `unchecked`, its end could not be read),
+`interrupted` (the output stopped by itself while it was written) and
+`words` as the window says it. The run fails only when the output failed for
 good, is still down when its time is up, or left a recording without its
 end or one that could not be read (the file is read after the stop, since
 ffmpeg does not always say). An ffmpeg that exited badly or had to be
@@ -52,7 +57,7 @@ otherwise):
   "program": { "last": "stage/wide", "changes": 1, "log": [[0.23, "stage/wide"]] },
   "director": { "mode": "suggest", "profile": "talk", "takes": 0, "reason": "best available shot" },
   "timing": { "budget_ms": 33.33, "avg_ms": 6.52, "max_ms": 19.44, "late_ticks": 0, "skipped_ticks": 0 },
-  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0, "restarts": 0 }
+  "output": { "state": "finished", "frames_written": 151, "frames_dropped": 0, "encoder": "libx264", "exit_code": 0, "restarts": 0, "recordings": [{ "path": "demo.mp4", "end": "complete", "interrupted": false, "words": "complete" }] }
 }
 ```
 

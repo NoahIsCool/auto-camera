@@ -40,6 +40,12 @@
 //! dead ffmpeg is acted on once its log has been read to its end, so
 //! that the reason shown is what it wrote as it ended (`ended`).
 //!
+//! The show's recording is then in a file that stops short, and after a
+//! restart in several. The controller keeps the list of the show's
+//! recording files with how each ended ([`parts`]), from the operator's
+//! Start until their next one, and the view carries it
+//! ([`OutputView::recordings`](crate::snapshot::OutputView::recordings)).
+//!
 //! [`OutputController::shutdown`] has a running encoder finished and waits
 //! for every helper thread, so no ffmpeg process or thread outlives the
 //! engine; only a helper that is stuck beyond the shutdown's limit
@@ -51,9 +57,11 @@
 //! Each start opens a new *session*, numbered, and every helper result
 //! carries the number of the session it belongs to. A result for an older
 //! session (the finish of an ffmpeg that died, arriving after the operator
-//! already started again) only updates the "last session" statistics; it
-//! never changes the state of the current session, so a stale `Finished`
-//! cannot make a starting or running session look finished.
+//! already started again) only updates the "last session" statistics and
+//! closes that session's file in the list of the show's recordings, if
+//! the show is still the same; it never changes the state of the current
+//! session, so a stale `Finished` cannot make a starting or running
+//! session look finished.
 //!
 //! The encoder gets exactly one frame per master-clock tick. Ticks the
 //! engine skipped after falling far behind are owed to it as repeated
@@ -111,6 +119,7 @@ mod ended;
 mod ending;
 mod finish;
 pub mod mute;
+pub mod parts;
 pub mod paths;
 pub mod restart;
 pub mod sound;
@@ -120,6 +129,7 @@ use awake::SessionAwake;
 use delay::{Offset, PictureDelay};
 use ending::Ending;
 pub use finish::SHUTDOWN_LIMIT;
+use parts::{EndedBy, Parts};
 use restart::{Recovery, Wanted};
 use sound::SoundPath;
 
@@ -198,6 +208,9 @@ pub struct OutputController {
     /// its ffmpeg exited badly or had to be killed over a whole recording,
     /// or its recording had stopped before. Kept until the next start.
     finish_note: Option<String>,
+    /// The files the show's recording is in, and how each ended
+    /// ([`parts`]). Kept until the operator's next Start.
+    parts: Parts,
     /// Stats of the newest finished (or failed) session.
     last_stats: Option<EncoderStats>,
     /// Stop as soon as the starting encoder is up.
@@ -262,6 +275,7 @@ impl OutputController {
             record_path: None,
             recording_failed: None,
             finish_note: None,
+            parts: Parts::default(),
             last_stats: None,
             stop_after_start: false,
             start_cancelled: false,
@@ -337,6 +351,8 @@ impl OutputController {
             .validate()
             .map_err(|e| CommandError::Output(e.to_string()))?;
         self.launch(&wanted, false).map_err(CommandError::Output)?;
+        // The operator's Start begins a show, and its list of files.
+        self.parts.clear();
         // A restart that waited is replaced by this start.
         self.wanted = Some(wanted);
         self.recovery = None;
@@ -493,6 +509,9 @@ impl OutputController {
                     // The file really recorded to: the name asked for, or
                     // a numbered sibling when that one existed.
                     self.record_path = encoder.config().record_path.clone();
+                    if let Some(path) = &self.record_path {
+                        self.parts.begin(self.session, path);
+                    }
                     self.recording_failed = recording_lost;
                     self.encoder = Some(encoder);
                     // The next audio pushed is the session's first, and
@@ -527,7 +546,14 @@ impl OutputController {
                     // finish: one that failed keeps its reason, and one
                     // the operator ended while its restart waited stays
                     // finished.
-                    if session == self.session && self.state == OutputState::Stopping {
+                    let stopping = session == self.session && self.state == OutputState::Stopping;
+                    let by = if stopping {
+                        EndedBy::Stop
+                    } else {
+                        EndedBy::Itself
+                    };
+                    self.parts.close(session, stats.recording_end.clone(), by);
+                    if stopping {
                         self.stopped(&stats, ending);
                     }
                     self.last_stats = Some(stats);

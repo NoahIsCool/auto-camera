@@ -243,6 +243,109 @@ fn a_finish_that_had_to_stop_ffmpeg_is_in_the_summary_of_a_run_that_is_ok() {
 }
 
 #[test]
+fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
+    use ac_engine::{PartEnd, RecordingPart};
+    use ac_output::RecordingEnd as End;
+    let summary = |ends: &[PartEnd]| {
+        let parts = ends.iter().enumerate().map(|(n, end)| RecordingPart {
+            path: format!("/rec/program-{n}.mp4").into(),
+            end: end.clone(),
+        });
+        let mut snap = (*preparing_snapshot()).clone();
+        snap.output = OutputView {
+            recordings: parts.collect(),
+            ..streaming(OutputState::Finished, None)
+        };
+        let sampler = Sampler::default();
+        let s = summarize(
+            Path::new("x.toml"),
+            &options(1.0, Some("/rec/program.mp4".into())),
+            Instant::now(),
+            None,
+            Totals {
+                ticks: 0,
+                threads_joined: 0,
+                trace: None,
+                detections: None,
+            },
+            sampler.last.as_deref(),
+            Some(&snap),
+            &sampler,
+        );
+        serde_json::to_value(&s).unwrap()["output"]["recordings"].clone()
+    };
+    // A run that recorded nothing lists nothing.
+    assert_eq!(summary(&[]), serde_json::json!([]));
+    // A run whose output was started again: the file the encoder left
+    // when it died, and the one the run's own stop finished.
+    let v = summary(&[
+        PartEnd::Interrupted(Some(End::Cut)),
+        PartEnd::Stopped(Some(End::Complete)),
+    ]);
+    assert_eq!(
+        v,
+        serde_json::json!([
+            {
+                "path": "/rec/program-0.mp4",
+                "end": "cut",
+                "interrupted": true,
+                "words": "stops where the output stopped by itself: its last moments may be missing",
+            },
+            {
+                "path": "/rec/program-1.mp4",
+                "end": "complete",
+                "interrupted": false,
+                "words": "complete",
+            },
+        ])
+    );
+    // Every end has its word, whoever ended the session.
+    let full = || End::GivenUp("the disk is full".into());
+    let gone = || End::Unknown("the file is no longer there".into());
+    let v = summary(&[
+        PartEnd::Open,
+        PartEnd::Checking,
+        PartEnd::Interrupted(Some(End::Complete)),
+        PartEnd::Stopped(Some(End::Cut)),
+        PartEnd::Stopped(Some(full())),
+        PartEnd::Interrupted(Some(full())),
+        PartEnd::Stopped(Some(gone())),
+        PartEnd::Interrupted(None),
+        PartEnd::Stopped(None),
+        PartEnd::Stopped(Some(End::Empty)),
+    ]);
+    let read = |key: &str| -> Vec<serde_json::Value> {
+        let files = v.as_array().unwrap();
+        files.iter().map(|file| file[key].clone()).collect()
+    };
+    assert_eq!(
+        read("end"),
+        [
+            "open",
+            "checking",
+            "complete",
+            "cut",
+            "given_up",
+            "given_up",
+            "unchecked",
+            "unchecked",
+            "unchecked",
+            "empty",
+        ]
+    );
+    assert_eq!(
+        read("interrupted"),
+        [
+            false, true, true, false, false, true, false, true, false, false
+        ]
+    );
+    assert_eq!(
+        read("words")[4],
+        "stopped during the show (the disk is full)"
+    );
+}
+
+#[test]
 fn the_stream_reads_as_the_running_output_saw_it_with_the_sessions_counts() {
     use ac_output::{StreamHealth, StreamState};
     let health = |state, outages, reconnects, bitrate_kbps| StreamHealth {

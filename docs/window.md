@@ -203,11 +203,18 @@ held up closing its stream (the server had stopped answering), long after
 it had finished the file: the output then reads "finished", with "The
 recording is complete." and what became of ffmpeg under it. A recording
 that stopped in mid-show, as its alarm said then, is said again there:
-"The recording stopped during the show". When the output stopped by
-itself and was started again, the show is in several files, and only the
-last is read at the stop; a Stop while the app waits to start the output
-again reads "finished" at once and reads none. When the app is quit
-during a show, the same verdict goes to the log only.
+"The recording stopped during the show".
+
+When the output stopped by itself, the show's recording is in a file that
+stops there, and in several files once the output was started again. The
+Output panel then lists them under its state, a line a file with how it
+ended: "complete", "stops where the output stopped by itself: its last
+moments may be missing", "being written" for the one that runs. A file
+that needs a look is amber. The list stays until the next Start, also
+after a Stop that came while the app waited to start the output again
+(which reads "finished" at once, as there is no encoder to end). The log
+has a line for every file, with its folder. When the app is quit during a
+show, the verdict and the list go to the log only.
 
 ## During a transition
 

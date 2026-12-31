@@ -502,6 +502,39 @@ fn recordings(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// The files of the recording as `output`, a summary's, lists them: each
+/// file's name, its end in a word, and whether the output stopped by
+/// itself while it was written.
+fn listed(output: &serde_json::Value) -> Vec<(String, String, bool)> {
+    let files = output["recordings"].as_array().expect("the list of files");
+    files
+        .iter()
+        .map(|file| {
+            let path = Path::new(file["path"].as_str().expect("a path"));
+            let name = path.file_name().expect("a file name").to_string_lossy();
+            let end = file["end"].as_str().expect("an end");
+            let interrupted = file["interrupted"].as_bool().expect("a flag");
+            (name.into_owned(), end.to_owned(), interrupted)
+        })
+        .collect()
+}
+
+/// One listed file: its name, its end in a word, and whether the output
+/// stopped by itself while it was written.
+fn file(name: &str, end: &str, interrupted: bool) -> (String, String, bool) {
+    (name.to_owned(), end.to_owned(), interrupted)
+}
+
+/// Everything the app of the show in `dir` wrote to its log files.
+fn log_of(dir: &Path) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(dir.join("logs")).expect("the log folder") {
+        let path = entry.expect("an entry").path();
+        text.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+    }
+    text
+}
+
 /// The pids of ffmpeg processes whose command line names `path`.
 fn encoders_of(path: &Path) -> Vec<String> {
     // `ps` rather than `/proc`, so that this runs on macOS too; the app's
@@ -532,6 +565,9 @@ fn a_show_reaches_the_receiver_and_the_disk_whole_and_in_sync() {
     let load = Load::of(&summary);
     assert_eq!(output["state"], "finished", "{output}");
     assert_eq!(output["restarts"], 0, "{output}");
+    // The recording is one file, which was read as complete.
+    let whole = [file("program.mp4", "complete", false)];
+    assert_eq!(listed(output), whole, "{output}");
     load.check_frames(output, "sync");
     assert_eq!(output["stream"]["outages"], 0, "{output}");
     assert!(
@@ -668,13 +704,17 @@ fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file(
     }
 }
 
-#[test]
-fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_file() {
+/// A show of twenty seconds whose encoder is sent `signal` six seconds
+/// in. The output comes back on the stream and in a second file, and the
+/// summary and the log name both files with how each ended: the first as
+/// `first_end` says, in a word and in the log's words, with at least
+/// `first_s` seconds in it.
+fn an_encoder_stops_mid_show(name: &str, signal: &str, first_end: (&str, &str), first_s: f64) {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(show) = show("killed") else { return };
+    let Some(show) = show(name) else { return };
     let app = start(&show, 20);
-    // Six seconds on air (a start of five seconds counts as a show under
-    // way), then kill it as an out-of-memory kill would.
+    // Six seconds on air: a start of five seconds counts as a show under
+    // way.
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut pids = Vec::new();
     while pids.is_empty() {
@@ -684,26 +724,44 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
     }
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(pids.len(), 1, "one ffmpeg records: {pids:?}");
-    let killed = Command::new("kill")
-        .args(["-KILL", &pids[0]])
+    let sent = Command::new("kill")
+        .args(["-s", signal, &pids[0]])
         .status()
         .expect("kill");
-    assert!(killed.success());
+    assert!(sent.success());
     let (code, summary) = finish(app, Duration::from_secs(120));
     assert_eq!(code, Some(0), "{summary}");
     assert_eq!(summary["ok"], true, "a restarted output is ok: {summary}");
-    assert_eq!(summary["output"]["restarts"], 1, "{}", summary["output"]);
+    let output = &summary["output"];
+    assert_eq!(output["restarts"], 1, "{output}");
+    assert_eq!(output["state"], "finished", "{output}");
     let load = Load::of(&summary);
     let Show { dir, receiver, .. } = show;
     let files = recordings(&dir);
-    assert_eq!(files.len(), 2, "the killed file and the next: {files:?}");
-    // The killed encoder's file is whole up to its last fragment. A
-    // fragment ends at each keyframe (every 2 s by default), so of the six
-    // seconds or more on air at least three must be there. Before the MP4
-    // slave flushed every packet, this file held 28 bytes: on a picture as
-    // simple as this one, six seconds of program fitted in ffmpeg's write
-    // buffer, and a crash lost all of it.
-    check_file(&files[0], 3.0, &load);
+    assert_eq!(files.len(), 2, "the first file and the next: {files:?}");
+    // The summary names both files and says how each ended: the first
+    // stops where its encoder went, and the run's own stop finished the
+    // second.
+    let (word, words) = first_end;
+    assert_eq!(
+        listed(output),
+        [
+            file("program.mp4", word, true),
+            file("program-2.mp4", "complete", false)
+        ],
+        "{output}"
+    );
+    // So does the log, a line a file, the first at the moment it was read
+    // and so before the second.
+    let log = log_of(&dir);
+    let first = format!("recording {}: {words}", files[0].display());
+    let second = format!("recording {}: complete", files[1].display());
+    let at = |line: &str| {
+        log.find(line)
+            .unwrap_or_else(|| panic!("no {line:?} in:\n{log}"))
+    };
+    assert!(at(&first) < at(&second), "{log}");
+    check_file(&files[0], first_s, &load);
     check_file(&files[1], 8.0, &load);
     let received = receiver.finish();
     assert_eq!(
@@ -711,9 +769,32 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
         2,
         "the stream connected again: {received:?}"
     );
-    check_file(&received[0], 3.0, &load);
+    check_file(&received[0], first_s, &load);
     check_file(&received[1], 8.0, &load);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_file() {
+    // As an out-of-memory kill would. The killed encoder's file is whole
+    // up to its last fragment. A fragment ends at each keyframe (every
+    // 2 s by default), so of the six seconds or more on air at least
+    // three must be there. Before the MP4 slave flushed every packet,
+    // this file held 28 bytes: on a picture as simple as this one, six
+    // seconds of program fitted in ffmpeg's write buffer, and a crash
+    // lost all of it.
+    let cut = "stops where the output stopped by itself: its last moments may be missing";
+    an_encoder_stops_mid_show("killed", "KILL", ("cut", cut), 3.0);
+}
+
+#[test]
+fn an_encoder_told_to_end_mid_show_leaves_a_finished_file_and_comes_back() {
+    // As someone's `killall ffmpeg` would: ffmpeg finishes its file and
+    // exits as from a failure. The output is started again all the same,
+    // and the first file is whole up to there: nothing of the six seconds
+    // on air is missing but what the encoder had not yet been given.
+    let whole = "complete up to where the output stopped by itself";
+    an_encoder_stops_mid_show("ended", "TERM", ("complete", whole), 5.0);
 }
 
 /// A show of a minute that a signal ends 8 s in: `SIGTERM` to the app
@@ -753,8 +834,10 @@ fn a_signal_ends_the_show(name: &str, from_the_terminal: bool) {
     assert_eq!(output["state"], "finished", "{output}");
     // An ffmpeg that the signal reached as well would have ended the
     // recording by itself and exited as from a failure, which a note
-    // would say.
+    // would say, and the list of files as well.
     assert!(output["finish_note"].is_null(), "{output}");
+    let whole = [file("program.mp4", "complete", false)];
+    assert_eq!(listed(output), whole, "{output}");
     assert!(encoders_of(&show.record).is_empty(), "no encoder is left");
     let load = Load::of(&summary);
     let Show {

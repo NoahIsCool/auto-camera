@@ -190,7 +190,7 @@ detector to be ready.
   show**: Auto Camera starts the output again after a short wait and keeps
   trying, and the Output panel says so; Stop ends it. The recording goes
   on in a new file beside the first (`show-2.mp4`), and what was recorded
-  before plays.
+  before plays. The Output panel lists the files and says how each ended.
 - **"Recording stopped"** in the alarms, and REC FAILED in the header,
   while the stream goes on: the alarm says why (the disk is full, the
   drive was unplugged). The stream is not touched; free some space or

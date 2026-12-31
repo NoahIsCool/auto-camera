@@ -25,9 +25,12 @@
 //! notes the run in the `finished` file and exits with 0, or with the
 //! status that the `status` file names) or the test
 //! tells run `n` to die (the `die-<n>` file appears: it prints an error
-//! and exits with 3, as a crashed ffmpeg would). A run told to die before
-//! it starts dies at once. The test can also take the program away, so
-//! that no encoder starts until it is put back.
+//! and exits with 3, as a crashed ffmpeg would) or to end (the `end-<n>`
+//! file: it ends its recording as ffmpeg ends one and exits with 255
+//! without a word, as an ffmpeg does that was sent a signal of its own).
+//! A run told to die or to end before it starts does so at once. The test
+//! can also take the program away, so that no encoder starts until it is
+//! put back.
 //!
 //! What ends a recording is the index a fragmented MP4 ends with, here an
 //! empty one ([`WHOLE_END`]): it is what the encoder's finish reads the
@@ -77,6 +80,12 @@ while kill -0 "$reader" 2> /dev/null; do
     echo '[error] fake ffmpeg died on purpose' >&2
     kill "$reader"
     exit 3
+  fi
+  if [ -e "$dir/end-$n" ]; then
+    kill "$reader"
+    [ -n "$file" ] &&
+      printf '\000\000\000\030mfra\000\000\000\020mfro\000\000\000\000\000\000\000\030' >> "$file"
+    exit 255
   fi
   sleep 0.02
 done
@@ -161,6 +170,13 @@ impl FakeFfmpeg {
     /// Tells run `n` to die, now if it runs, else as soon as it starts.
     pub(crate) fn kill_run(&self, n: u32) {
         std::fs::write(self.dir.join(format!("die-{n}")), b"").unwrap();
+    }
+
+    /// Tells run `n` to end by itself in order, now if it runs, else as
+    /// soon as it starts: it finishes its recording and exits with 255
+    /// without a word.
+    pub(crate) fn end_run(&self, n: u32) {
+        std::fs::write(self.dir.join(format!("end-{n}")), b"").unwrap();
     }
 
     /// Waits until run `n` has started, for at most 20 s.

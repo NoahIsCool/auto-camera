@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ac_audio::LoudnessReading;
@@ -24,6 +25,7 @@ use ac_switcher::{Queued, SwitchError, Transition};
 
 use crate::audio::AudioPacerStats;
 use crate::catalog::ShotStatus;
+use crate::output::parts::RecordingPart;
 use crate::presentation::PresentationStats;
 use crate::schedule::TickTimer;
 use crate::vision::VisionStats;
@@ -425,6 +427,11 @@ pub struct OutputView {
     /// failed, whose state carries the reason; kept until the next
     /// start. A stream key in what ffmpeg wrote is redacted.
     pub finish_note: Option<String>,
+    /// The files the show's recording is in so far, oldest first, each
+    /// with how it ended: more than one when the output stopped by
+    /// itself and was started again ([`crate::output::parts`]). Kept
+    /// after the show, until the operator's next Start.
+    pub recordings: Arc<[RecordingPart]>,
     /// The automatic restart under way: set when an output that had been
     /// running stops by itself, while the engine waits to start it again
     /// (`state` is `Failed`), starts it (`Starting`) and until the

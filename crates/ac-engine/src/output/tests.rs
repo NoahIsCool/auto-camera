@@ -17,6 +17,8 @@ use super::*;
 #[cfg(unix)]
 pub(crate) mod fake;
 #[cfg(unix)]
+mod parts;
+#[cfg(unix)]
 mod restart;
 mod sound;
 

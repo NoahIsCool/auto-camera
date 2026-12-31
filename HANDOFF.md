@@ -180,19 +180,28 @@ and has a stand-in that writes its file only as it ends; and the engine
 tests' stand-in ffmpeg ends its recordings as ffmpeg does, leaves the end
 out or exits badly when a test says so.
 
-Left out, and next: only the file being written at the stop is read. A
-show whose output stopped by itself and was started again is in several
-files, and a stop while a restart waits reads finished at once: neither
-says anything of the earlier files, which may lack their end (each was
-reported when its encoder stopped; a failed session's final statistics
-now carry how its file ended, so the words can be built from them). A
-quit says nothing the operator sees: closing the window, Cmd-Q, Ctrl-C
-and SIGTERM finish the output and put the verdict in the log, and the
-window is gone; it should stay up with the result when that is not a
-plain finish. An ffmpeg that ends by itself during a show is still
-reported by what it wrote alone, and that reason still passes the key
-filter whole (`session_failed`), so a key that is an everyday word is
-struck from the app's own words there. A stream alone whose ffmpeg is
+A show whose output stopped by itself is in a file that stops there, and
+in several once it was started again. The engine keeps the list of the
+show's recording files with how each ended
+(`ac-engine/src/output/parts.rs`, `OutputView::recordings`): a part
+begins when a session's encoder is up with a recording, reads "being
+checked" from the poll that finds its encoder dead, and is closed by the
+finish of that encoder, as stopped (the operator's Stop, the engine's
+shutdown) or as interrupted (the output itself). The operator's Start
+begins a new list. The Output card lists the files when there is more
+than one or one was interrupted (`ui/recordings.rs`), the log has a line
+for each file once its end is known (`logs/watch/recordings.rs`), and a
+headless run's summary has `output.recordings`. So a Stop while a restart
+waits, which reads finished at once, and an ffmpeg that ended by itself
+and was not started again now both say what became of the file. The
+reason of a failed session passes the stream key's filter only where it
+quotes ffmpeg (`output/ended.rs`), so a key that is an everyday word no
+longer blanks the app's own words.
+
+Left out, and next: a quit says nothing the operator sees. Closing the
+window, Cmd-Q, Ctrl-C and SIGTERM finish the output and put the verdict
+and the list of files in the log, and the window is gone; it should stay
+up with the result when that is not a plain finish. A stream alone whose ffmpeg is
 killed during an outage still fails its session. The finish's limit of
 8 s is short for a stop in the first seconds of an outage (ffmpeg follows
 its first failed attempt with a second at once, ten seconds in all): that

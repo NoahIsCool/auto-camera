@@ -12,7 +12,8 @@
 //! state (with the reason it went offline, is reconnecting or stopped), an
 //! audio input doing the same (`audio`), a detector becoming ready or
 //! failing, program changing, the director's mode, the output's lifecycle
-//! (with the sound delay it runs with), the program's mute and the
+//! (with the sound delay it runs with), each file of its recording once
+//! how it ended is known (`recordings`), the program's mute and the
 //! stream's connection.
 //! It also renders the snapshot's summary (`summary` module) for the crash
 //! reporter, so a crash report says what the studio was doing.
@@ -55,6 +56,7 @@ use tracing::Level;
 use super::{crash, summary};
 
 mod audio;
+mod recordings;
 
 /// How often the thread reads the newest snapshot.
 pub const POLL: Duration = Duration::from_millis(250);
@@ -263,6 +265,8 @@ pub struct Watcher {
     audio_inputs: HashMap<SourceId, audio::InputSeen>,
     /// The output's state.
     output: OutputState,
+    /// The files of the output's recording whose end was noted.
+    recordings: recordings::Noted,
     /// The program's sound was muted.
     muted: bool,
     /// A running session with sound was muted: silence went out.
@@ -410,6 +414,7 @@ impl Watcher {
             // note comes with the state it explains.
             notes.extend(o.finish_note.iter().map(|note| (Level::WARN, note.clone())));
         }
+        self.recordings.observe(&o.recordings, notes);
         // A mute is the operator's, but on air it is what a silent stretch
         // of a recording is traced back to: a warning whenever silence
         // starts to go out, by a mute in mid-show or with a session that

@@ -73,14 +73,14 @@
 //! has read them to the end. A finish that failed otherwise leaves only
 //! those read before it began.
 //!
-//! What is read is the file the session was writing when it was stopped.
-//! A show whose output stopped by itself and was started again is
-//! recorded in several files, and the earlier ones are not read here:
-//! each was reported when its encoder stopped. Nor does every stop come
-//! here. A stop that finds no encoder to finish (a start that then
-//! fails, a restart that waits) makes the session `Finished` without a
-//! finish, and so without a word about the file the encoder before it
-//! wrote.
+//! What is read here is the file the session was writing when it was
+//! stopped. A show whose output stopped by itself and was started again
+//! is recorded in several files, and not every stop comes here: one that
+//! finds no encoder to finish (a start that then fails, a restart that
+//! waits) makes the session `Finished` without a finish. What became of
+//! the earlier files, and of a file whose encoder nobody stopped, is
+//! told by the list of the show's files, of which every finish closes
+//! one ([`super::parts`]).
 //!
 //! The words are this module's and the encoder's own, but for what
 //! ffmpeg wrote as it ended. Only that part is passed through the
