@@ -3,6 +3,30 @@
 //! the tests that stream, a loopback RTMP receiver and a feed that pushes
 //! frames on time and counts the ones it could not ([`Feed::late`]).
 //!
+//! # What an encode may drop, and from when
+//!
+//! The encoder is handed frames from the moment ffmpeg is spawned, and
+//! ffmpeg takes its first when it has started: one frame waits in its
+//! pipe and four in the encoder's queue, so an ffmpeg that needs longer
+//! than five frames (a sixth of a second) to start has the frames after
+//! them dropped and stood in for by repeats, as the encoder promises for
+//! any hiccup (`ac_output`'s "Bounded, non-blocking submission"). On a
+//! quiet machine it starts in time. Beside 16 busy loops on 4 cores it
+//! often does not: every run of the stream tests then dropped a frame or
+//! two in one test or another, and none after ffmpeg had reported a frame
+//! of its own; a hosted macOS runner did the same to a recording test.
+//! Those drops say how busy the machine was when the show began, and
+//! nothing about what a test is about.
+//!
+//! So a test that claims an outage, a failure or a stall cost no frame
+//! counts from a reading at which ffmpeg had started
+//! ([`Feed::until_started`], or a later one of its own), leaves out the
+//! frames the feed itself pushed late ([`dropped_unasked`]), and claims
+//! of the whole encode that every frame pushed reached ffmpeg, as itself
+//! or as the repeat that stood in for it ([`assert_kept_up`]).
+//!
+//! # The receiver
+//!
 //! The receiver is a second ffmpeg (`-listen 1`) that accepts one
 //! publisher on `127.0.0.1` and throws away what it gets. A test binds a
 //! port that was just free on the loopback interface, never any other
@@ -25,6 +49,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ac_output::{EncoderStats, OutputConfig, OutputError, ProgramEncoder};
+
+/// Longest wait for ffmpeg to report its first frame.
+const START_LIMIT: Duration = Duration::from_secs(20);
 
 /// A fresh, empty directory under Cargo's per-target scratch space.
 pub fn scratch_dir(name: &str) -> PathBuf {
@@ -283,4 +310,43 @@ impl<'a> Feed<'a> {
     pub fn run(&mut self, span: Duration) {
         self.until(span, |_| false);
     }
+
+    /// Pushes frames on time until ffmpeg reports a frame of its own, and
+    /// returns the encoder's stats then. ffmpeg has started by then and
+    /// takes frames as they come, so what the encoder dropped until now,
+    /// it dropped while ffmpeg started (see the module docs).
+    pub fn until_started(&mut self) -> EncoderStats {
+        let begun = self.until(START_LIMIT, |s| s.progress.frame > 0);
+        begun.unwrap_or_else(|| panic!("ffmpeg reported no frame: {:?}", self.enc.stats()))
+    }
+}
+
+/// The frames the encoder dropped between two readings of its counters,
+/// `from` and `to`, beyond those the feed brought about itself: it pushed
+/// `late` frames in that time back to back, behind its clock, and each of
+/// those can find the queue of four full whatever ffmpeg does
+/// ([`Feed::late`]). Every other drop means that ffmpeg did not take
+/// frames at the program's rate. With a feed on time (`late` is 0), this is
+/// every frame dropped: the claim is exact unless the test's own thread
+/// was kept off the CPU.
+pub fn dropped_unasked(from: &EncoderStats, to: &EncoderStats, late: u32) -> u64 {
+    (to.frames_dropped - from.frames_dropped).saturating_sub(u64::from(late))
+}
+
+/// Asserts that ffmpeg took frames at the program's rate from the reading
+/// `from`, taken once it had started, to the end of the encode, `done`:
+/// the encoder dropped none in that time but the `late` ones the feed
+/// pushed behind its clock ([`dropped_unasked`]). And over the whole
+/// encode, whatever ffmpeg's start cost, a repeat stood in for every
+/// frame dropped, so that ffmpeg was given a frame for each of the
+/// `frames` pushed.
+pub fn assert_kept_up(from: &EncoderStats, done: &EncoderStats, frames: u32, late: u32) {
+    assert_eq!(
+        dropped_unasked(from, done, late),
+        0,
+        "frames dropped after ffmpeg had started ({late} of them pushed late): \
+         {from:?} to {done:?}"
+    );
+    assert_eq!(done.frames_repeated, done.frames_dropped, "{done:?}");
+    assert_eq!(done.frames_written, u64::from(frames), "{done:?}");
 }

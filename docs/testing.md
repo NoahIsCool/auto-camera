@@ -41,31 +41,61 @@ PATH=/opt/ffmpeg-9.1/bin:$PATH AC_REQUIRE_FFMPEG=1 cargo test --workspace
 ```
 
 GitHub's macOS machines end a sleep late: by about 18 ms going by the
-counts of an engine test there, and by over 50 ms when they are busy (a
-loop that sleeps 20 ms came round four times in 300 ms). Most engine tests
-run on a clock four times faster than real time, where such a sleep is
-four times as late to the engine. On Linux any command can be given such
-a timer, with every sleep and timed wait up to that many milliseconds
-late:
+counts of an engine test there, by over 50 ms when they are busy (a loop
+that sleeps 20 ms came round four times in 300 ms), and at moments by
+over 100 ms (a test of the sidecar's host failed there as it does here
+with 100 and 150). Most engine tests run on a clock four times faster
+than real time, where such a sleep is four times as late to the engine.
+On Linux any command can be given such a timer, with every sleep and
+timed wait up to that many milliseconds late:
 
 ```sh
 python3 -B scripts/coarse_timer.py 34 cargo test --workspace
 ```
 
-The suite passes with 17, 25, 34 and 50. Look for a failure seen only on
-those machines this way first, and try more than one lateness: the loop
-above failed with 70 and not with 50. Two tests have a limit of ffmpeg's
-own near there, the silent ingests of `ac-output/tests/stream.rs`. An
-ffmpeg that is told to end while its stream waits on an ingest drops
-the packets queued for the stream with a 10 ms sleep each, and once
-that takes longer than the 2 s between two attempts it begins another
-attempt and is killed at the finish's limit of 8 s (it ends in 5.1 s
-with a quick timer, 6.0 s with 50, 7 to over 8 s with 70 and 13 s with
-100). Hold a new test that waits on time
-to twice their lateness, give one that needs a number of sleeps within a
-time 400 ms for each, and run an engine that must keep time closely
-(sound without a gap, frames a few milliseconds apart) in real time
-(`start_real_time`).
+Those machines are busy as well: a test binary's tests run side by side,
+each with an ffmpeg or two, and an ffmpeg then starts late. Busy loops
+beside a test show what that does:
+
+```sh
+for i in $(seq 16); do (while :; do :; done) & done
+AC_REQUIRE_FFMPEG=1 cargo test -p ac-output; kill $(jobs -p)
+```
+
+The suite passes with 17, 25, 34 and 50, and with 70 and 100 but for
+tests that say why they cannot: with 100 the faster source of
+`ac-engine/tests/alignment.rs`, which needs the engine awake within
+50 ms, and from 70 on the silent ingests of `ac-output/tests/stream.rs`,
+which meet a limit of ffmpeg's own. An ffmpeg that is told to end while
+its stream waits on an ingest drops the packets queued for the stream
+with a 10 ms sleep each, and once that takes longer than the 2 s between
+two attempts it begins another attempt and is killed at the finish's
+limit of 8 s (it ends in 5.1 s with a quick timer, 6.0 s with 50, 7 to
+over 8 s with 70 and 13 s with 100). With 150 the end-to-end shows lose
+whole flashes and a sound test on the fast clock fails too. Look for a
+failure seen only on GitHub's machines this way first, and try more than
+one lateness and the busy loops: the loop above failed with 70 and not
+with 50.
+
+Hold a new test that waits on time to twice their lateness, give one
+that needs a number of sleeps within a time 400 ms for each, count what
+happens instead of running for a fixed time, and run an engine that must
+keep time closely (sound without a gap, frames a few milliseconds apart)
+in real time (`start_real_time`).
+
+A claim that is exact only on a machine that keeps time follows what its
+own run measured, so that it stays exact there and is not widened for
+every run:
+
+- What an encode dropped is counted from ffmpeg's first reported frame,
+  not from the encoder's start: an ffmpeg that takes over a sixth of a
+  second to start costs a frame or two, which says how busy the machine
+  was (`ac-output/tests/common`, `Feed::until_started`).
+- The end-to-end test runs a thread that sleeps 10 ms over and over
+  beside each show, and widens its sync windows by twice the worst
+  lateness it saw (a few milliseconds on a quiet machine).
+- The second-camera test's margin grows with the frames the first
+  camera's mailbox lost (`ac-engine/tests/alignment.rs`).
 
 ## End to end
 
@@ -75,8 +105,9 @@ streaming to an ffmpeg RTMP receiver on 127.0.0.1 and recording to MP4.
 It measures both outputs with ffprobe: H.264 at the configured size and
 30 fps, AAC, a frame for every 1/30 s, a clean decode, and every beep
 within EBU R37's window of its flash (sound at most 40 ms early, 60 ms
-late) with less than a frame of drift. Two more runs kill the encoder
-mid-show and send `SIGTERM`. Never a real ingest.
+late) with less than a frame of drift, each widened by what the
+machine's own late sleeps can cost (above). Two more runs kill the
+encoder mid-show and send `SIGTERM`. Never a real ingest.
 
 ## The window
 
