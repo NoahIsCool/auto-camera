@@ -214,7 +214,7 @@ stopped unexpectedly: its last moments may be missing", "being written"
 for the one that runs, "stopped during the show (the disk is full)" for
 one whose recording stopped while the stream went on. A file that needs a
 look is amber. A file that held nothing was removed and is not listed,
-and past eight files the oldest are counted in one line. The list stays
+and from ten files on the oldest are counted in one line. The list stays
 until the next Start, also after a Stop that came while the app waited to
 start the output again (which reads "finished" at once, as there is no
 encoder to end); an Apply in Sources or Settings empties it, as it starts
