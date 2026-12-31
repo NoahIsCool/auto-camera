@@ -71,11 +71,18 @@ const URL: &str = "rtmp://example.invalid/live/a-stream-key";
 
 /// The frames of the statistics kept and the ending, for `result` in a
 /// session that streams or not ([`URL`]) and whose operator was told or
-/// not that the recording had stopped ([`TOLD`]).
+/// not that the recording had stopped ([`TOLD`]), of a show that is in
+/// this session's file alone.
 fn read(result: Result<EncoderStats, OutputError>, streams: bool, told: bool) -> (u64, Ending) {
     let url = streams.then_some(URL);
-    let (kept, ending) = ending(result, before(), url, told.then_some(TOLD));
+    let (kept, ending) = ending(result, before(), url, told.then_some(TOLD), false);
     (kept.frames_written, ending)
+}
+
+/// The ending for `result` in a session that only records and was told
+/// of no loss, of a show that is in other files as well when `others`.
+fn among(result: Result<EncoderStats, OutputError>, others: bool) -> Ending {
+    ending(result, before(), None, None, others).1
 }
 
 /// What a killed ffmpeg is called when nothing else is known.
@@ -86,10 +93,14 @@ const OF_THE_STREAM: &str = " The last moments of the stream may not have gone o
 
 /// What every recording that is not whole is called at the end of an
 /// error: the encoder's own words for it.
-fn not_whole() -> [(RecordingEnd, &'static str); 4] {
+fn not_whole() -> [(RecordingEnd, &'static str); 5] {
     [
         (RecordingEnd::Cut, "the end of the recording may be missing"),
         (RecordingEnd::Empty, "nothing was recorded"),
+        (
+            RecordingEnd::NeverBegun("the disk is full".into()),
+            "nothing was recorded (the disk is full)",
+        ),
         (
             RecordingEnd::GivenUp("the disk is full".into()),
             "the recording had already stopped (the disk is full)",
@@ -135,7 +146,7 @@ fn a_recording_lost_while_the_session_ran_is_said_again_and_fails_nothing() {
     );
     // A reason that is a sentence already does not get a second stop.
     let told = Some("The disk is full.");
-    let (_, said) = ending(Ok(disk_full()), before(), Some(URL), told);
+    let (_, said) = ending(Ok(disk_full()), before(), Some(URL), told, false);
     let note = "The recording stopped during the show: The disk is full.";
     assert_eq!(said, Ending::Noted(note.into()));
 }
@@ -179,6 +190,74 @@ fn an_empty_recording_fails_the_session_only_if_frames_were_written() {
         ..empty()
     };
     assert_eq!(read(Ok(none_written), false, false), (0, Ending::Clean));
+}
+
+#[test]
+fn a_recording_given_up_before_its_first_byte_left_no_file_to_speak_of() {
+    let never = || last(Some(RecordingEnd::NeverBegun("the disk is full".into())));
+    // The operator was told when it happened: the note repeats it, as
+    // for any recording that stopped while the session ran.
+    assert_eq!(
+        read(Ok(never()), true, true),
+        (42, Ending::Noted(TOLD_AGAIN.into()))
+    );
+    // Nobody was told: the show was given to ffmpeg and none of it is
+    // on the drive, and the reason is the only thing left to give.
+    assert_eq!(
+        read(Ok(never()), true, false),
+        (
+            42,
+            Ending::Failed("nothing was recorded (the disk is full)".into())
+        )
+    );
+    // A session stopped before its first frame had nothing to record.
+    let none_written = EncoderStats {
+        frames_written: 0,
+        ..never()
+    };
+    assert_eq!(read(Ok(none_written), true, false), (0, Ending::Clean));
+}
+
+#[test]
+fn a_note_speaks_of_the_last_file_when_the_show_is_in_several() {
+    // The note stands above the list of the show's files, in which an
+    // earlier one may be cut short: "the recording is complete" would
+    // be read of them all.
+    let killed_whole = || Err(killed(Some(RecordingEnd::Complete)));
+    assert_eq!(
+        among(killed_whole(), true),
+        Ending::Noted(format!(
+            "The last file of the recording is complete. {KILLED}."
+        ))
+    );
+    assert_eq!(
+        among(killed_whole(), false),
+        Ending::Noted(format!("The recording is complete. {KILLED}."))
+    );
+    let exited_whole = || Err(exited_badly(None, Some(RecordingEnd::Complete)));
+    assert_eq!(
+        among(exited_whole(), true),
+        Ending::Noted(
+            "The last file of the recording is complete. As it finished, ffmpeg exited with \
+             exit status: 255."
+                .into()
+        )
+    );
+    // Whatever says nothing of a whole recording reads the same in a
+    // show of one file and of several.
+    assert_eq!(
+        among(Ok(last(Some(RecordingEnd::Complete))), true),
+        Ending::Clean
+    );
+    for (end, _) in not_whole() {
+        let one = among(Ok(last(Some(end.clone()))), false);
+        assert_eq!(among(Ok(last(Some(end.clone()))), true), one, "{end:?}");
+        let one = among(Err(killed(Some(end.clone()))), false);
+        assert_eq!(among(Err(killed(Some(end.clone()))), true), one, "{end:?}");
+        let one = among(Err(exited_badly(None, Some(end.clone()))), false);
+        let several = among(Err(exited_badly(None, Some(end.clone()))), true);
+        assert_eq!(several, one, "{end:?}");
+    }
 }
 
 #[test]

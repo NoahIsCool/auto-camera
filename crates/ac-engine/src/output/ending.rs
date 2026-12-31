@@ -41,6 +41,8 @@
 //! exited well       cut off                            Failed: was not finished
 //! exited well       empty, though frames were written  Failed: nothing was recorded
 //! exited well       empty, and no frame written        Finished
+//! exited well       never begun, a loss told           Finished, with a note
+//! exited well       never begun, no loss told          as an empty one, with the reason
 //! exited well       unreadable                         Failed: could not be checked (why)
 //! exited badly      whole                              Finished, with a note
 //! exited badly      anything else, or none             Failed: the error, and that in words
@@ -80,7 +82,10 @@
 //! waits) makes the session `Finished` without a finish. What became of
 //! the earlier files, and of a file whose encoder nobody stopped, is
 //! told by the list of the show's files, of which every finish closes
-//! one ([`super::parts`]).
+//! one ([`super::parts`]). A note that calls the recording complete
+//! therefore says "the last file of the recording" when the show is in
+//! others as well: it stands above that list, in which an earlier file
+//! may be the one to look at.
 //!
 //! The words are this module's and the encoder's own, but for what
 //! ffmpeg wrote as it ended. Only that part is passed through the
@@ -96,7 +101,8 @@
 //!   encode had none and no loss of one was told, or it was given no
 //!   frame.
 //! * A note that says the recording is complete is said only of one the
-//!   encoder read as complete from its file.
+//!   encoder read as complete from its file, and of the last file alone
+//!   when the show is in several.
 //! * This module is pure: results in, words out. It reads no file and no
 //!   clock.
 
@@ -136,15 +142,27 @@ fn of_the_stream(streams: bool) -> &'static str {
     }
 }
 
+/// What a note says first of a recording that is whole: the one file of
+/// the show, or, when the show is in `others` as well, the last of its
+/// files, which is the only one the note can speak for.
+fn whole(others: bool) -> &'static str {
+    if others {
+        "The last file of the recording is complete."
+    } else {
+        "The recording is complete."
+    }
+}
+
 /// What the operator is told when ffmpeg had to be killed at the finish
 /// of a session whose recording is whole all the same: the recording
-/// first, since that is what they fear for, then what became of ffmpeg
-/// in the words of the failure it would otherwise have been. `streams`:
-/// the session had a stream as well, whose close is then what ffmpeg
-/// hung on.
-fn killed_note(killed: &TimedOut, streams: bool) -> String {
+/// first, since that is what they fear for ([`whole`]), then what became
+/// of ffmpeg in the words of the failure it would otherwise have been.
+/// `streams`: the session had a stream as well, whose close is then
+/// what ffmpeg hung on.
+fn killed_note(killed: &TimedOut, streams: bool, others: bool) -> String {
     format!(
-        "The recording is complete. {}.{}",
+        "{} {}.{}",
+        whole(others),
         killed.in_words(),
         of_the_stream(streams)
     )
@@ -152,13 +170,14 @@ fn killed_note(killed: &TimedOut, streams: bool) -> String {
 
 /// What the operator is told when ffmpeg exited badly (`status`, and
 /// what it ended on, `said`) from a session whose recording is whole all
-/// the same; `streams`: the session had a stream as well.
-fn bad_exit_note(status: &str, said: Option<&str>, streams: bool) -> String {
+/// the same ([`whole`]); `streams`: the session had a stream as well.
+fn bad_exit_note(status: &str, said: Option<&str>, streams: bool, others: bool) -> String {
     let said = said.map_or_else(String::new, |said| {
         format!(": {}", said.trim_end_matches('.'))
     });
     format!(
-        "The recording is complete. As it finished, ffmpeg exited with {status}{said}.{}",
+        "{} As it finished, ffmpeg exited with {status}{said}.{}",
+        whole(others),
         of_the_stream(streams)
     )
 }
@@ -186,14 +205,21 @@ fn lost_at_the_end(why: &str) -> String {
 fn after_a_clean_exit(stats: &EncoderStats, told: Option<&str>) -> Ending {
     match (&stats.recording_end, told) {
         (Some(RecordingEnd::Complete), _) | (None, None) => Ending::Clean,
-        (None | Some(RecordingEnd::GivenUp(_)), Some(told)) => {
+        (None | Some(RecordingEnd::GivenUp(_) | RecordingEnd::NeverBegun(_)), Some(told)) => {
             Ending::Noted(stopped_early_note(told))
         }
         (Some(RecordingEnd::GivenUp(why)), None) => Ending::Failed(lost_at_the_end(why)),
         (Some(RecordingEnd::Cut), _) => Ending::Failed(NOT_FINISHED.to_owned()),
         // A session stopped before its first frame has nothing to record.
-        (Some(RecordingEnd::Empty), _) if stats.frames_written == 0 => Ending::Clean,
+        (Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_)), _)
+            if stats.frames_written == 0 =>
+        {
+            Ending::Clean
+        }
         (Some(RecordingEnd::Empty), _) => Ending::Failed(NOTHING_RECORDED.to_owned()),
+        // The recording was given up before its first byte, and nobody
+        // has been told: nothing was recorded, and why.
+        (Some(never @ RecordingEnd::NeverBegun(_)), None) => Ending::Failed(never.in_words()),
         (Some(unread @ RecordingEnd::Unknown(_)), _) => Ending::Failed(unread.in_words()),
     }
 }
@@ -227,12 +253,14 @@ fn without_secrets(error: OutputError, url: Option<&str>) -> OutputError {
 /// docs). `before` are the statistics read before the finish began,
 /// kept when the finish brings none; `url`: where the session streams
 /// to, if it has a stream; `told`: why its recording had stopped, if the
-/// operator was told so while the session ran.
+/// operator was told so while the session ran; `others`: the show is in
+/// other files beside the one this session wrote.
 pub(super) fn ending(
     result: Result<EncoderStats, OutputError>,
     before: EncoderStats,
     url: Option<&str>,
     told: Option<&str>,
+    others: bool,
 ) -> (EncoderStats, Ending) {
     let streams = url.is_some();
     let error = match result {
@@ -251,7 +279,12 @@ pub(super) fn ending(
             stats,
         } => {
             let ending = if is_whole(&stats) {
-                Ending::Noted(bad_exit_note(&status, last_error.as_deref(), streams))
+                Ending::Noted(bad_exit_note(
+                    &status,
+                    last_error.as_deref(),
+                    streams,
+                    others,
+                ))
             } else {
                 Ending::Failed(why)
             };
@@ -259,7 +292,7 @@ pub(super) fn ending(
         }
         OutputError::Timeout(killed) => {
             let ending = if is_whole(&killed.stats) {
-                Ending::Noted(killed_note(&killed, streams))
+                Ending::Noted(killed_note(&killed, streams, others))
             } else {
                 Ending::Failed(why)
             };

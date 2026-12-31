@@ -68,6 +68,7 @@
 //! Like the stream monitor, this module is pure: a log line in, a reason
 //! out. The stderr reader keeps the first reason for the encoder's handle.
 
+use crate::config::redact;
 use crate::logline::LogLine;
 use crate::stream::failed_slave;
 
@@ -75,13 +76,18 @@ use crate::stream::failed_slave;
 const NO_REASON: &str = "ffmpeg gave no reason";
 
 /// Why the tee gave up tee slave `slave`, in the operator's words, when
-/// `line` is the tee's notice of that; `None` for every other line.
-pub fn failure(line: &LogLine, slave: usize) -> Option<String> {
+/// `line` is the tee's notice of that; `None` for every other line. A
+/// reason this module has words for is given in those. Any other is
+/// ffmpeg's own text and is given with the secrets of `url`, the
+/// address of the stream beside the recording, hidden: the reason goes
+/// to the screen and the log as it is, and only the texts known here
+/// are known to hold no key.
+pub fn failure(line: &LogLine, slave: usize, url: Option<&str>) -> Option<String> {
     if line.context != Some("tee") || failed_slave(line.message) != Some(slave) {
         return None;
     }
     Some(match tee_reason(line.message) {
-        Some(why) => plain_reason(why),
+        Some(why) => known_reason(why).map_or_else(|| redact(why, url), str::to_owned),
         None => NO_REASON.to_owned(),
     })
 }
@@ -142,7 +148,13 @@ fn tee_reason(message: &str) -> Option<&str> {
 /// in words for someone who runs a show: the disk is full rather than `No
 /// space left on device`. A text this does not know is kept as it is.
 pub fn plain_reason(why: &str) -> String {
-    let plain = match why.trim() {
+    known_reason(why).map_or_else(|| why.trim().to_owned(), str::to_owned)
+}
+
+/// The operator's words for an operating-system error text that
+/// [`plain_reason`] knows; `None` for any other text.
+fn known_reason(why: &str) -> Option<&'static str> {
+    Some(match why.trim() {
         "No space left on device" => "the disk is full",
         "Disk quota exceeded" | "Disc quota exceeded" => "the disk quota is used up",
         "File too large" => "the file reached the largest size this disk allows",
@@ -153,9 +165,8 @@ pub fn plain_reason(why: &str) -> String {
         "Read-only file system" => "the disk is read-only",
         "Permission denied" | "Operation not permitted" => "the folder does not allow writing",
         "No such file or directory" => "the recording's folder is missing",
-        other => other,
-    };
-    plain.to_owned()
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -164,7 +175,7 @@ mod tests {
 
     /// The reason `text`, a whole stderr line, gives for slave 0.
     fn reason(text: &str) -> Option<String> {
-        failure(&LogLine::parse(text), 0)
+        failure(&LogLine::parse(text), 0, None)
     }
 
     #[test]
@@ -245,7 +256,38 @@ mod tests {
         let stream = LogLine::parse(
             "[tee @ 0x1] [error] Slave muxer #1 failed: Broken pipe, continuing with 1/2 slaves.",
         );
-        assert_eq!(failure(&stream, 1).as_deref(), Some("Broken pipe"));
+        assert_eq!(failure(&stream, 1, None).as_deref(), Some("Broken pipe"));
+    }
+
+    #[test]
+    fn a_reason_in_ffmpegs_own_words_shows_no_key_and_a_known_one_keeps_its_words() {
+        let tee = |why: &str, url: &str| {
+            let text = format!(
+                "[tee @ 0x1] [error] Slave muxer #0 failed: {why}, continuing with 1/2 slaves."
+            );
+            failure(&LogLine::parse(&text), 0, Some(url)).unwrap()
+        };
+        // A text this module does not know is ffmpeg's, and may repeat
+        // anything: the key is hidden in it wherever it stands.
+        assert_eq!(
+            tee("cannot serve live/KEYxyz987", "rtmp://host/live/KEYxyz987"),
+            "cannot serve live/<redacted>"
+        );
+        assert_eq!(
+            tee("Stale file handle", "rtmp://host/live/handle"),
+            "Stale file <redacted>"
+        );
+        // A text it knows is given in the app's words, whatever the key:
+        // one that is a word of the system's text or of the app's own
+        // strikes nothing from them.
+        for key in ["space", "device", "disk", "full"] {
+            let url = format!("rtmp://host/live/{key}");
+            assert_eq!(
+                tee("No space left on device", &url),
+                "the disk is full",
+                "{key}"
+            );
+        }
     }
 
     /// The sentence `text`, a whole stderr line, gives an encode that only

@@ -250,8 +250,11 @@ fn the_files_of_a_show_that_was_started_again_are_listed_on_the_output_card() {
     let part = |name: &str, end| RecordingPart {
         path: std::path::Path::new("/Volumes/Shows").join(name),
         end,
+        lost: None,
     };
-    let cut = "show.mp4: stops where the output stopped by itself: its last moments may be missing";
+    let cut =
+        "show.mp4: stops where the output stopped unexpectedly: its last moments may be missing";
+    let heading = "Recorded in 2 files, with a gap between them:";
     let mut snap = snapshot();
     snap.output.state = OutputState::Running;
     // One file that is being written: the card says so already.
@@ -267,7 +270,7 @@ fn the_files_of_a_show_that_was_started_again_are_listed_on_the_output_card() {
     .into();
     h.state_mut().snap = snap.clone();
     h.run();
-    for line in ["Recorded in 2 files:", cut, "show-2.mp4: being written"] {
+    for line in [heading, cut, "show-2.mp4: being written"] {
         assert_eq!(h.get_by_label(line).accesskit_node().role(), Role::Label);
     }
     // The list stays after the Stop, with how the last file ended.

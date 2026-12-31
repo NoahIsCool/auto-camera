@@ -39,10 +39,11 @@
 //! nothing will ever act on it: the thread is gone, and with it the output
 //! controller. So it must describe an engine that has stopped and promise
 //! nothing. It is the newest snapshot with `running` false and the reason,
-//! the output no longer live, no restart of the output announced and the
-//! machine no longer held awake; what else it carries (shots, sources,
-//! statistics) is the last tick's record, as in the final snapshot of an
-//! engine that was shut down.
+//! the output no longer live, no restart of the output announced, no
+//! recording file still said to be written or checked and the machine no
+//! longer held awake; what else it carries (shots, sources, statistics)
+//! is the last tick's record, as in the final snapshot of an engine that
+//! was shut down.
 
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -53,6 +54,7 @@ use crate::command::{CommandReply, EngineCommand};
 use crate::core::SourceFeed;
 use crate::discovery::{DiscoveryResult, DiscoveryWorker};
 use crate::mailbox::Latest;
+use crate::output::parts::abandoned;
 use crate::presentation::stats_by_source;
 use crate::schedule::{PhaseLock, TickDecision, TickSchedule};
 use crate::snapshot::{EngineSnapshot, KeepAwakeState, OutputState, TimingView};
@@ -81,7 +83,11 @@ pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 ///   stopped, for good;
 /// * the machine is not held awake ([`KeepAwakeState::Idle`]): the output
 ///   controller released its hold when it was dropped, and a hold that was
-///   lost will not be taken again.
+///   lost will not be taken again;
+/// * no file of the recording reads as being written or checked: what the
+///   controller learned of them as it was dropped went with it, so each
+///   stops where the output stopped and could not be checked
+///   ([`abandoned`]). The log gets its line for each from this snapshot.
 pub(super) fn publish_fatal(snapshots: &Latest<Arc<EngineSnapshot>>, message: &str) {
     let Some(last) = snapshots.get() else {
         return;
@@ -97,6 +103,7 @@ pub(super) fn publish_fatal(snapshots: &Latest<Arc<EngineSnapshot>>, message: &s
     }
     snap.output.restart = None;
     snap.output.keep_awake = KeepAwakeState::Idle;
+    snap.output.recordings = abandoned(&snap.output.recordings);
     snapshots.publish(Arc::new(snap));
 }
 

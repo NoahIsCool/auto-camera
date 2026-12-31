@@ -185,23 +185,42 @@ in several once it was started again. The engine keeps the list of the
 show's recording files with how each ended
 (`ac-engine/src/output/parts.rs`, `OutputView::recordings`): a part
 begins when a session's encoder is up with a recording, reads "being
-checked" from the poll that finds its encoder dead, and is closed by the
-finish of that encoder, as stopped (the operator's Stop, the engine's
-shutdown) or as interrupted (the output itself). The operator's Start
-begins a new list. The Output card lists the files when there is more
-than one or one was interrupted (`ui/recordings.rs`), the log has a line
-for each file once its end is known (`logs/watch/recordings.rs`), and a
-headless run's summary has `output.recordings`. So a Stop while a restart
-waits, which reads finished at once, and an ffmpeg that ended by itself
-and was not started again now both say what became of the file. The
+checked" from the poll that finds its encoder dead (a Stop that finds it
+so included), and is closed by the finish of that encoder, as stopped
+(the operator's Stop, the engine's shutdown) or as interrupted (the
+output itself). A recording that ffmpeg gave up in mid-show while the
+stream went on reads "stopped during the show" from that poll on
+(`RecordingPart::lost`). A file that holds nothing is no part: the
+encoder removes it, also one given up before its first byte
+(`RecordingEnd::NeverBegun`), so a restart that takes its name is not
+listed beside it. The operator's Start begins a new list and keeps only
+a file whose end is still awaited, and an engine thread that died
+publishes its list with nothing left written or checked. The Output card
+lists the files when there is more than one or one was interrupted,
+under a heading that says they do not join (`ui/recordings.rs`), the log
+has a line for each listed file once its end is known
+(`logs/watch/recordings.rs`), and a headless run's summary has
+`output.recordings`. So a Stop while a restart waits, which reads
+finished at once, and an ffmpeg that ended by itself and was not started
+again now both say what became of the file, and a finish's note speaks
+of "the last file of the recording" when the show is in several. The
 reason of a failed session passes the stream key's filter only where it
-quotes ffmpeg (`output/ended.rs`), so a key that is an everyday word no
-longer blanks the app's own words.
+quotes ffmpeg (`output/ended.rs`), as does the tee's reason for a
+recording it gave up (`ac-output/src/recording.rs`), so a key that is an
+everyday word no longer blanks the app's own words; the filter leaves a
+mark that is already there whole.
 
 Left out, and next: a quit says nothing the operator sees. Closing the
 window, Cmd-Q, Ctrl-C and SIGTERM finish the output and put the verdict
 and the list of files in the log, and the window is gone; it should stay
-up with the result when that is not a plain finish. A stream alone whose ffmpeg is
+up with the result when that is not a plain finish. An Apply in Sources
+or Settings starts the engine anew, and the output's last state, note
+and list are gone from the window with the old one (the log keeps them):
+the shell should carry them over as it carries the mute. A Stop that
+finds its ffmpeg gone already reads "finished" with a note that begins
+"As it finished", as if the Stop had ended it; the list beside it says
+the file stops where the output stopped. A file listed as one that could
+not be checked is gone when it later proves empty. A stream alone whose ffmpeg is
 killed during an outage still fails its session. The finish's limit of
 8 s is short for a stop in the first seconds of an outage (ffmpeg follows
 its first failed attempt with a second at once, ten seconds in all): that

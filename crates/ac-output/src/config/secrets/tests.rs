@@ -454,6 +454,35 @@ fn a_key_is_hidden_wherever_it_occurs_however_ordinary_it_looks() {
 }
 
 #[test]
+fn a_mark_that_is_already_there_is_left_whole() {
+    // ffmpeg's lines are filtered as they are read, and what an error
+    // quotes of them once more. A key that is part of the mark's own
+    // word must not be found in the mark: cut open around the find, it
+    // would show where in that word the key lies.
+    for key in ["redacted", "redact", "acted", "dact", "edacte"] {
+        let url = format!("rtmp://host/live/{key}");
+        let line = format!("Failed to open rtmp://host/live/{key}: stream {key} refused");
+        let once = redact(&line, Some(&url));
+        assert_eq!(
+            once, "Failed to open rtmp://host/live/<redacted>: stream <redacted> refused",
+            "{key}"
+        );
+        assert_eq!(redact(&once, Some(&url)), once, "{key}");
+    }
+    // Any key: a second pass changes nothing the first one wrote, and
+    // still hides what it was not shown before.
+    let url = "rtmp://me:pw@host/app/show/KEYxyz987?backup=true&TOKabc123";
+    let line = "open rtmp://me:pw@host/app/show/KEYxyz987?backup=true&TOKabc123: KEYxyz987 show";
+    let once = redact(line, Some(url));
+    assert_eq!(redact(&once, Some(url)), once);
+    let more = format!("{once} / key KEYxyz987 again");
+    assert_eq!(
+        redact(&more, Some(url)),
+        format!("{once} / key <redacted> again")
+    );
+}
+
+#[test]
 fn a_secret_next_to_punctuation_is_hidden_whatever_its_kind() {
     let url = "rtmp://me:pw@host/app/show/KEYxyz987?backup=true&rate=6000&TOKabc123";
     // A key, a folder, a flag, a number, a token and a short password: the

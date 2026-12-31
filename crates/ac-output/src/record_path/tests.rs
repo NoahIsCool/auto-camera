@@ -160,7 +160,7 @@ fn a_link_to_nowhere_is_taken_too() {
     assert_eq!(reserve(&wanted).unwrap(), scratch.path("show-2.mp4"));
     assert!(!target.exists(), "written through the link");
     // Nor is a link ever discarded.
-    discard_if_empty(&wanted);
+    assert!(!discard_if_empty(&wanted));
     assert!(wanted.symlink_metadata().is_ok());
 }
 
@@ -172,10 +172,11 @@ fn only_an_empty_file_is_discarded() {
     std::fs::write(&empty, b"").unwrap();
     std::fs::write(&full, b"a recording").unwrap();
     std::fs::create_dir(scratch.path("folder")).unwrap();
-    discard_if_empty(&empty);
-    discard_if_empty(&full);
-    discard_if_empty(&scratch.path("folder"));
-    discard_if_empty(&scratch.path("never-there.mp4"));
+    // It says what it found: only the empty file held nothing.
+    assert!(discard_if_empty(&empty));
+    assert!(!discard_if_empty(&full));
+    assert!(!discard_if_empty(&scratch.path("folder")));
+    assert!(!discard_if_empty(&scratch.path("never-there.mp4")));
     assert!(!empty.exists());
     assert_eq!(std::fs::read(&full).unwrap(), b"a recording");
     assert!(scratch.path("folder").is_dir());

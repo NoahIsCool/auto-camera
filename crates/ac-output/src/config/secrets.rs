@@ -108,6 +108,10 @@
 //! * What stands in place of a secret shows none: [`REDACTED`], after a
 //!   query value's name where that was found with it, or for the whole URL
 //!   its rendering.
+//! * A [`REDACTED`] that is in the text already is left whole, so a text
+//!   may pass [`redact`] more than once (ffmpeg's lines are filtered as
+//!   they are read, and what a session's error quotes of them once more):
+//!   the second pass changes nothing the first one wrote.
 //! * A text without `://` cannot be split, so all of it is one secret.
 //!   [`validate_rtmp_url`](super::validate_rtmp_url) refuses such a URL, so
 //!   no session runs with one; this only keeps a mistyped field (a key
@@ -368,6 +372,15 @@ pub fn redact(text: &str, url: Option<&str>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
+        // What an earlier pass has hidden stays as it is. A mark is not
+        // ffmpeg's text: a key that is part of the mark's own word would
+        // be found in it, and the mark cut open around the find would
+        // show where in that word the key lies.
+        if text[at..].starts_with(REDACTED) {
+            out.push_str(REDACTED);
+            at += REDACTED.len();
+            continue;
+        }
         match needles.iter().find(|n| n.is_at(text, at)) {
             Some(needle) => {
                 out.push_str(&needle.put);

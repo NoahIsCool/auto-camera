@@ -45,6 +45,8 @@
 //! recording files with how each ended ([`parts`]), from the operator's
 //! Start until their next one, and the view carries it
 //! ([`OutputView::recordings`](crate::snapshot::OutputView::recordings)).
+//! A file whose end is still being read at that next Start stays on the
+//! list.
 //!
 //! [`OutputController::shutdown`] has a running encoder finished and waits
 //! for every helper thread, so no ffmpeg process or thread outlives the
@@ -83,7 +85,8 @@
 //! is gone) and keeps streaming. The poll reads that from the encoder and
 //! keeps the reason for the view
 //! ([`OutputView::recording_failed`](crate::snapshot::OutputView::recording_failed)),
-//! from which the alarms tell the operator.
+//! from which the alarms tell the operator, and for the file's line in
+//! the list.
 //!
 //! While a session is live (from its start until it is finished or failed)
 //! the controller also holds the machine awake (macOS `caffeinate`), when
@@ -92,7 +95,8 @@
 //! way is taken again, and none of it ever affects the output.
 //!
 //! The controller's methods are split by their part in a session: the state
-//! machine above (start, stop, poll) here, starting a stopped encoder
+//! machine above (start, stop, poll) here, taking what the helper
+//! threads report in `events`, starting a stopped encoder
 //! again in `restart`, noticing that it stopped and saying why in
 //! `ended`, pushing the program and reading the view in `tick`,
 //! finishing encoders (in the background, at shutdown and on drop) in
@@ -104,9 +108,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ac_output::{
-    AudioFormat, AwakeMode, Caffeinate, EncoderStats, OutputError, ProgramEncoder, RecordingEnd,
-};
+use ac_output::{AudioFormat, AwakeMode, Caffeinate, EncoderStats, OutputError, ProgramEncoder};
 
 use crate::audio::AudioPacer;
 use crate::command::{CommandError, CommandReply};
@@ -117,6 +119,7 @@ mod awake;
 pub mod delay;
 mod ended;
 mod ending;
+mod events;
 mod finish;
 pub mod mute;
 pub mod parts;
@@ -127,9 +130,8 @@ mod tick;
 
 use awake::SessionAwake;
 use delay::{Offset, PictureDelay};
-use ending::Ending;
 pub use finish::SHUTDOWN_LIMIT;
-use parts::{EndedBy, Parts};
+use parts::Parts;
 use restart::{Recovery, Wanted};
 use sound::SoundPath;
 
@@ -352,7 +354,7 @@ impl OutputController {
             .map_err(|e| CommandError::Output(e.to_string()))?;
         self.launch(&wanted, false).map_err(CommandError::Output)?;
         // The operator's Start begins a show, and its list of files.
-        self.parts.clear();
+        self.parts.begin_show();
         // A restart that waited is replaced by this start.
         self.wanted = Some(wanted);
         self.recovery = None;
@@ -453,6 +455,15 @@ impl OutputController {
     pub fn stop(&mut self) -> Result<CommandReply, CommandError> {
         match self.state {
             OutputState::Running => {
+                // An encoder that is gone already was not ended by this
+                // Stop: its file stops where it went.
+                if self
+                    .encoder
+                    .as_ref()
+                    .is_some_and(|e| !e.stats().ffmpeg_alive)
+                {
+                    self.parts.interrupted(self.session);
+                }
                 self.state = OutputState::Stopping;
                 self.finish_in_background();
             }
@@ -481,106 +492,15 @@ impl OutputController {
             && self.recording_failed.is_none()
         {
             self.recording_failed = enc.recording_failure();
+            if let Some(why) = &self.recording_failed {
+                // Its file is written no more, though the session runs.
+                self.parts.lost(self.session, why);
+            }
         }
         self.watch_encoder();
         self.poll_restart();
         self.helpers.retain(|h| !h.is_finished());
         self.awake.check(self.live(), self.ticks);
-    }
-
-    /// Applies the results the helpers have sent so far: an encoder that
-    /// started (or why it did not), and the end of one that was finished.
-    fn take_events(&mut self) {
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                Event::Started {
-                    session, result, ..
-                } if session != self.session => {
-                    // Cannot happen (a start is refused until the previous
-                    // one resolved), but an encoder nobody owns is never
-                    // adopted: dropping it kills and reaps its ffmpeg.
-                    drop(result);
-                }
-                Event::Started {
-                    result: Ok(encoder),
-                    recording_lost,
-                    ..
-                } => {
-                    // The file really recorded to: the name asked for, or
-                    // a numbered sibling when that one existed.
-                    self.record_path = encoder.config().record_path.clone();
-                    if let Some(path) = &self.record_path {
-                        self.parts.begin(self.session, path);
-                    }
-                    self.recording_failed = recording_lost;
-                    self.encoder = Some(encoder);
-                    // The next audio pushed is the session's first, and
-                    // the tick before took its own this late.
-                    if let Some(pacer) = &mut self.pacer {
-                        pacer.starts_short_by(self.taken_late);
-                    }
-                    self.running_since = self.ticks;
-                    if self.stop_after_start {
-                        self.state = OutputState::Stopping;
-                        self.finish_in_background();
-                    } else {
-                        self.state = OutputState::Running;
-                    }
-                }
-                // The operator stopped the session while it was starting:
-                // there is no encoder to finish, and a start nobody wants
-                // any more has failed nobody. Their Stop stands.
-                Event::Started { result: Err(_), .. } if self.start_cancelled => {
-                    self.state = OutputState::Finished;
-                }
-                Event::Started { result: Err(e), .. } => self.session_failed(&e.to_string()),
-                Event::Finished {
-                    session,
-                    result,
-                    before,
-                } => {
-                    let url = self.rtmp_url.as_deref();
-                    let told = self.recording_failed.as_deref();
-                    let (stats, ending) = ending::ending(result, *before, url, told);
-                    // Only a session that is stopping waits for its
-                    // finish: one that failed keeps its reason, and one
-                    // the operator ended while its restart waited stays
-                    // finished.
-                    let stopping = session == self.session && self.state == OutputState::Stopping;
-                    let by = if stopping {
-                        EndedBy::Stop
-                    } else {
-                        EndedBy::Itself
-                    };
-                    self.parts.close(session, stats.recording_end.clone(), by);
-                    if stopping {
-                        self.stopped(&stats, ending);
-                    }
-                    self.last_stats = Some(stats);
-                }
-            }
-        }
-    }
-}
-
-impl OutputController {
-    /// Ends the session that was stopping, as its finish came out
-    /// (`ending`); `stats` are the finish's own. A recording ffmpeg gave
-    /// up as it finished is kept for the view like one lost earlier.
-    fn stopped(&mut self, stats: &EncoderStats, ending: Ending) {
-        if self.recording_failed.is_none()
-            && let Some(RecordingEnd::GivenUp(why)) = &stats.recording_end
-        {
-            self.recording_failed = Some(why.clone());
-        }
-        match ending {
-            Ending::Clean => self.state = OutputState::Finished,
-            Ending::Noted(note) => {
-                self.finish_note = Some(note);
-                self.state = OutputState::Finished;
-            }
-            Ending::Failed(why) => self.state = OutputState::Failed(why),
-        }
     }
 }
 

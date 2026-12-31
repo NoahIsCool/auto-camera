@@ -211,10 +211,10 @@ fn output_text_covers_every_state_and_stat() {
     });
     assert_eq!(
         output_status(&out),
-        "stopped · starting again in 2 s (try 2)"
+        "stopped · starting again in 2 s (attempt 2)"
     );
     out.restart.as_mut().unwrap().retry_in = None;
-    assert_eq!(output_status(&out), "starting again… (try 2)");
+    assert_eq!(output_status(&out), "starting again… (attempt 2)");
     out.state = OutputState::Running;
     assert_eq!(output_status(&out), "running");
     let mut stats = encoder_stats();

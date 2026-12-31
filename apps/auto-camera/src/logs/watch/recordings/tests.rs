@@ -14,6 +14,7 @@ fn part(name: &str, end: PartEnd) -> RecordingPart {
     RecordingPart {
         path: PathBuf::from("/Volumes/Shows").join(name),
         end,
+        lost: None,
     }
 }
 
@@ -35,8 +36,8 @@ fn seen(noted: &mut Noted, parts: &[RecordingPart]) -> Vec<Note> {
 }
 
 /// The warning for `show.mp4`, cut where its encoder died.
-const CUT: &str = "recording /Volumes/Shows/show.mp4: stops where the output stopped by itself: \
-                   its last moments may be missing";
+const CUT: &str = "recording /Volumes/Shows/show.mp4: stops where the output stopped \
+                   unexpectedly: its last moments may be missing";
 
 #[test]
 fn a_file_is_noted_once_when_its_end_is_known() {
@@ -81,6 +82,35 @@ fn a_file_that_needs_a_look_is_a_warning() {
                 .to_owned()
         )]
     );
+}
+
+#[test]
+fn a_recording_lost_in_mid_show_has_its_line_when_its_session_has_ended() {
+    let lost = |end| RecordingPart {
+        lost: Some("the disk is full".into()),
+        ..part("show.mp4", end)
+    };
+    let mut noted = Noted::default();
+    // The alarm's own line tells of the loss when it happens. The file
+    // may yet prove empty and be removed, so its line waits for the
+    // finish of its session.
+    assert_eq!(seen(&mut noted, &[part("show.mp4", PartEnd::Open)]), []);
+    assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), []);
+    let gave_up = RecordingEnd::GivenUp("the disk is full".into());
+    let closed = [lost(PartEnd::Stopped(Some(gave_up)))];
+    assert_eq!(
+        seen(&mut noted, &closed),
+        [(
+            Level::WARN,
+            "recording /Volumes/Shows/show.mp4: stopped during the show (the disk is full)"
+                .to_owned()
+        )]
+    );
+    assert_eq!(seen(&mut noted, &closed), []);
+    // One that proved empty is gone from the list, and has no line.
+    let mut noted = Noted::default();
+    assert_eq!(seen(&mut noted, &[lost(PartEnd::Open)]), []);
+    assert_eq!(seen(&mut noted, &[]), []);
 }
 
 #[test]

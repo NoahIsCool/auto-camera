@@ -18,12 +18,14 @@
 //! a show with one puts every beep that much later against its flash, or
 //! earlier for a delay below zero, in the stream and in the recording.
 //!
-//! Then the same with trouble: the encoder killed mid-show (the app starts
-//! it again, the receiver gets a second connection and the recording a
-//! second file, each of them whole), and the app stopped by a signal: by
-//! `SIGTERM` to the app alone, and by `SIGINT` to its whole process
-//! group, as a terminal's Ctrl-C sends it (the recording is finished and
-//! whole up to the signal, and the output says nothing else).
+//! Then the same with trouble: the encoder killed mid-show, or told to
+//! end (the app starts it again, the receiver gets a second connection
+//! and the recording a second file, each of them whole as far as it
+//! goes, and the summary and the log name both files with how each
+//! ended), and the app stopped by a signal: by `SIGTERM` to the app
+//! alone, and by `SIGINT` to its whole process group, as a terminal's
+//! Ctrl-C sends it (the recording is finished and whole up to the
+//! signal, and the output says nothing else).
 //!
 //! These are claims about a show that runs in real time, and a machine
 //! that keeps the engine off the CPU cannot give one. The app counts when
@@ -48,7 +50,8 @@
 //! Never a real ingest: the receiver is an ffmpeg on a loopback port this
 //! test chose. The tests need ffmpeg and ffprobe and skip without them
 //! unless `AC_REQUIRE_FFMPEG` is set. They run one at a time (each is a
-//! real-time show), since three at once would measure the machine's load.
+//! real-time show), since several at once would measure the machine's
+//! load.
 
 #![cfg(unix)]
 
@@ -783,7 +786,7 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
     // this file held 28 bytes: on a picture as simple as this one, six
     // seconds of program fitted in ffmpeg's write buffer, and a crash
     // lost all of it.
-    let cut = "stops where the output stopped by itself: its last moments may be missing";
+    let cut = "stops where the output stopped unexpectedly: its last moments may be missing";
     an_encoder_stops_mid_show("killed", "KILL", ("cut", cut), 3.0);
 }
 
@@ -793,7 +796,7 @@ fn an_encoder_told_to_end_mid_show_leaves_a_finished_file_and_comes_back() {
     // exits as from a failure. The output is started again all the same,
     // and the first file is whole up to there: nothing of the six seconds
     // on air is missing but what the encoder had not yet been given.
-    let whole = "complete up to where the output stopped by itself";
+    let whole = "complete up to where the output stopped unexpectedly";
     an_encoder_stops_mid_show("ended", "TERM", ("complete", whole), 5.0);
 }
 

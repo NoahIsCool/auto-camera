@@ -354,8 +354,9 @@ pub struct OutputSummary {
     /// stream key redacted); `null` without one.
     pub restart_error: Option<String>,
     /// The files the run's recording is in, oldest first, each with how
-    /// it ended: one file, and one more for each restart whose encoder
-    /// came up. A file that turned out empty is not among them.
+    /// it ended: one file, and one more for each restart that recorded.
+    /// A file that held nothing is not among them, and between two of
+    /// them lies the time the output was down, which is in neither.
     pub recordings: Vec<RecordingSummary>,
     /// The stream, when the session streamed.
     pub stream: Option<StreamSummary>,
@@ -367,14 +368,14 @@ pub struct RecordingSummary {
     /// The file.
     pub path: PathBuf,
     /// How it ended, in a word: `complete`; `cut` (it lacks the end a
-    /// finished recording has); `given_up` (the recording stopped during
-    /// the run, as when the disk fills); `unchecked` (nobody could read
-    /// its end); `empty` (it holds nothing, and could not be removed).
-    /// A run that did not wait for the file's end says `open` or, of a
-    /// file whose encoder had stopped by itself, `checking`.
+    /// finished recording has); `given_up` (ffmpeg gave the recording
+    /// up, during the run or as it finished, as when the disk fills);
+    /// `unchecked` (nobody read its end: its drive did not answer, or
+    /// the engine was done waiting for the finish).
     pub end: &'static str,
     /// The output stopped by itself while this file was written: the
-    /// file stops there, and not where the run stopped the output.
+    /// file stops there, and not where the run stopped the output. Not
+    /// said of a file whose recording had stopped before that.
     pub interrupted: bool,
     /// How it ended in words, as the window and the log say it.
     pub words: String,

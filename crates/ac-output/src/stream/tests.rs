@@ -267,7 +267,7 @@ fn the_recordings_fifo_does_not_speak_for_the_connection() {
     assert_eq!(
         RECORDING_UNOPENED
             .lines()
-            .filter_map(|l| crate::recording::failure(&LogLine::parse(l), 0))
+            .filter_map(|l| crate::recording::failure(&LogLine::parse(l), 0, None))
             .collect::<Vec<_>>(),
         ["the recording's folder is missing"]
     );

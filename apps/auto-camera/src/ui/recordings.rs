@@ -12,14 +12,24 @@
 //!
 //! The list is shown only when it tells something the card does not say
 //! already ([`worth_listing`]): one file that the operator's Stop ended
-//! is covered by the state and its note. It stays after the show, until
-//! the next Start, since that is when the files are collected.
+//! is covered by the state and its note, and one whose recording was
+//! lost in mid-show by the card's word of that. It stays after the
+//! show, since that is when the files are collected, until the engine
+//! begins a new list at the next Start ([`ac_engine::output::parts`]),
+//! or until the engine itself is started anew: an Apply in Sources or
+//! Settings begins with an output that has had no show. The log keeps
+//! its line for each file either way.
+//!
+//! Several files never join: between two of them lies the time the
+//! output was down, of which nothing is recorded. The heading says so,
+//! since "its last moments may be missing" speaks of the first file's
+//! end alone.
 //!
 //! An output that keeps failing can leave dozens of files, and the card
 //! is small. Past [`MAX_ROWS`] the oldest are counted in one line, which
-//! also says how many of them need a look; the log has a line for every
-//! file. One file more than fits is shown rather than counted: its line
-//! takes the room the count would.
+//! also says how many of them need a look, and sends the operator to
+//! the log for their names. One file more than fits is shown rather
+//! than counted: its line takes the room the count would.
 //!
 //! # Invariants
 //!
@@ -27,7 +37,7 @@
 //! * Every file of a list that is shown has a line of its own or is
 //!   counted, and a count that holds a doubtful file is itself doubtful.
 //! * A line is amber when a file it tells of needs a look
-//!   ([`ac_engine::PartEnd::is_doubtful`]), and only then.
+//!   ([`RecordingPart::is_doubtful`]), and only then.
 
 use std::path::PathBuf;
 
@@ -53,18 +63,28 @@ pub struct Line {
     pub path: Option<PathBuf>,
 }
 
+/// The line above the files of a show that is in `files` of them: how
+/// many there are, and that they do not join.
+fn heading(files: usize) -> Line {
+    let gaps = if files == 2 { "a gap" } else { "gaps" };
+    Line {
+        text: format!("Recorded in {files} files, with {gaps} between them:"),
+        doubtful: false,
+        path: None,
+    }
+}
+
 /// The line that counts `files` earlier files, `doubtful` of which need
-/// a look.
+/// a look. Their names are in the log, whether they need one or not:
+/// they are files to collect all the same.
 fn counted(files: usize, doubtful: usize) -> Line {
-    let text = match doubtful {
-        0 => format!("{files} earlier files"),
-        n if n == files => {
-            format!("{files} earlier files, all of them to look at: the log names each")
-        }
-        n => format!("{files} earlier files, {n} of them to look at: the log names each"),
+    let look = match doubtful {
+        0 => String::new(),
+        n if n == files => ", all of them to look at".to_owned(),
+        n => format!(", {n} of them to look at"),
     };
     Line {
-        text,
+        text: format!("{files} earlier files{look}: the log names each"),
         doubtful: doubtful > 0,
         path: None,
     }
@@ -78,11 +98,7 @@ pub fn lines(parts: &[RecordingPart]) -> Vec<Line> {
     }
     let mut lines = Vec::new();
     if parts.len() > 1 {
-        lines.push(Line {
-            text: format!("Recorded in {} files:", parts.len()),
-            doubtful: false,
-            path: None,
-        });
+        lines.push(heading(parts.len()));
     }
     let earlier = match parts.len() - parts.len().min(MAX_ROWS) {
         // Its own line takes no more room than a count of one.
@@ -91,12 +107,12 @@ pub fn lines(parts: &[RecordingPart]) -> Vec<Line> {
     };
     let (earlier, shown) = parts.split_at(earlier);
     if !earlier.is_empty() {
-        let doubtful = earlier.iter().filter(|p| p.end.is_doubtful()).count();
+        let doubtful = earlier.iter().filter(|p| p.is_doubtful()).count();
         lines.push(counted(earlier.len(), doubtful));
     }
     lines.extend(shown.iter().map(|part| Line {
         text: part.in_words(),
-        doubtful: part.end.is_doubtful(),
+        doubtful: part.is_doubtful(),
         path: Some(part.path.clone()),
     }));
     lines

@@ -2,14 +2,15 @@
 //!
 //! # Theory
 //!
-//! A show is in one recording only while its output never stops by
-//! itself. Each time the encoder is started again (`restart`) the
+//! A show is in one recording only while its output never stops
+//! unexpectedly. Each time the encoder is started again (`restart`) the
 //! recording takes a new file beside the one before (`show-2.mp4`,
 //! [`ac_output::record_path`]). At the end the show is in as many files
 //! as it had sessions that recorded, and every file but the last stops
 //! where its encoder stopped: as a rule without the index a finished
 //! recording ends with, and short of its last moments
-//! ([`ac_output::recording_end`]).
+//! ([`ac_output::recording_end`]). Between two files lies the time the
+//! output was down, of which there is no recording at all.
 //!
 //! The operator has to learn both things, that there is more than one
 //! file and how each ended, and the rest of the view tells neither. It
@@ -28,22 +29,32 @@
 //! ends as the encoder read it once ffmpeg was gone, and with who ended
 //! the session: the operator's Stop or the engine's shutdown
 //! ([`PartEnd::Stopped`]), or the output itself
-//! ([`PartEnd::Interrupted`]). The list is the show's: the operator's
-//! Start begins a new one, a restart adds to it, and it is kept after
-//! the show, as the last statistics are.
+//! ([`PartEnd::Interrupted`]). The list is the show's: a restart adds to
+//! it, it is kept after the show, as the last statistics are, and the
+//! operator's Start begins a new one.
 //!
 //! An encoder that stopped by itself is found by the controller before
 //! its finish has read the file, as a rule a tick before and by seconds
 //! when the file's drive hangs. For that time the part is neither
 //! written nor known ([`PartEnd::Checking`]): the output may already be
 //! running again in the next file, and two files would read as being
-//! written.
+//! written. A Start that comes in that time keeps such a part on the
+//! new show's list: what became of the file is still owed to the
+//! operator, and the list is the one place that tells it.
 //!
-//! A file that turned out empty is no part of the show: the encoder
+//! Beside a stream a recording can stop while its session goes on:
+//! ffmpeg gives the file up when it cannot write it, and streams on.
+//! The part of such a file stays as it is, written by a session that
+//! runs, and carries the reason ([`RecordingPart::lost`]): from then on
+//! it reads as stopped in mid-show, whatever becomes of the session
+//! later.
+//!
+//! A file that holds nothing is no part of the show: the encoder
 //! removes it ([`ac_output::recording_end::settle_within`]), and its
-//! part is taken out of the list.
+//! part is taken out of the list. That is a session that was given no
+//! frame, and a recording that was given up before its first byte.
 //!
-//! What is said of a part ([`PartEnd::in_words`]) is said of a named
+//! What is said of a part ([`RecordingPart::how`]) is said of a named
 //! file, in a few words that can stand beside its name in a list or in a
 //! line of the log. The words of a part the operator's Stop ended repeat
 //! what the session's own end says (`ending`); they are there so that a
@@ -52,30 +63,50 @@
 //! # Invariants
 //!
 //! * A part is listed from the moment its session's encoder is up until
-//!   the operator's next Start, unless its file turned out empty.
-//! * A part is closed once, by the finish of its own session. A result
-//!   for a session of an earlier show finds no part and changes nothing.
+//!   the operator's next Start, unless its file holds nothing; one whose
+//!   end is still awaited at that Start is listed until the Start after.
+//! * A part is closed once: by the finish of its own session, or, when
+//!   that finish cannot be started or has not reported by the end of a
+//!   shutdown, without a reading. A result for a session of an earlier
+//!   show whose part is gone changes nothing.
 //! * A part only moves on: from open to being checked or closed, from
-//!   being checked to closed.
+//!   being checked to closed. One that was being checked closes as
+//!   interrupted, whoever asked for its finish.
 //! * After [`Parts::give_up`], which a shutdown ends with, every part
 //!   is closed.
-//! * [`PartEnd::in_words`] says "complete" only of a file the encoder
-//!   read as complete.
+//! * [`RecordingPart::how`] says "complete" only of a file the encoder
+//!   read as complete, and never of one whose recording stopped in
+//!   mid-show.
 //! * Nothing here reads a file or a clock: the ends are the encoder's.
+//!
+//! # Limits
+//!
+//! The list names a file the encoder could not vouch for as it names any
+//! other, and three such files may be gone by the time the operator
+//! looks: one whose check the drive did not answer in time and which
+//! then proved empty, and an empty one whose finish failed or could not
+//! be started (the encoder removes an empty file whenever it lets go of
+//! it). Their lines say that the file could not be checked.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ac_output::RecordingEnd;
 
-/// What is said of a file whose end nobody could read.
-const UNCHECKED: &str = "could not be checked: play its end to see whether it is all there";
+/// Where an interrupted file stops.
+const THERE: &str = "where the output stopped unexpectedly";
+
+/// What may be missing from a file that stops there.
+const LAST_MOMENTS: &str = "its last moments may be missing";
+
+/// What to do about a file the operator's Stop ended and nobody read.
+const PLAY: &str = "play its end to see whether it is all there";
 
 /// How one file of a show's recording ended; see the module docs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartEnd {
-    /// The file is being written: its session runs, or is being stopped
-    /// and ffmpeg is writing the file's end.
+    /// The file's session runs, or is being stopped and ffmpeg is
+    /// writing the file's end.
     Open,
     /// The output stopped by itself while the file was written, and the
     /// finish that reads how the file ends has not reported yet.
@@ -91,57 +122,10 @@ pub enum PartEnd {
 }
 
 impl PartEnd {
-    /// This end in a few words that follow the file's name; see the
-    /// module docs.
-    pub fn in_words(&self) -> String {
-        let (end, by_itself) = match self {
-            Self::Open => return "being written".to_owned(),
-            Self::Checking => return "being checked".to_owned(),
-            Self::Stopped(end) => (end, false),
-            Self::Interrupted(end) => (end, true),
-        };
-        match (end, by_itself) {
-            (Some(RecordingEnd::Complete), false) => "complete".to_owned(),
-            (Some(RecordingEnd::Complete), true) => {
-                "complete up to where the output stopped by itself".to_owned()
-            }
-            (Some(RecordingEnd::Cut), false) => "not finished: its end may be missing".to_owned(),
-            (Some(RecordingEnd::Cut), true) => {
-                "stops where the output stopped by itself: its last moments may be missing"
-                    .to_owned()
-            }
-            (Some(RecordingEnd::GivenUp(why)), _) => format!("stopped during the show ({why})"),
-            (Some(RecordingEnd::Unknown(why)), _) => {
-                format!("could not be checked ({why}): play its end to see whether it is all there")
-            }
-            // An empty file is removed and its part taken out; one that
-            // could not be removed holds nothing all the same.
-            (Some(RecordingEnd::Empty), _) => "nothing was recorded".to_owned(),
-            (None, _) => UNCHECKED.to_owned(),
-        }
-    }
-
     /// True once the finish of the file's session has reported, or will
     /// not any more: what the end says is final.
     pub fn is_closed(&self) -> bool {
         matches!(self, Self::Stopped(_) | Self::Interrupted(_))
-    }
-
-    /// True when the operator should look at the file: it is closed and
-    /// was not read as complete.
-    pub fn is_doubtful(&self) -> bool {
-        self.is_closed()
-            && !matches!(
-                self,
-                Self::Stopped(Some(RecordingEnd::Complete))
-                    | Self::Interrupted(Some(RecordingEnd::Complete))
-            )
-    }
-
-    /// True for a file that stops where the output stopped by itself,
-    /// also while its end is still being read.
-    pub fn is_interrupted(&self) -> bool {
-        matches!(self, Self::Checking | Self::Interrupted(_))
     }
 }
 
@@ -152,6 +136,9 @@ pub struct RecordingPart {
     pub path: PathBuf,
     /// How it ended, once it has.
     pub end: PartEnd,
+    /// Why the recording stopped while its session went on with the
+    /// stream, if it did: the file holds the show up to then.
+    pub lost: Option<String>,
 }
 
 impl RecordingPart {
@@ -164,9 +151,66 @@ impl RecordingPart {
         )
     }
 
+    /// How the file ended, or what is known of it so far, in a few words
+    /// that follow its name; see the module docs.
+    pub fn how(&self) -> String {
+        if let Some(why) = &self.lost {
+            return format!("stopped during the show ({why})");
+        }
+        let (end, interrupted) = match &self.end {
+            PartEnd::Open => return "being written".to_owned(),
+            PartEnd::Checking => return "being checked".to_owned(),
+            PartEnd::Stopped(end) => (end, false),
+            PartEnd::Interrupted(end) => (end, true),
+        };
+        match (end, interrupted) {
+            (Some(RecordingEnd::Complete), false) => "complete".to_owned(),
+            (Some(RecordingEnd::Complete), true) => format!("complete up to {THERE}"),
+            (Some(RecordingEnd::Cut), false) => "not finished: its end may be missing".to_owned(),
+            (Some(RecordingEnd::Cut), true) => format!("stops {THERE}: {LAST_MOMENTS}"),
+            // Given up as ffmpeg finished it, of which nobody was told
+            // while the session ran.
+            (Some(RecordingEnd::GivenUp(why)), false) => {
+                format!("could not be finished ({why}): its end may be missing")
+            }
+            // Given up and then gone, within one look of the engine.
+            (Some(RecordingEnd::GivenUp(why)), true) => {
+                format!("stopped during the show ({why})")
+            }
+            (Some(RecordingEnd::Unknown(why)), false) => {
+                format!("could not be checked ({why}): {PLAY}")
+            }
+            (Some(RecordingEnd::Unknown(why)), true) => {
+                format!("stops {THERE} and could not be checked ({why}): {LAST_MOMENTS}")
+            }
+            (None, false) => format!("could not be checked: {PLAY}"),
+            (None, true) => format!("stops {THERE} and could not be checked: {LAST_MOMENTS}"),
+            // Neither is ever listed ([`Parts::close`]); the words are
+            // here so that every end has some.
+            (Some(RecordingEnd::Empty), _) => "nothing was recorded".to_owned(),
+            (Some(RecordingEnd::NeverBegun(why)), _) => format!("nothing was recorded ({why})"),
+        }
+    }
+
     /// The part in one line: the file's name and how it ended.
     pub fn in_words(&self) -> String {
-        format!("{}: {}", self.name(), self.end.in_words())
+        format!("{}: {}", self.name(), self.how())
+    }
+
+    /// True when the operator should look at the file: its recording
+    /// stopped in mid-show, or it is closed and was not read as
+    /// complete.
+    pub fn is_doubtful(&self) -> bool {
+        let whole = Some(RecordingEnd::Complete);
+        self.lost.is_some()
+            || matches!(&self.end, PartEnd::Stopped(end) | PartEnd::Interrupted(end) if *end != whole)
+    }
+
+    /// True for a file that stops where the output stopped by itself,
+    /// also while its end is still being read. A file whose recording
+    /// had stopped before that stops there instead.
+    pub fn is_interrupted(&self) -> bool {
+        self.lost.is_none() && matches!(self.end, PartEnd::Checking | PartEnd::Interrupted(_))
     }
 }
 
@@ -174,7 +218,22 @@ impl RecordingPart {
 /// the newest session does not: the show is in more than one file, or a
 /// file stops where the output stopped by itself.
 pub fn worth_listing(parts: &[RecordingPart]) -> bool {
-    parts.len() > 1 || parts.iter().any(|part| part.end.is_interrupted())
+    parts.len() > 1 || parts.iter().any(RecordingPart::is_interrupted)
+}
+
+/// `parts` as they read once nothing will report any more and nobody
+/// stopped the output: every part that is not closed is closed as
+/// interrupted, without a reading. It is what the last snapshot of an
+/// engine carries whose thread died with the list in it.
+pub fn abandoned(parts: &[RecordingPart]) -> Arc<[RecordingPart]> {
+    let close = |part: &RecordingPart| {
+        let mut part = part.clone();
+        if !part.end.is_closed() {
+            part.end = PartEnd::Interrupted(None);
+        }
+        part
+    };
+    parts.iter().map(close).collect()
 }
 
 /// Who ended the session whose finish closes a part.
@@ -197,9 +256,10 @@ pub(super) struct Parts {
 }
 
 impl Parts {
-    /// Begins the list of a new show.
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
+    /// The operator's Start begins a show, and its list. A part whose
+    /// end is still awaited stays on it (see the module docs).
+    pub(super) fn begin_show(&mut self) {
+        self.entries.retain(|(_, part)| !part.end.is_closed());
         self.relist();
     }
 
@@ -208,9 +268,24 @@ impl Parts {
         let part = RecordingPart {
             path: path.to_path_buf(),
             end: PartEnd::Open,
+            lost: None,
         };
         self.entries.push((session, part));
         self.relist();
+    }
+
+    /// The recording of `session` stopped, for the reason `why`, while
+    /// its encoder goes on with the stream. Changes nothing for a
+    /// session without an open part, and nothing a second time.
+    pub(super) fn lost(&mut self, session: u64, why: &str) {
+        let open = self
+            .entries
+            .iter_mut()
+            .find(|(of, part)| *of == session && part.end == PartEnd::Open && part.lost.is_none());
+        if let Some((_, part)) = open {
+            part.lost = Some(why.to_owned());
+            self.relist();
+        }
     }
 
     /// The encoder of `session` was found to have stopped by itself:
@@ -229,8 +304,10 @@ impl Parts {
 
     /// The finish of the encoder of `session` reported: its file ends as
     /// `end` says (`None`: the finish read nothing), and `by` ended the
-    /// session. A file that is empty is no part of the show. Changes
-    /// nothing for a session without a part that is not closed yet.
+    /// session. A part that was being checked had stopped by itself,
+    /// whatever `by` says. A file that holds nothing is no part of the
+    /// show. Changes nothing for a session without a part that is not
+    /// closed yet.
     pub(super) fn close(&mut self, session: u64, end: Option<RecordingEnd>, by: EndedBy) {
         let Some(at) = self
             .entries
@@ -239,12 +316,13 @@ impl Parts {
         else {
             return;
         };
-        if end == Some(RecordingEnd::Empty) {
+        let nothing = matches!(end, Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_)));
+        if nothing {
             self.entries.remove(at);
         } else if let Some((_, part)) = self.entries.get_mut(at) {
-            part.end = match by {
-                EndedBy::Stop => PartEnd::Stopped(end),
-                EndedBy::Itself => PartEnd::Interrupted(end),
+            part.end = match (by, &part.end) {
+                (EndedBy::Stop, PartEnd::Open) => PartEnd::Stopped(end),
+                _ => PartEnd::Interrupted(end),
             };
         }
         self.relist();
@@ -270,6 +348,12 @@ impl Parts {
         if changed {
             self.relist();
         }
+    }
+
+    /// True when the list holds a file beside that of `session`: the
+    /// show is in more than the one file `session` wrote.
+    pub(super) fn has_others(&self, session: u64) -> bool {
+        self.entries.iter().any(|(of, _)| *of != session)
     }
 
     /// The parts, for the view.

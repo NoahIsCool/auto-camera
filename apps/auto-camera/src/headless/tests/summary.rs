@@ -246,14 +246,15 @@ fn a_finish_that_had_to_stop_ffmpeg_is_in_the_summary_of_a_run_that_is_ok() {
 fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
     use ac_engine::{PartEnd, RecordingPart};
     use ac_output::RecordingEnd as End;
-    let summary = |ends: &[PartEnd]| {
-        let parts = ends.iter().enumerate().map(|(n, end)| RecordingPart {
-            path: format!("/rec/program-{n}.mp4").into(),
-            end: end.clone(),
-        });
+    let file = |n: usize, end: &PartEnd| RecordingPart {
+        path: format!("/rec/program-{n}.mp4").into(),
+        end: end.clone(),
+        lost: None,
+    };
+    let summary_of = |parts: Vec<RecordingPart>| {
         let mut snap = (*preparing_snapshot()).clone();
         snap.output = OutputView {
-            recordings: parts.collect(),
+            recordings: parts.into(),
             ..streaming(OutputState::Finished, None)
         };
         let sampler = Sampler::default();
@@ -274,6 +275,10 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
         );
         serde_json::to_value(&s).unwrap()["output"]["recordings"].clone()
     };
+    let summary = |ends: &[PartEnd]| {
+        let parts = ends.iter().enumerate().map(|(n, end)| file(n, end));
+        summary_of(parts.collect())
+    };
     // A run that recorded nothing lists nothing.
     assert_eq!(summary(&[]), serde_json::json!([]));
     // A run whose output was started again: the file the encoder left
@@ -289,7 +294,7 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
                 "path": "/rec/program-0.mp4",
                 "end": "cut",
                 "interrupted": true,
-                "words": "stops where the output stopped by itself: its last moments may be missing",
+                "words": "stops where the output stopped unexpectedly: its last moments may be missing",
             },
             {
                 "path": "/rec/program-1.mp4",
@@ -313,6 +318,7 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
         PartEnd::Interrupted(None),
         PartEnd::Stopped(None),
         PartEnd::Stopped(Some(End::Empty)),
+        PartEnd::Interrupted(Some(End::NeverBegun("the disk is full".into()))),
     ]);
     let read = |key: &str| -> Vec<serde_json::Value> {
         let files = v.as_array().unwrap();
@@ -321,8 +327,8 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
     assert_eq!(
         read("end"),
         [
-            "open",
-            "checking",
+            "unchecked",
+            "unchecked",
             "complete",
             "cut",
             "given_up",
@@ -331,18 +337,47 @@ fn every_file_of_the_recording_is_in_the_summary_with_how_it_ended() {
             "unchecked",
             "unchecked",
             "empty",
+            "empty",
         ]
     );
     assert_eq!(
         read("interrupted"),
         [
-            false, true, true, false, false, true, false, true, false, false
+            false, true, true, false, false, true, false, true, false, false, true
         ]
     );
     assert_eq!(
         read("words")[4],
+        "could not be finished (the disk is full): its end may be missing"
+    );
+    assert_eq!(
+        read("words")[5],
         "stopped during the show (the disk is full)"
     );
+    // A recording that stopped in mid-show is given up from then on,
+    // whatever became of its session, and does not stop where the
+    // output did.
+    let lost = |end: PartEnd| RecordingPart {
+        lost: Some("the disk is full".into()),
+        ..file(0, &end)
+    };
+    let v = summary_of(vec![
+        lost(PartEnd::Stopped(Some(full()))),
+        lost(PartEnd::Interrupted(Some(full()))),
+        lost(PartEnd::Interrupted(None)),
+        lost(PartEnd::Open),
+    ]);
+    for file in v.as_array().unwrap() {
+        assert_eq!(
+            *file,
+            serde_json::json!({
+                "path": "/rec/program-0.mp4",
+                "end": "given_up",
+                "interrupted": false,
+                "words": "stopped during the show (the disk is full)",
+            })
+        );
+    }
 }
 
 #[test]

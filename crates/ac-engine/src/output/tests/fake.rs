@@ -18,7 +18,9 @@
 //! and leaves a process behind that says nothing and keeps the run's
 //! stderr open until the test releases it (or the stand-in is dropped),
 //! so that the end of its log never comes. Otherwise it writes `run <n>` into
-//! the recording the tee names, so that every run leaves a file of its own,
+//! the recording the tee names, so that every run leaves a file of its own
+//! (with a `dry` file it writes nothing to the recording, at its start or
+//! at its end, as an ffmpeg whose disk is full from the first byte),
 //! prints the `stderr` file if the test wrote one, and then reads its input
 //! away until either the input ends (a finish: it takes the time the
 //! `flush` file names, if any, ends the recording as ffmpeg ends one,
@@ -70,6 +72,7 @@ if [ -e "$dir/late" ]; then (sleep 0.3; cat "$dir/late" >&2) & exit 234; fi
 if [ -e "$dir/held" ]; then sleep 60 & echo "$!" > "$dir/holder"; exit 234; fi
 for last; do :; done
 file=$(printf '%s' "$last" | sed -n "s/^'\[[^]]*\]file:\([^']*\)'.*/\1/p")
+[ -e "$dir/dry" ] && file=""
 [ -n "$file" ] && echo "run $n" > "$file"
 [ -e "$dir/stderr" ] && cat "$dir/stderr" >&2
 exec 3<&0
@@ -255,6 +258,17 @@ impl FakeFfmpeg {
             .arg(self.dir.join("ffmpeg"))
             .output()
             .is_ok_and(|out| out.status.success())
+    }
+
+    /// Makes every later run write nothing to its recording (`true`),
+    /// or write it again (`false`).
+    pub(crate) fn write_nothing(&self, dry: bool) {
+        let file = self.dir.join("dry");
+        if dry {
+            std::fs::write(file, b"").unwrap();
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     /// Makes every later run print `lines` on its stderr first.

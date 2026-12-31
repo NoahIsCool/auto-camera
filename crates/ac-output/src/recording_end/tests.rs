@@ -377,10 +377,13 @@ fn a_recording_ffmpeg_gave_up_is_not_read_and_keeps_what_it_holds() {
     let held = scratch.file("half.mp4", &whole());
     assert_eq!(settle_within(&held, gave_up(), END_CHECK_LIMIT), end);
     assert_eq!(std::fs::read(&held).unwrap(), whole());
-    // Given up before its first byte: the name is given back.
+    // Given up before its first byte: the name is given back, and the
+    // end says that no file is left to look at.
     let empty = scratch.file("empty.mp4", &[]);
-    assert_eq!(settle_within(&empty, gave_up(), END_CHECK_LIMIT), end);
+    let never = RecordingEnd::NeverBegun("the disk is full".into());
+    assert_eq!(settle_within(&empty, gave_up(), END_CHECK_LIMIT), never);
     assert!(!empty.exists(), "the empty file stayed");
+    assert_eq!(never.in_words(), "nothing was recorded (the disk is full)");
     // Nothing there at all: the reason stands, and nothing is made.
     let missing = scratch.0.join("never-there.mp4");
     assert_eq!(settle_within(&missing, gave_up(), END_CHECK_LIMIT), end);

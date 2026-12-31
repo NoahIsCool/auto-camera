@@ -429,8 +429,8 @@ pub struct OutputView {
     pub finish_note: Option<String>,
     /// The files the show's recording is in so far, oldest first, each
     /// with how it ended: more than one when the output stopped by
-    /// itself and was started again ([`crate::output::parts`]). Kept
-    /// after the show, until the operator's next Start.
+    /// itself and was started again. Kept after the show; what begins
+    /// a new list is said in [`crate::output::parts`].
     pub recordings: Arc<[RecordingPart]>,
     /// The automatic restart under way: set when an output that had been
     /// running stops by itself, while the engine waits to start it again

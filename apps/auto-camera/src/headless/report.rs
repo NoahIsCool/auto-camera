@@ -281,24 +281,29 @@ pub(super) fn summarize(
 }
 
 /// One file of the recording in the summary: its end in a word
-/// ([`RecordingSummary::end`]) and in the engine's words.
+/// ([`RecordingSummary::end`]) and in the engine's words. Every end has
+/// a word, also those the list of an engine that has shut down never
+/// holds: a file still written or checked reads as unchecked, and one
+/// that held nothing as empty.
 fn recording_summary(part: &RecordingPart) -> RecordingSummary {
     let end = match &part.end {
-        PartEnd::Open => "open",
-        PartEnd::Checking => "checking",
+        // The recording stopped in mid-show, whatever its session's
+        // end reads.
+        _ if part.lost.is_some() => "given_up",
+        PartEnd::Open | PartEnd::Checking => "unchecked",
         PartEnd::Stopped(read) | PartEnd::Interrupted(read) => match read {
             Some(RecordingEnd::Complete) => "complete",
             Some(RecordingEnd::Cut) => "cut",
             Some(RecordingEnd::GivenUp(_)) => "given_up",
-            Some(RecordingEnd::Empty) => "empty",
+            Some(RecordingEnd::Empty | RecordingEnd::NeverBegun(_)) => "empty",
             Some(RecordingEnd::Unknown(_)) | None => "unchecked",
         },
     };
     RecordingSummary {
         path: part.path.clone(),
         end,
-        interrupted: part.end.is_interrupted(),
-        words: part.end.in_words(),
+        interrupted: part.is_interrupted(),
+        words: part.how(),
     }
 }
 

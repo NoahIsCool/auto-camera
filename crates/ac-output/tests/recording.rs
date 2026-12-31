@@ -229,9 +229,16 @@ fn a_recording_that_fails_beside_a_stream_is_given_up_and_the_stream_goes_on() {
     let (frames, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
     assert_kept_up(&begun, &done, frames, late_since);
-    // What was written before the failure is still there.
+    // What was written before the failure is still there, and the
+    // finish says that the file ends at the failure.
     let written = std::fs::metadata(&path).unwrap().len();
     assert!(written > 0 && written <= LIMIT_BYTES, "{written} bytes");
+    let why = "the file reached the largest size this disk allows".to_owned();
+    assert_eq!(
+        done.recording_end,
+        Some(RecordingEnd::GivenUp(why)),
+        "{done:?}"
+    );
     drop(receiver);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -288,8 +295,15 @@ fn a_recording_that_cannot_start_beside_a_stream_is_given_up_and_leaves_no_file(
     let (frames, late_since) = (feed.frames, feed.late - late_before);
     let done = enc.finish().unwrap();
     assert_kept_up(&failed, &done, frames, late_since);
-    // The empty file that took the name is not left behind.
+    // The empty file that took the name is not left behind, and the
+    // finish says so: nobody is sent to look for it.
     assert!(!path.exists(), "{:?}", std::fs::metadata(&path));
+    let never = "the file reached the largest size this disk allows".to_owned();
+    assert_eq!(
+        done.recording_end,
+        Some(RecordingEnd::NeverBegun(never)),
+        "{done:?}"
+    );
     drop(receiver);
     std::fs::remove_dir_all(dir).unwrap();
 }

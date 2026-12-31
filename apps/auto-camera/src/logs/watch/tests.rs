@@ -224,8 +224,9 @@ fn each_file_of_the_recording_is_in_the_log_with_how_it_ended() {
     let part = |name: &str, end| RecordingPart {
         path: PathBuf::from("/rec").join(name),
         end,
+        lost: None,
     };
-    let cut = "recording /rec/show.mp4: stops where the output stopped by itself: its last \
+    let cut = "recording /rec/show.mp4: stops where the output stopped unexpectedly: its last \
                moments may be missing";
     let mut w = Watcher::default();
     let mut snap = fixtures::snapshot();
