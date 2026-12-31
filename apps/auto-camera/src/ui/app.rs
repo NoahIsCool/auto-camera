@@ -48,12 +48,18 @@
 //! the window the same way, without asking. Shutting down waits for the
 //! engine, for up to half a minute when a part of it hangs, so the shell
 //! does it behind a notice once the console has let a close request
-//! through ([`OperatorApp::take_closing`], [`super::shell`]).
+//! through ([`OperatorApp::take_closing`], [`super::shell`]). A shutdown
+//! says how the output ended when the operator has not had that in
+//! front of them ([`super::farewell`]; every frame tells its witness
+//! what it shows, and whether the window is the one in front): on
+//! stderr, and to its caller, which is how a window that the operator
+//! closed can say it before it goes.
 
 mod watchdog;
 
 use std::time::{Duration, Instant};
 
+use ac_engine::runtime::SHUTDOWN_TIMEOUT;
 use ac_engine::{
     CommandReply, Engine, EngineCommand, EngineHandle, PendingReply, Show, StudioConfig,
 };
@@ -61,6 +67,7 @@ use eframe::egui;
 
 use super::close_guard;
 use super::console::{Console, Typed};
+use super::farewell::{self, Farewell, Witness};
 use super::notices::notice_for;
 use super::save::ShowSaver;
 use crate::awake::{self, SessionNotes};
@@ -122,6 +129,15 @@ pub struct OperatorApp {
     /// How long [`Self::export`] waits for the show: [`EXPORT_WAIT`]; tests
     /// of an engine that does not answer wait less.
     export_wait: Duration,
+    /// What the frames showed of the output's end, for the farewell.
+    witness: Witness,
+    /// Where a farewell goes whose words the log has already
+    /// ([`Self::shutdown`]): stderr; tests collect them.
+    stderr: Box<dyn FnMut(&str)>,
+    /// How long [`Self::shutdown`] waits for the engine:
+    /// [`SHUTDOWN_TIMEOUT`]; tests of an engine that does not stop wait
+    /// less.
+    shutdown_wait: Duration,
 }
 
 impl std::fmt::Debug for OperatorApp {
@@ -149,6 +165,9 @@ impl OperatorApp {
             watchdog: Watchdog::default(),
             now: Box::new(Instant::now),
             export_wait: EXPORT_WAIT,
+            witness: Witness::default(),
+            stderr: Box::new(|line| eprintln!("auto-camera: {line}")),
+            shutdown_wait: SHUTDOWN_TIMEOUT,
         }
     }
 
@@ -241,6 +260,13 @@ impl OperatorApp {
         self.export_wait = wait;
     }
 
+    /// Makes [`Self::shutdown`] wait `wait` for the engine, for tests of
+    /// an engine that does not stop.
+    #[cfg(test)]
+    pub fn wait_for_stop(&mut self, wait: Duration) {
+        self.shutdown_wait = wait;
+    }
+
     /// Whether the output has something to lose, as the engine's newest
     /// snapshot tells it ([`close_guard::output_live`]): what the shell
     /// asks before it opens a form that ends in a restart, and before it
@@ -315,14 +341,37 @@ impl OperatorApp {
         raised
     }
 
-    /// Stops the engine (idempotent).
-    pub fn shutdown(&mut self) {
-        if let Some(engine) = self.engine.take()
-            && let Err(e) = engine.shutdown()
-        {
-            eprintln!("auto-camera: engine shutdown: {e}");
-            tracing::error!("engine shutdown: {e}");
+    /// Stops the engine (idempotent). Returns how the output ended when
+    /// the operator has not had that in front of them ([`farewell::of`])
+    /// and prints it on stderr. The log has its own lines of an output
+    /// that ended, from its watcher; of one that had not ended when the
+    /// engine was given up it has these. `None` when no engine was left
+    /// to stop, and when there is nothing new to say of its output.
+    pub fn shutdown(&mut self) -> Option<Farewell> {
+        let engine = self.engine.take()?;
+        let before = self.handle.snapshot();
+        let (last, unstopped) = match engine.shutdown_within(self.shutdown_wait) {
+            Ok(report) => (report.final_snapshot, None),
+            Err(e) => {
+                eprintln!("auto-camera: engine shutdown: {e}");
+                tracing::error!("engine shutdown: {e}");
+                // Whatever the engine published last: its own last
+                // words when its thread died, how the output ended
+                // when it hangs behind that, and else what it showed
+                // when it stopped answering.
+                (self.handle.snapshot(), Some(e.to_string()))
+            }
+        };
+        let farewell = farewell::of(&before, &last, unstopped.as_deref(), &self.witness);
+        let said = farewell.as_ref();
+        let open = said.is_some_and(|said| said.open);
+        for line in said.map(Farewell::lines).unwrap_or_default() {
+            match open {
+                true => (self.log)(&line),
+                false => (self.stderr)(&line),
+            }
         }
+        farewell
     }
 
     /// Draws one frame into `ui`; asks the window to close once a
@@ -342,7 +391,8 @@ impl OperatorApp {
         if let Some(note) = self.awake.note(&snap.output.keep_awake) {
             (self.log)(&note);
         }
-        if let Some(change) = self.watchdog.observe(snap.tick, snap.running, (self.now)()) {
+        let now = (self.now)();
+        if let Some(change) = self.watchdog.observe(snap.tick, snap.running, now) {
             (self.log)(&change.note());
         }
         if self.watchdog.stalled() {
@@ -352,6 +402,12 @@ impl OperatorApp {
         for command in self.console.frame(ui, &snap, raised, quitting) {
             self.post(command);
         }
+        // After the console: it knows what this frame had in sight. And
+        // only in the window that is in front: one that is not is drawn
+        // all the same, behind whatever the operator works in.
+        let in_front = ctx.input(|i| i.focused);
+        let on_screen = in_front && self.console.end_in_sight();
+        self.witness.frame(&snap, now, on_screen);
         ctx.request_repaint_after(REPAINT);
     }
 }

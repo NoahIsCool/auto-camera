@@ -87,6 +87,12 @@
 //! console says that it let one through ([`Console::take_closing`]): what
 //! closing then means for the engine is the app's and the shell's to
 //! arrange ([`super::shell`] shuts it down behind a notice first).
+//!
+//! What such a window owes its operator depends on what they can have
+//! read ([`super::farewell`]), so the console says of every frame
+//! whether what the Output panel says of the output's end was in sight
+//! in it ([`Console::end_in_sight`]): drawn within the side panel, which
+//! scrolls, and with no form over the console.
 
 use ac_core::ShotId;
 use ac_engine::{Alarms, EngineCommand, EngineSnapshot, PromptReader, StudioConfig};
@@ -167,6 +173,9 @@ pub struct Console {
     /// The guard let a close request through (taken by
     /// [`Self::take_closing`]).
     closing: bool,
+    /// The newest frame had what the Output panel says of the output's
+    /// end in sight ([`Self::end_in_sight`]).
+    end_in_sight: bool,
 }
 
 /// What the operator has typed into the console's forms and no engine
@@ -210,6 +219,7 @@ impl Console {
             locked: None,
             blocked: false,
             closing: false,
+            end_in_sight: false,
         }
     }
 
@@ -252,6 +262,14 @@ impl Console {
     #[cfg(test)]
     pub fn query_form(&mut self) -> &mut QueryForm {
         &mut self.query_form
+    }
+
+    /// Whether the newest frame had what the Output panel says of how
+    /// the output ended in sight: its state, the note of the finish and
+    /// the files, all within the side panel they scroll in, and no form
+    /// open over the console ([`Self::block`]).
+    pub fn end_in_sight(&self) -> bool {
+        self.end_in_sight
     }
 
     /// What the operator has typed into the forms; see [`Typed`].
@@ -403,9 +421,11 @@ impl Console {
                     commands.extend(theme::section(ui, "Subjects", |ui| {
                         panels::subjects(ui, snap)
                     }));
-                    commands.extend(theme::section(ui, "Output", |ui| {
+                    let (asked, in_sight) = theme::section(ui, "Output", |ui| {
                         panels::output(ui, snap, &mut self.output_form, &mut self.guard)
-                    }));
+                    });
+                    commands.extend(asked);
+                    self.end_in_sight = in_sight && !self.blocked;
                 });
             });
         let central = egui::Frame::central_panel(ui.style())

@@ -91,7 +91,8 @@ pub(super) enum Job {
     Apply(Change),
     /// Read what the launch asked for once more and start it.
     Retry,
-    /// Shut the engine down, after which the window closes.
+    /// Shut the engine down, after which the window closes, or stays up
+    /// on a card that says how the output ended ([`super::leaving`]).
     Close,
 }
 

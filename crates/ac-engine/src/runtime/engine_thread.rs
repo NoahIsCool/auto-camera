@@ -294,6 +294,10 @@ impl Runtime {
     /// Stops the output, the sidecar, the workers and the sources, in that
     /// order, and publishes the final snapshot.
     ///
+    /// How the output ended is published as soon as it has, in a
+    /// snapshot that still says `running`: whoever gives this thread up
+    /// while a later step hangs has it there, and so has the log.
+    ///
     /// The output goes first, because its stop is the one whose time
     /// nothing else may take: finishing the encoder is what makes the
     /// recording a file that plays, it can take up to
@@ -309,8 +313,10 @@ impl Runtime {
     /// joined at once instead of after a request deadline. The stopped
     /// service is kept, so the final snapshot carries its final status.
     fn shutdown(mut self) -> EngineReport {
-        // Before anything that can hang: the recording is finished.
+        // Before anything that can hang: the recording is finished, and
+        // every reader is told how.
         let mut joined = self.output.shutdown();
+        self.publish(true);
         if let Some(service) = &mut self.sidecar {
             // Ends the process (stdin closed, 2 s grace, kill, reap) and
             // joins the service thread.

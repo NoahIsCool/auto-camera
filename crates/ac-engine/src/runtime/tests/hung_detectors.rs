@@ -214,6 +214,41 @@ fn a_shutdown_finishes_the_recording_before_it_waits_for_hung_detectors() {
 }
 
 #[test]
+fn a_shutdown_says_how_the_output_ended_before_it_waits_for_hung_detectors() {
+    let Hung {
+        engine,
+        fake,
+        release,
+    } = recording_with_hung_detectors("hung-told", Arc::new(WallClock::new()));
+    let handle = engine.handle();
+    let stopper = std::thread::spawn(move || engine.shutdown());
+    // An engine that still runs, with an output that has ended: only the
+    // snapshot between the output's stop and the workers' reads so.
+    let ended = |s: &EngineSnapshot| s.running && s.output.state == OutputState::Finished;
+    let told = handle.wait_until(FINAL_WITHIN, ended);
+    let still_stopping = !stopper.is_finished();
+    drop(release);
+    let report = stopper
+        .join()
+        .expect("the stop does not panic")
+        .expect("the engine stops");
+
+    let told = told.expect("the output's end was published while the detectors hung");
+    assert!(still_stopping, "the detectors still hung when it was");
+    let files = &told.output.recordings;
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0].how(), "complete");
+    // Nothing of the output changed after it: the final snapshot says
+    // the same of it, of an engine that has stopped.
+    let last = &report.final_snapshot;
+    assert!(!last.running);
+    assert_eq!(last.output.state, told.output.state);
+    assert_eq!(last.output.recordings, told.output.recordings);
+    assert_eq!(last.output.finish_note, told.output.finish_note);
+    assert!(!fake.is_running(), "no ffmpeg is left");
+}
+
+#[test]
 fn an_engine_that_dies_finishes_the_recording_before_it_waits_for_hung_detectors() {
     let fuse = Arc::new(Fuse {
         origin: Instant::now(),

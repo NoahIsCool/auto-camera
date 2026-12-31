@@ -57,8 +57,9 @@
 //!   that of a run which has taken its name already.
 //! * The part of a session that was given no frame has no line: the
 //!   engine forgets it. Nor has any file a line of how it ended when
-//!   the app gave up waiting for an engine that would not stop: that
-//!   engine published no last list.
+//!   the app gave up waiting for an engine that hangs in front of its
+//!   output: that engine published no last list. (One that hangs behind
+//!   its output published it first, and has its lines.)
 
 use std::path::PathBuf;
 use std::sync::Arc;

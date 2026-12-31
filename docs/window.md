@@ -228,9 +228,28 @@ the engine anew. The log has a line for each listed file, with its
 folder, once how it ended is known, for a recording that stops in
 mid-show at that moment, and for each part that was not recorded (under
 the file's name where the log had named it as stopped in mid-show, and
-nothing was in it after all). When
-the app is quit during a show, the verdict and the list go to the log
-only.
+nothing was in it after all).
+
+A window that is closed during a show says how the output ended once the
+engine has finished it, unless the Output panel had already shown just
+that for five seconds, all of it in sight (the side panel scrolls, and
+can cut a list of files off) and with Auto Camera's window the one in
+front. After a clean finish it goes at once. After anything else (an
+output that failed, a finish with a note, a show in several files, a
+file that needs a look) it stays up on a card, "How the output ended",
+with the state, the note and the files as the Output panel gives them,
+and the folder they are in. Quit Auto Camera on the card lets the window
+go, and so does closing it once more. For its first second and a half
+the card answers neither, so that a key or a click made while the window
+was busy does not take it away unread. A quit key that is still held
+down does not close it however long it is held, only one pressed anew;
+and presses that follow each other by less than half a second are all
+held back, until one comes after a pause. A termination signal and the
+system's own Quit show no card. Nor does an engine that hangs before it
+has ended the output: that output ends once Auto Camera has quit, and
+stderr and the log say that how it ended is not known and name the files
+to play. The card's lines go to stderr too, and the log has its own line
+for the end of the session and for each file.
 
 ## During a transition
 

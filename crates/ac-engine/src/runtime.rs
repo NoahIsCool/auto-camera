@@ -52,7 +52,8 @@
 //! is held across I/O. [`Engine::shutdown`] (or dropping the [`Engine`])
 //! sends [`EngineCommand::Shutdown`]; the engine thread then, in this
 //! order, finishes the encoder (the recording is finalized; at most
-//! [`crate::output::SHUTDOWN_LIMIT`]), stops the sidecar (interrupting a
+//! [`crate::output::SHUTDOWN_LIMIT`]) and publishes a snapshot that says
+//! how the output ended, stops the sidecar (interrupting a
 //! pass or a load in progress, so the workers end at once; see
 //! [`crate::detectors`]; its final status stays readable for the final
 //! snapshot), stops and joins the workers (one after the other, each for
@@ -72,7 +73,12 @@
 //! [`EngineError::ShutdownTimedOut`] and detaches the thread, which keeps
 //! what it owns and finishes by itself if its call ever returns. The
 //! snapshots then still say `running`, since only the engine thread
-//! publishes them; the error is how the caller learns of it.
+//! publishes them; the error is how the caller learns of it. Of the
+//! output they say the truth all the same: its end, once the encoder
+//! was finished, which is the first step and has a snapshot of its own.
+//! Of a session that still reads as under way the thread had published
+//! no end when it was given up: it had not come to that step, though a
+//! Stop that was under way may have finished the encoder beside it.
 //!
 //! That limit is why the encoder is finished first. The steps add up: a
 //! studio whose detectors all hang in a pass waits five seconds for each,
@@ -478,6 +484,13 @@ impl Engine {
     /// module docs).
     pub fn shutdown(mut self) -> Result<EngineReport, EngineError> {
         self.stop_thread()
+    }
+
+    /// [`Engine::shutdown`], waiting at most `limit` for the thread: for
+    /// a caller with less time than [`SHUTDOWN_TIMEOUT`], and for tests
+    /// of what follows an engine that does not stop.
+    pub fn shutdown_within(mut self, limit: Duration) -> Result<EngineReport, EngineError> {
+        self.stop_thread_within(limit)
     }
 
     /// Sends shutdown (also when every handle is gone) and joins, for at

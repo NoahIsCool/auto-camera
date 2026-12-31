@@ -224,32 +224,82 @@ it gave up (`ac-output/src/recording.rs`), so a key that is an everyday word
 no longer blanks the app's own words; the filter leaves a mark that is
 already there whole.
 
-Left out, and next: a quit says nothing the operator sees. Closing the
-window, Cmd-Q, Ctrl-C and SIGTERM finish the output and put the verdict and
-the list of files in the log, and the window is gone; it should stay up with
-the result when that is not a plain finish. An Apply in Sources or Settings
-starts the engine anew, and the output's last state, note and list are gone
-from the window with the old one (the log keeps them): the shell should
-carry them over as it carries the mute. A Stop that finds its ffmpeg gone
-already reads "finished" with a note that begins "As it finished", as if the
-Stop had ended it; the list beside it says the file stops where the output
-stopped. A file listed as one that could not be checked is gone when it
-later proves empty, and while a session runs whose recording was given up,
-its file reads "stopped during the show" although it may hold nothing. A
-file whose end is read less than a poll of the log's watcher (250 ms) before
-the operator's next Start has no line in the log. A part that left no file
-and of which no loss was told while it ran has its log line without the name
-that the line of its start gave. A restart without its recording that is
-given no frame stays on the list all the same. A stream alone whose ffmpeg
-is killed during an outage still fails its session. The finish's limit of 8
-s is short for a stop in the first seconds of an outage (ffmpeg follows its
-first failed attempt with a second at once, ten seconds in all): that kill
-costs only the note, since the recording is finished first. After a second
-Ctrl-C nobody finishes or kills ffmpeg: it ends by itself when its inputs
-close (1.5 s as measured, recording complete); one stuck on a drive stays.
-And on a drive that reports a failed write only when the file is closed
-(some network shares) a recording can end with its index and still have lost
-data: neither ffmpeg nor the check waits for that.
+A window that the operator closes during a show says how the output ended
+(`ui/farewell.rs`, `ui/shell/leaving.rs`). The shutdown gives back what the
+engine's newest snapshot says of the output (the state, the finish's note,
+the files as the Output card lists them, the one file that the card would
+not list, and their folder) whenever the operator has not had that end in
+front of them: the shutdown itself ended the session, or the end had been on
+screen, unchanged, for less than five seconds in all
+(`ui/farewell/witness.rs`; a Stop followed by a quick close ends on either
+side of the shutdown by chance). Only time in which the window was drawn
+counts, between frames at most half a second apart, and only frames that had
+the Output panel's words of the end wholly in sight
+(`Console::end_in_sight`: not scrolled out of the side panel, no form over
+the console) in a window that had the keyboard (egui's `focused`). The last
+is there because the app repaints every 30 ms whatever lies over its window,
+and eframe stops drawing only a window that is minimized or that the system
+reports as wholly covered. A window in front that another program's floating
+window lies over, or that hangs half off its screen, still counts: the app
+cannot know. With the tests' studio the window as it opens (1440 by 900)
+cuts off a list of two files under a failed output, so that end is said
+again at the quit unless the operator scrolled to it. Every such farewell
+goes to stderr. When it is anything but a clean finish (the output failed, a
+note, a show in more than one part, a file that needs a look), the window
+stays up on a card with it. The card settles for a second and a half,
+counted from the first frame after the shutdown's, in which it holds a close
+request back and its button is not live, so that what was pressed while the
+window waited for its engine does not take it away; after that Quit Auto
+Camera or a new close request lets the window go. While the card is up, the
+repeats of a close key that is held down are taken out of each frame's
+events before egui makes close requests of them (egui marks a press as a
+repeat when it has not seen the key released; winit forwards the release of
+a key pressed with Cmd, which macOS does not send by itself), so a held quit
+key asks once however the system's key repeat is set. A close request that
+follows one held back by less than half a second is held back too, for
+someone who hammers the key or the close button; one a second apart is an
+answer. The button answers all the while. A termination signal takes the
+card away at any time, and it and the system's own Quit bring none up.
+
+The engine publishes a snapshot as soon as its output has ended, before the
+steps of its shutdown that can hang (`runtime/engine_thread.rs`). An engine
+that is given up after 30 s is therefore read from its newest snapshot.
+Where that shows the output ended, the farewell is the usual one. Where it
+shows the session still under way, the engine never came to say how it ended
+(it hangs in front of its output, which then ends once the app has quit):
+that farewell says that how the output ended is not known, goes to the log
+as well, and never keeps the window, since an operator who closed the window
+and left must not leave a stream connected behind a card.
+
+Left out, and next: an Apply in Sources or Settings starts the engine anew,
+and the output's last state, note and list are gone from the window with the
+old one (the log keeps them, and stderr has how an output ended that the
+Apply ended or that had not been read): the shell should carry them over as
+it carries the mute. A show that could not be saved as the window closed is
+likewise in the log only. A close request that reaches a window which draws
+no frame (minimized, or hidden on some systems) is not asked about and gets
+no card: eframe then runs only `App::logic`, where the close guard could
+hold it back. The window's process exits with status 0 whatever the farewell
+says. A Stop that finds its ffmpeg gone already reads "finished" with a note
+that begins "As it finished", as if the Stop had ended it; the list beside
+it says the file stops where the output stopped. A file listed as one that
+could not be checked is gone when it later proves empty, and while a session
+runs whose recording was given up, its file reads "stopped during the show"
+although it may hold nothing. A file whose end is read less than a poll of
+the log's watcher (250 ms) before the operator's next Start has no line in
+the log. A part that left no file and of which no loss was told while it ran
+has its log line without the name that the line of its start gave. A restart
+without its recording that is given no frame stays on the list all the same.
+A stream alone whose ffmpeg is killed during an outage still fails its
+session. The finish's limit of 8 s is short for a stop in the first seconds
+of an outage (ffmpeg follows its first failed attempt with a second at once,
+ten seconds in all): that kill costs only the note, since the recording is
+finished first. After a second Ctrl-C nobody finishes or kills ffmpeg: it
+ends by itself when its inputs close (1.5 s as measured, recording
+complete); one stuck on a drive stays. And on a drive that reports a failed
+write only when the file is closed (some network shares) a recording can end
+with its index and still have lost data: neither ffmpeg nor the check waits
+for that.
 
 ## The camera's following, 2026-12-26
 

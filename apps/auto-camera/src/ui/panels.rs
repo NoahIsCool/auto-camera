@@ -341,15 +341,26 @@ pub fn subjects(ui: &mut Ui, snap: &EngineSnapshot) -> Vec<EngineCommand> {
     commands
 }
 
+/// Whether all that `ui` drew from `top` down to where it stands is in
+/// sight: none of it is scrolled out of the panel that clips `ui`.
+fn in_sight(ui: &Ui, top: f32) -> bool {
+    let clip = ui.clip_rect();
+    clip.top() <= top && ui.min_rect().bottom() <= clip.bottom()
+}
+
 /// The output panel: destinations, start/stop, encoder statistics and the
 /// program's sound (`super::sound`). Stop asks `guard` first while the
-/// output is live.
+/// output is live. Returns the commands asked for, and whether what the
+/// panel says of how the output ended (its state, the note of the finish
+/// and the files) was drawn in sight, all of it: a window that goes
+/// later reads that to know whether its operator can have read those
+/// words ([`super::farewell`]).
 pub fn output(
     ui: &mut Ui,
     snap: &EngineSnapshot,
     form: &mut OutputForm,
     guard: &mut CloseGuard,
-) -> Vec<EngineCommand> {
+) -> (Vec<EngineCommand>, bool) {
     let mut commands = Vec::new();
     let out = &snap.output;
     // An output that died and waits for its automatic restart is not idle:
@@ -386,6 +397,7 @@ pub fn output(
     });
     // Wrapped: the state of an output that failed carries the reason, which
     // can be several lines of ffmpeg's.
+    let top = ui.cursor().top();
     ui.horizontal_wrapped(|ui| {
         if idle {
             let ready = form.command();
@@ -431,6 +443,7 @@ pub fn output(
     // The files of a show whose output stopped by itself, and how each
     // ended.
     super::recordings::show(ui, &out.recordings);
+    let said_in_sight = in_sight(ui, top);
     if !idle || out.stats.is_some() {
         ui.label(RichText::new(destinations(out)).weak());
         ui.label(format!("{} frames pushed", out.frames_pushed));
@@ -466,7 +479,7 @@ pub fn output(
         ui.label(RichText::new(notice).weak());
     }
     super::sound::show(ui, out);
-    commands
+    (commands, said_in_sight)
 }
 
 /// The status bar: sources, tick timing, drops, [`keys::PAUSED`] while the
@@ -547,7 +560,7 @@ mod tests {
             commands.clear();
             commands.extend(director(ui, &snap, snap.director.suggestion.as_ref()));
             commands.extend(queries(ui, &snap, &mut q, &prompts));
-            commands.extend(output(ui, &snap, &mut o, &mut guard));
+            commands.extend(output(ui, &snap, &mut o, &mut guard).0);
             status_bar(ui, &snap, true, Some(("cut: no preview", true)));
         });
         assert!(commands.is_empty(), "{commands:?}");

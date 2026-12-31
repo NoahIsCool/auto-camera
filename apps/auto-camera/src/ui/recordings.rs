@@ -82,6 +82,19 @@ pub struct Line {
     pub path: Option<PathBuf>,
 }
 
+impl Line {
+    /// The line of the one file of `part`: its name and how it ended,
+    /// doubtful when the file needs a look, with the file itself for
+    /// the hover.
+    pub fn file(part: &RecordingPart) -> Self {
+        Self {
+            text: part.in_words(),
+            doubtful: part.is_doubtful(),
+            path: Some(part.path.clone()),
+        }
+    }
+}
+
 /// The line above the files of a show that is in `files` of them: how
 /// many there are, and that they do not join.
 fn heading(files: usize) -> Line {
@@ -160,27 +173,28 @@ pub fn lines(parts: &[RecordingPart]) -> Vec<Line> {
         let doubtful = earlier.iter().filter(|p| p.is_doubtful()).count();
         lines.push(counted(earlier.len(), doubtful));
     }
-    lines.extend(shown.iter().map(|part| Line {
-        text: part.in_words(),
-        doubtful: part.is_doubtful(),
-        path: Some(part.path.clone()),
-    }));
+    lines.extend(shown.iter().map(|part| Line::file(part)));
     lines
 }
 
-/// Draws the list for `parts` ([`lines`]); a file's line shows the file
-/// with its folder on hover.
+/// Draws `line`: amber when it tells of a file that needs a look; a
+/// file's line shows the file with its folder on hover.
+pub fn label(ui: &mut Ui, line: &Line) {
+    let text = RichText::new(&line.text);
+    let label = ui.label(if line.doubtful {
+        text.color(theme::AMBER)
+    } else {
+        text
+    });
+    if let Some(path) = &line.path {
+        label.on_hover_text(path.display().to_string());
+    }
+}
+
+/// Draws the list for `parts` ([`lines`]), a line each ([`label`]).
 pub fn show(ui: &mut Ui, parts: &[RecordingPart]) {
     for line in lines(parts) {
-        let text = RichText::new(&line.text);
-        let label = ui.label(if line.doubtful {
-            text.color(theme::AMBER)
-        } else {
-            text
-        });
-        if let Some(path) = &line.path {
-            label.on_hover_text(path.display().to_string());
-        }
+        label(ui, &line);
     }
 }
 

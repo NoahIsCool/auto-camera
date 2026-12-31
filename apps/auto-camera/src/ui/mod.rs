@@ -34,7 +34,9 @@
 //! output card the sound offset in words above the loudness meter
 //! ([`meter`]). The output card also lists the files of a show whose
 //! output stopped by itself, with how each ended, and says when a part
-//! of the show is in no file ([`recordings`]).
+//! of the show is in no file ([`recordings`]). A window that is closed
+//! in mid-show says how the output ended, and stays up to say it when
+//! that needs a look ([`farewell`]).
 //!
 //! The window opens on [`shell`], which shows the source picker
 //! ([`picker`]) when there is no studio file yet and over a running studio
@@ -82,6 +84,7 @@ mod caption;
 mod close_guard;
 mod console;
 mod controls;
+mod farewell;
 #[cfg(test)]
 mod fixtures;
 mod header;

@@ -7,7 +7,7 @@ use crate::ui::shell::forms::{SETTINGS_HELD, SOURCES_HELD};
 use ac_engine::{EngineHandle, OutputState};
 
 /// Whether these tests can run: they record, which takes ffmpeg.
-fn can_record() -> bool {
+pub(super) fn can_record() -> bool {
     let can = crate::testing::have("ffmpeg") && crate::testing::have("ffprobe");
     if !can {
         eprintln!("skipped: ffmpeg is not installed");
@@ -17,7 +17,7 @@ fn can_record() -> bool {
 
 /// Waits until the studio's source delivers frames, which an output needs
 /// before it starts.
-fn delivering(handle: &EngineHandle) {
+pub(super) fn delivering(handle: &EngineHandle) {
     handle
         .wait_until(Duration::from_secs(10), |s| {
             s.shots.first().is_some_and(|w| w.available)
@@ -34,7 +34,7 @@ fn record(dir: &Path) -> EngineCommand {
 }
 
 /// Starts a recording into `dir` and waits until it runs.
-fn recording(handle: &EngineHandle, dir: &Path) {
+pub(super) fn recording(handle: &EngineHandle, dir: &Path) {
     handle.send(record(dir)).unwrap();
     handle
         .wait_until(Duration::from_secs(20), |s| {

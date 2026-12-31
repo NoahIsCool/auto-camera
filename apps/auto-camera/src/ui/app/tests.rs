@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
+mod farewell;
+
 /// Runs frames until every posted command was answered, then fails with
 /// the notice if the last answer was an error (a refused command fails
 /// here, with its reason, instead of as a timeout later).
