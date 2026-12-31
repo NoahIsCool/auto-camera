@@ -3,6 +3,7 @@
 //! check. Every file is written in a fresh temp folder.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ac_core::QueryId;
 use ac_director::{ContentProfile, DirectorMode};
@@ -13,12 +14,17 @@ use crate::config::DetectorSettings;
 use crate::readiness::{self, Entry, Inspect, Level};
 
 /// A fresh temp folder for one test, removed by the test at its end.
+/// The name holds the number of the call: the time alone does not
+/// tell two tests apart that start together on a clock that moves in
+/// steps of a microsecond, as a Mac's does.
 fn temp_dir(name: &str) -> PathBuf {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!(
-        "ac-engine-load-{}-{nanos}-{name}",
+        "ac-engine-load-{}-{nanos}-{call}-{name}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
@@ -260,4 +266,24 @@ fn a_file_with_a_broken_stream_address_is_named_without_its_key() {
         assert!(!listed.contains("sk-4242"), "{listed}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn temporary_folders_of_one_name_differ_whatever_the_clock_reads() {
+    // With the clock's reading struck out of each name, the field after
+    // the process's id, the names must still differ: the time alone
+    // does not tell apart two tests that start together, and a look at
+    // whole names would pass on a fine clock by luck.
+    let pid = format!("-{}-", std::process::id());
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let path = temp_dir("same");
+        std::fs::remove_dir(&path).expect("the folder was made, and is empty");
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let (before, after) = name.split_once(&pid).expect("the process's id");
+        let (_time, rest) = after.split_once('-').expect("the time");
+        assert!(rest.ends_with("-same"), "{name} has nothing but the time");
+        let timeless = format!("{before}{pid}{rest}");
+        assert!(seen.insert(timeless), "only the time tells {name} apart");
+    }
 }

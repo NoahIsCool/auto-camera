@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
@@ -19,14 +20,18 @@ const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/demo.toml"
 struct TempDir(PathBuf);
 
 impl TempDir {
-    /// Creates a folder whose name contains `name`, the process id and the
-    /// time.
+    /// Creates a folder whose name contains `name`, the process id, the
+    /// time and the number of the call: the time alone does not tell
+    /// two tests apart that start together on a clock that moves in
+    /// steps of a microsecond, as a Mac's does.
     fn new(name: &str) -> Self {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let path = std::env::temp_dir().join(format!(
-            "auto-camera-log-test-{}-{nanos}-{name}",
+            "auto-camera-log-test-{}-{nanos}-{call}-{name}",
             std::process::id()
         ));
         std::fs::create_dir_all(&path).unwrap();
@@ -264,4 +269,24 @@ fn a_show_logs_the_studio_file_it_lies_over() {
         "the studio file under it: {log}"
     );
     assert!(!log.contains(" ERROR "), "{log}");
+}
+
+#[test]
+fn temporary_folders_of_one_name_differ_whatever_the_clock_reads() {
+    // With the clock's reading struck out of each name, the field after
+    // the process's id, the names must still differ: the time alone
+    // does not tell apart two tests that start together, and a look at
+    // whole names would pass on a fine clock by luck.
+    let pid = format!("-{}-", std::process::id());
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let dir = TempDir::new("same");
+        let path = dir.0.clone();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let (before, after) = name.split_once(&pid).expect("the process's id");
+        let (_time, rest) = after.split_once('-').expect("the time");
+        assert!(rest.ends_with("-same"), "{name} has nothing but the time");
+        let timeless = format!("{before}{pid}{rest}");
+        assert!(seen.insert(timeless), "only the time tells {name} apart");
+    }
 }

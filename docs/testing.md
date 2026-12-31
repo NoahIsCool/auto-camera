@@ -123,6 +123,16 @@ every run:
   skipped tick. Beside busy loops the engine ran 42 to 60 ticks in
   those 2 s, and said so (`apps/auto-camera/tests/trace.rs`).
 
+The tests of one binary run at once in one process, so the name of a
+temporary file must not hang on the time. A Mac's wall clock moves in
+steps of a microsecond: two tests that ask for a name together read the
+same step now and then (once in a hundred runs on Linux with a clock cut
+to such steps), and then write, and remove, each other's files. Every
+helper that names a temporary file counts its calls, and a test beside
+each strikes the time out of the names and requires that they still
+differ (`temp_path` in `ac-engine/tests/common` and
+`apps/auto-camera/src/testing.rs`).
+
 ## End to end
 
 `apps/auto-camera/tests/end_to_end.rs` runs the built app headless on a

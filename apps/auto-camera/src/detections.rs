@@ -59,17 +59,7 @@ mod tests {
     use ac_vision::{Detection, parse_pass_log};
 
     use super::*;
-
-    /// A fresh, unique path in the temp directory (not created).
-    fn temp_path(name: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        std::env::temp_dir().join(format!(
-            "auto-camera-detections-{}-{nanos}-{name}",
-            std::process::id()
-        ))
-    }
+    use crate::testing::temp_path;
 
     /// A pass on frame `seq` finding one box.
     fn pass(seq: u64) -> PassRecord {

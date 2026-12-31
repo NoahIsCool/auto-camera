@@ -7,6 +7,7 @@
 pub mod one_test;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ac_core::ShotSize;
@@ -157,10 +158,23 @@ pub fn have(tool: &str) -> bool {
     found
 }
 
-/// A fresh, unique path in the temp directory (not created).
+/// A fresh, unique path in the temp directory (not created), ending in
+/// `name`. No two calls in a process give the same path, whenever they
+/// are made: the name holds the number of the call. The time alone does
+/// not tell two tests apart that start together on a clock that moves
+/// in steps of a microsecond, as a Mac's wall clock does (it is read
+/// through `gettimeofday`): now and then they read the same step, once
+/// in a hundred runs on Linux with a clock cut to such steps, and then
+/// wrote, and removed, each other's files. The process's id and the
+/// time keep the path apart from what an earlier run left behind.
 pub fn temp_path(name: &str) -> std::path::PathBuf {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("ac-engine-{}-{nanos}-{name}", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "ac-engine-{}-{nanos}-{call}-{name}",
+        std::process::id()
+    ))
 }
