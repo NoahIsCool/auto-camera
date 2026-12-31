@@ -81,9 +81,10 @@ reason is then "ffmpeg was killed or crashed", with what it wrote as it
 ended after that, or its exit status. The engine often sees the exit
 before ffmpeg's last lines are read, so it waits for the end of ffmpeg's
 log (`EncoderStats::errors_final`, for at most 2 s of polls) before it
-fails the session (`ac-engine/src/output/ended.rs`). The Output card's
-state row wraps now; a long reason used to widen the card over the
-multiview.
+fails the session (`ac-engine/src/output/ended.rs`). A session whose
+ffmpeg ends as soon as it is up can so go from starting to failed
+without ever reading as running. The Output card's state row wraps now;
+a long reason used to widen the card over the multiview.
 
 ## The camera's following, 2026-12-26
 

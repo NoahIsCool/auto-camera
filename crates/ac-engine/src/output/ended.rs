@@ -14,12 +14,16 @@
 //!
 //! So a dead ffmpeg is acted on when its log has been read to its end
 //! ([`EncoderStats::errors_final`]), which as a rule is at the poll that
-//! first finds it dead. The wait has a limit ([`LAST_WORDS`]): another
-//! process can hold ffmpeg's error output open, and a session must not
-//! stay `Running` on a dead encoder for that. Past the limit the reason
-//! is what was read until then. The limit is counted in polls, which
-//! come a tick apart or faster, and not in ticks: the ticks an engine
-//! skipped while it was held up are no time the log's reader had.
+//! first finds it dead. For an ffmpeg that ends as soon as it is up, that
+//! can be the very poll which took its encoder over: the session then
+//! goes from `Starting` to `Failed` and is never shown `Running`.
+//!
+//! The wait has a limit ([`LAST_WORDS`]): another process can hold
+//! ffmpeg's error output open, and a session must not stay `Running` on
+//! a dead encoder for that. Past the limit the reason is what was read
+//! until then. The limit is counted in polls, which come a tick apart or
+//! faster, and not in ticks: the ticks an engine skipped while it was
+//! held up are no time the log's reader had.
 //!
 //! What is said ([`why`]) is ffmpeg's own lines when it exited after
 //! writing them. A signal that ended it (the system took back its

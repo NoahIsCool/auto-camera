@@ -9,6 +9,15 @@
 //! doing (starting, dying) takes real time, and is waited for with few
 //! polls or none, since every poll is a tick: polled in a tight loop, a
 //! young encoder would be thirty engine seconds old within milliseconds.
+//!
+//! Two things follow for an encoder that ends by itself at once. The poll
+//! that finds it started may be the one that acts on its end, so such a
+//! session need never be seen `Running`: a test waits for it to have left
+//! `Starting`. And the controller's wait for an ended encoder's last words
+//! is counted in polls, so a test whose reason depends on that wait polls
+//! at a show's rate ([`fail_at_show_rate`]): polled in a tight loop, the
+//! two seconds a show gives the log's reader would be over in a fraction
+//! of a second, which a busy machine's reader can miss.
 
 use std::time::Instant;
 
@@ -65,6 +74,21 @@ fn kill_and_notice(c: &mut OutputController, fake: &FakeFfmpeg, n: u32) {
         "{:?}",
         c.state()
     );
+}
+
+/// Polls at a show's rate, a tick every thirtieth of a second, until the
+/// session has failed. Returns the most polls that had found the encoder
+/// dead before the controller acted on it.
+fn fail_at_show_rate(c: &mut OutputController) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen_dead = 0;
+    while !matches!(c.state(), OutputState::Failed(_)) {
+        assert!(Instant::now() < deadline, "{:?}", c.state());
+        c.poll();
+        seen_dead = seen_dead.max(c.dead_polls);
+        std::thread::sleep(Duration::from_millis(1000 / FPS));
+    }
+    seen_dead
 }
 
 /// Lets a recovery go on until its restart number `attempt` waits: the
@@ -346,11 +370,15 @@ fn a_start_during_the_wait_starts_at_once_and_afresh() {
 fn a_start_of_the_operators_own_that_fails_at_once_is_not_retried() {
     let fake = FakeFfmpeg::new("own-start");
     let mut c = OutputController::new(fake.settings());
-    // ffmpeg exits as soon as it is up.
+    // ffmpeg exits as soon as it is up: the tick that finds the encoder
+    // started may find it ended as well, with all it had to say.
     fake.kill_run(1);
     c.start(None, Some(fake.path("show.mp4")), None).unwrap();
-    wait_for(&mut c, |s| *s == OutputState::Running);
-    kill_and_notice(&mut c, &fake, 1);
+    wait_for(&mut c, |s| *s != OutputState::Starting);
+    if c.state() == &OutputState::Running {
+        kill_and_notice(&mut c, &fake, 1);
+    }
+    assert_eq!(c.state(), &OutputState::Failed(DIED.into()));
     assert_eq!(c.view().restart, None);
     ticks(&mut c, 120 * FPS);
     assert!(matches!(c.state(), OutputState::Failed(_)));
@@ -409,7 +437,7 @@ fn an_encoder_that_ends_is_reported_with_all_it_wrote_the_cause_first() {
     let mut c = OutputController::new(fake.settings());
     c.start(None, Some(fake.path("show.mp4")), None).unwrap();
     // Polled all the while: the controller itself waits for the lines.
-    wait_for(&mut c, |s| matches!(s, OutputState::Failed(_)));
+    fail_at_show_rate(&mut c);
     // The last line alone ("Error opening input files: Invalid argument")
     // would not say what was wrong.
     assert_eq!(c.state(), &OutputState::Failed(REFUSED.into()));
@@ -444,10 +472,8 @@ fn an_encoder_that_ends_without_a_word_is_reported_by_how_it_ended() {
     // killed comes first, since the complaint need not be why.
     fake.crash_saying("[rtmp @ 0x1] [error] the ingest hung up\n[error] and more\n");
     c.start(None, Some(fake.path("show.mp4")), None).unwrap();
-    wait_for(
-        &mut c,
-        |s| matches!(s, OutputState::Failed(why) if why != killed),
-    );
+    assert_eq!(c.state(), &OutputState::Starting);
+    fail_at_show_rate(&mut c);
     let busy = "ffmpeg was killed or crashed; its last errors: and more";
     assert_eq!(c.state(), &OutputState::Failed(busy.into()));
     assert_eq!(fake.runs(), 3);
@@ -462,14 +488,7 @@ fn last_words_that_come_after_the_exit_are_waited_for() {
     c.start(None, Some(fake.path("show.mp4")), None).unwrap();
     // Polled at a show's rate, since the wait is counted in polls: the
     // run is long gone when its lines come, 0.3 s later.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut seen_dead = 0;
-    while !matches!(c.state(), OutputState::Failed(_)) {
-        assert!(Instant::now() < deadline, "{:?}", c.state());
-        c.poll();
-        seen_dead = seen_dead.max(c.dead_polls);
-        std::thread::sleep(Duration::from_millis(33));
-    }
+    let seen_dead = fail_at_show_rate(&mut c);
     assert_eq!(c.state(), &OutputState::Failed(REFUSED.into()));
     // The end of its log ended the wait, not the limit.
     assert!(seen_dead < c.ticks_in(LAST_WORDS), "{seen_dead}");
