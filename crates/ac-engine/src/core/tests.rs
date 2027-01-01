@@ -22,6 +22,7 @@ use crate::snapshot::{EngineSnapshot, OutputView, TimingView};
 mod alias_shots;
 mod feedback;
 mod framing;
+mod ignored;
 mod on_air;
 mod operator;
 mod priority;

@@ -3,6 +3,7 @@
 use super::*;
 
 mod framing;
+mod ignore;
 mod sidecar;
 mod tiles;
 

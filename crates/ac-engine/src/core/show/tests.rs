@@ -2,7 +2,7 @@
 //! and that a core built from that show laid over its studio exports the
 //! same show again (a save and a restart, without the files).
 
-use ac_core::{Preset, Query, QueryId, ShotSize, SourceId};
+use ac_core::{Preset, Query, QueryId, Rect, ShotSize, SourceId};
 use ac_director::{ContentProfile, DirectorMode};
 use ac_media::SourceInfo;
 use ac_sources::SourceConfig;
@@ -310,4 +310,41 @@ fn given_priorities_are_written_for_every_query() {
     assert_eq!(priorities(&back), priorities(&live));
     let q: &Query = &back.queries()[2];
     assert_eq!(q.name, "Choir");
+}
+
+#[test]
+fn the_areas_a_command_marks_are_no_part_of_the_show() {
+    let mut config = studio(&[("Person", "person", None)]);
+    let written = Rect::new(0.0, 0.7, 1.0, 0.3);
+    config.sources[0].ignore = vec![written];
+    let mut live = core(&config);
+    let before = live.export_show();
+    let exported = |show: &Show| show.sources.as_ref().expect("sources")[0].ignore.clone();
+    assert_eq!(
+        exported(&before),
+        [written],
+        "the config's own are exported"
+    );
+    let marked = Rect::new(0.5, 0.0, 0.5, 0.5);
+    let reply = apply(
+        &mut live,
+        EngineCommand::SetIgnored {
+            source: SourceId("cam".into()),
+            areas: vec![marked],
+        },
+    );
+    assert_eq!(reply, CommandReply::Done);
+    // The engine ignores the new areas, and the show still says what the
+    // studio file said.
+    let snap = live.snapshot(Default::default(), Default::default(), true);
+    assert_eq!(snap.sources[0].ignore, [marked]);
+    assert_eq!(live.export_show(), before);
+    apply(
+        &mut live,
+        EngineCommand::SetIgnored {
+            source: SourceId("cam".into()),
+            areas: Vec::new(),
+        },
+    );
+    assert_eq!(live.export_show(), before);
 }

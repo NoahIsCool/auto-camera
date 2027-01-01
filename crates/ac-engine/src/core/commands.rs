@@ -48,13 +48,25 @@
 //! the mix instead): it is answered `Done` and is no manual action, as it
 //! changes nothing.
 //!
+//! Marking areas of a source's picture to ignore
+//! ([`EngineCommand::SetIgnored`]) replaces the source's list as a whole.
+//! The subjects that lie in the new areas are given up in the same
+//! command, but for those on air and those pinned
+//! ([`ac_subjects::SubjectStore::ignore`]); what the detector returns
+//! there afterwards is dropped as each pass is applied (`super::passes`),
+//! a pass that was already on its way included. The list is no part of
+//! the show the core exports: where a camera's audience and screens are
+//! is the studio's, like the camera, so the export keeps the sources as
+//! the config gave them ([`super::show`]), and whoever sends the command
+//! writes the list into the studio file if it is to outlive the engine.
+//!
 //! Protection (on-air subjects are never removed) is refreshed before and
 //! after every command, not only at the start of a tick: a cut followed at
 //! once by removing the query must keep the subject that was just cut to
 //! program, and so must a removal right after the director took a shot in
 //! the middle of the previous tick.
 
-use ac_core::ShotId;
+use ac_core::{IgnoredAreas, ShotId};
 use ac_director::DirectorConfig;
 
 use super::EngineCore;
@@ -164,6 +176,15 @@ impl EngineCore {
                     CommandError::Invalid(format!("source {:?} has no frame yet", source.0))
                 })?;
                 s.vision.reacquire(*subject, *bbox, &frame)?;
+                false
+            }
+            C::SetIgnored { source, areas } => {
+                let i = self.require_source(source)?;
+                let areas = IgnoredAreas::new(areas.clone())
+                    .map_err(|e| CommandError::Invalid(format!("ignore: {e}")))?;
+                let s = &mut self.sources[i];
+                s.vision.ignore(&areas);
+                s.ignored = areas;
                 false
             }
             C::SetDirectorMode { mode } => {

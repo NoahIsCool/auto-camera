@@ -407,9 +407,9 @@ fn a_first_device_goes_after_the_sources_and_leaves_as_it_came() {
     let out = write(TEMPLATE, |s| s.sound = desk.clone());
     // The lines under the video source stay under it; the new input sits
     // between them and the next paragraph.
-    let entry = "# duration_s = 180.0\n\n[[audio_inputs]]\nid = \"sound\"\nname = \"FOH desk\"\n\
-                 kind = \"device\"\nuid = \"USB:Desk:1\"\nchannels = [3, 4]\n\n# Program audio \
-                 from the soundboard";
+    let entry = "# ignore = [{ x = 0.0, y = 0.8, w = 1.0, h = 0.2 }]\n\n[[audio_inputs]]\n\
+                 id = \"sound\"\nname = \"FOH desk\"\nkind = \"device\"\nuid = \"USB:Desk:1\"\n\
+                 channels = [3, 4]\n\n# Program audio from the soundboard";
     assert!(out.contains(entry), "{out}");
     assert_diff(
         TEMPLATE,

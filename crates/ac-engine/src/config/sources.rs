@@ -9,6 +9,16 @@
 //! the opener of an entry's input would refuse before looking at any file,
 //! so a load and `--check` catch it, not only a start.
 //!
+//! An entry may also mark rectangles of its picture to ignore (`ignore`,
+//! spec M6: the audience, a screen that repeats the speaker): a box that
+//! the detector returns inside them makes no subject. A rectangle is
+//! written with its four numbers and no other key ([`AreaSpec`]), and the
+//! list is checked with the rest of the config
+//! ([`SourceEntry::ignored_areas`]). A
+//! command replaces the list of a running engine
+//! ([`EngineCommand::SetIgnored`](crate::EngineCommand::SetIgnored)); the
+//! studio file is where it is kept.
+//!
 //! A source that cannot be opened when the engine starts (a file that is
 //! not there yet, a camera that is not plugged in) starts offline and is
 //! retried (see [`crate::runtime`]). Until it opens, it is described by
@@ -18,12 +28,39 @@
 //! from the source's first frame, and the real rate and audio from the
 //! description of the connection that delivered it.
 
-use ac_core::SourceId;
+use ac_core::{AreaError, IgnoredAreas, Rect, SourceId};
 use ac_media::{MediaError, SourceInfo};
 use ac_sources::capture::request_problems;
 use ac_sources::segment::Segment;
 use ac_sources::{FrameRate, SourceConfig, SyntheticPattern};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// A rectangle of an `ignore` list as a studio file writes it: the four
+/// numbers of a [`Rect`] and no other key, so that a misspelt or left-out
+/// one is refused there as it is everywhere else in the file.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AreaSpec {
+    /// Left edge, as a fraction of the picture's width.
+    x: f64,
+    /// Top edge, as a fraction of the picture's height.
+    y: f64,
+    /// Width, as a fraction of the picture's width.
+    w: f64,
+    /// Height, as a fraction of the picture's height.
+    h: f64,
+}
+
+/// Reads an `ignore` list: each entry an [`AreaSpec`], in the order
+/// written. Whether the rectangles are areas is not asked here
+/// ([`SourceEntry::ignored_areas`]).
+fn read_areas<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Rect>, D::Error> {
+    let specs = Vec::<AreaSpec>::deserialize(from)?;
+    Ok(specs
+        .into_iter()
+        .map(|a| Rect::new(a.x, a.y, a.w, a.h))
+        .collect())
+}
 
 /// One video source.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +70,16 @@ pub struct SourceEntry {
     /// Operator-facing name (defaults to the id).
     #[serde(default)]
     pub name: Option<String>,
+    /// Rectangles of the picture to ignore, each as fractions of it (`x`,
+    /// `y`, `w`, `h`): a box that the detector returns inside them makes
+    /// no subject ([`IgnoredAreas`]). None by default, and then the key is
+    /// not written.
+    #[serde(
+        default,
+        deserialize_with = "read_areas",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub ignore: Vec<Rect>,
     /// How to open it (`kind = "file"`, `"synthetic"` or `"capture"`).
     #[serde(flatten)]
     pub input: SourceConfig,
@@ -47,6 +94,12 @@ impl SourceEntry {
     /// The operator-facing name.
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// The areas of the picture that the source ignores, or why its
+    /// `ignore` list is none ([`IgnoredAreas::new`]).
+    pub fn ignored_areas(&self) -> Result<IgnoredAreas, AreaError> {
+        IgnoredAreas::new(self.ignore.clone())
     }
 
     /// How the source is described while it has not opened (see the module
@@ -161,6 +214,7 @@ mod tests {
     /// An entry `id` opening `input`.
     fn entry(input: SourceConfig) -> SourceEntry {
         SourceEntry {
+            ignore: Vec::new(),
             id: "cam".into(),
             name: None,
             input,

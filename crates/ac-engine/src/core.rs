@@ -306,7 +306,11 @@ impl EngineCore {
                 return Err(format!("source {:?} reports an empty picture", entry.id));
             }
             let id = entry.source_id();
+            let ignored = entry
+                .ignored_areas()
+                .map_err(|e| format!("source {:?}: ignore: {e}", entry.id))?;
             sources.push(SourceSlot {
+                ignored,
                 vision: SourceVision::new(
                     id.clone(),
                     store,

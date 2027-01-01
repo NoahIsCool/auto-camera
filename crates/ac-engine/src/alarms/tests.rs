@@ -52,6 +52,7 @@ fn closeup() -> ShotId {
 fn studio() -> EngineSnapshot {
     let mut config = StudioConfig::with_source("stage", synthetic());
     config.sources.push(SourceEntry {
+        ignore: Vec::new(),
         id: "side".into(),
         name: Some("Side".into()),
         input: synthetic(),

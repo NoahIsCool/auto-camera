@@ -26,6 +26,10 @@ audio = true
 # Play only part of the file, as a clip of its own (PTS from 0):
 # start_s = 120.0
 # duration_s = 180.0
+# Leave out parts of the picture (the audience, a screen that repeats the
+# speaker): rectangles as fractions of it, `x` and `y` their top left
+# corner. What the detector finds inside them makes no subject.
+# ignore = [{ x = 0.0, y = 0.8, w = 1.0, h = 0.2 }]
 
 # Program audio from the soundboard instead of the video's own track: an
 # audio-only input, here a multitrack WAV (or RF64) recording of the board

@@ -11,6 +11,8 @@
 //!   itself, which with its query's [`Basis`] decides how its shots are
 //!   composed ([`Query::framing_extent`]).
 //! * A [`Shot`] is a virtual camera: a subject framed by a preset, or a source wide.
+//! * [`IgnoredAreas`] are the parts of a source's picture where nothing is a
+//!   subject: the audience, a screen.
 //!
 //! An operator's prompt is not the detector's prompt: [`parse_prompt`] splits
 //! "speaker upper body" into what to look for ("a person speaking", through
@@ -21,11 +23,13 @@
 //! All geometry is in normalized source coordinates (`0.0..=1.0` on both axes,
 //! origin at the top-left), so it does not depend on capture resolution.
 
+pub mod areas;
 pub mod geometry;
 pub mod lexicon;
 pub mod model;
 pub mod prompt;
 
+pub use areas::{AreaError, IgnoredAreas};
 pub use geometry::{Extent, Point, Rect};
 pub use lexicon::{Lexicon, LexiconError, Placement, RoleNeeds, RoleWord, ShotWord, WordClass};
 pub use model::{

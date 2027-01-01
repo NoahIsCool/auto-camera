@@ -108,7 +108,9 @@ the prompt's shot words until you tick one yourself (see
 [Prompts](prompts.md)). Under each live query, a line says what the newest
 detector pass found for it ("3 matches · best 0.71", or "no matches" in
 amber, per source when there are several), so a prompt the detector does
-not understand shows up at once. A tile whose preset's zoom ceiling keeps it looser
+not understand shows up at once. Boxes in a part of the picture that the
+camera leaves out are named apart ("· 2 in an ignored area", see
+[Areas to ignore](configuration.md#areas-to-ignore)). A tile whose preset's zoom ceiling keeps it looser
 than its size carries an amber LIMITED badge in the corner of its picture,
 and the monitors and the director's suggestion name it "Speaker 1 Close
 (limited)"; its hover text says when it looks the same as another of the

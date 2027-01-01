@@ -218,6 +218,7 @@ fn the_audio_source_names_a_source_or_an_audio_input() {
 fn a_camera_is_refused_as_the_audio_source() {
     let mut config = studio();
     config.sources.push(SourceEntry {
+        ignore: Vec::new(),
         id: "cam-1".into(),
         name: None,
         input: SourceConfig::Capture {

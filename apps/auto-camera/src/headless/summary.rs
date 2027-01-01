@@ -21,7 +21,10 @@
 //! without a contact sheet. Each source says how many subjects it made
 //! and retired, and for which of the store's reasons: on a stage where
 //! nothing moves the two should be small, and the reasons name the rule
-//! at work when they are not. An output that streams also reports how the
+//! at work when they are not. A source also lists the areas of its
+//! picture that it ignored (spec M6), and each query how many boxes of
+//! the newest pass lay in them, so that a prompt which finds little says
+//! whether an area is why. An output that streams also reports how the
 //! stream's connection stood while the output last ran, and how often it
 //! was lost and opened again (spec M14); one that stopped by itself and
 //! was started again says how often, and why last, and every output that
@@ -106,6 +109,10 @@ pub struct SourceSummary {
     pub error: Option<String>,
     /// Picture size.
     pub size: [u32; 2],
+    /// The areas of the picture that the source ignored at the end, each
+    /// as `[x, y, width, height]` in fractions of the picture; empty when
+    /// it ignored none.
+    pub ignore: Vec<[f64; 4]>,
     /// Frame rate measured over the last second.
     pub fps: f64,
     /// New frames seen.
@@ -158,6 +165,9 @@ pub struct RetiredSummary {
     pub hidden_overflow: u64,
     /// Their query was removed.
     pub query_removed: u64,
+    /// They stood in an area that was marked to ignore while the studio
+    /// ran.
+    pub ignored: u64,
 }
 
 /// One query in the summary: its prompt as read when it was created.
@@ -193,11 +203,16 @@ pub struct QuerySummary {
 pub struct MatchSummary {
     /// Source id.
     pub source: String,
-    /// Detections returned for the query.
+    /// Detections returned for the query outside the areas that the
+    /// source ignores.
     pub count: usize,
     /// Those at or above the subject store's floor; only these can become
     /// subjects.
     pub kept: usize,
+    /// Detections returned for the query inside the areas that the source
+    /// ignores, of which nothing was made; counted in neither of the two
+    /// above.
+    pub ignored: usize,
     /// The floor, to two decimals.
     pub floor: f64,
     /// Their best score, to two decimals; `null` when there were none.

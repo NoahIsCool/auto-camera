@@ -330,6 +330,7 @@ fn studio_with_file(path: &std::path::Path) -> ac_engine::StudioConfig {
     let mut config = studio(1);
     config.detector = DetectorSettings::None;
     config.sources.push(SourceEntry {
+        ignore: Vec::new(),
         id: "later".into(),
         name: None,
         input: SourceConfig::File {

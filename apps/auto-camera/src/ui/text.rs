@@ -189,8 +189,20 @@ pub enum Tone {
 /// "1 match · best 0.42", [`NO_MATCHES`], and, when some boxes score below
 /// the subject store's floor (they are never framed), how many: "1 match
 /// below the 0.50 floor · best 0.40", or "3 matches · best 0.71 · 1 below
-/// the 0.50 floor".
+/// the 0.50 floor". Boxes that lay in an area the source ignores (spec
+/// M6) are none of these, and are named last, so that a prompt which
+/// finds nobody says when an area is why: "no matches · 2 in an ignored
+/// area".
 pub fn match_text(m: &MatchView) -> String {
+    let mut text = outside_text(m);
+    if m.ignored > 0 {
+        text.push_str(&format!(" · {} in an ignored area", m.ignored));
+    }
+    text
+}
+
+/// What [`match_text`] says of the boxes outside the ignored areas.
+fn outside_text(m: &MatchView) -> String {
     let Some(best) = m.best.filter(|_| m.count > 0) else {
         return NO_MATCHES.into();
     };

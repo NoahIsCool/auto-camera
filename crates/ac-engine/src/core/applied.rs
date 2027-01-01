@@ -9,9 +9,11 @@
 //! record is the pass as the detector answered it (its frame's source,
 //! sequence number and PTS, the queries it looked for, every detection
 //! and every faint box),
-//! before the store filters out queries removed in the meantime: the log
-//! stands in for the detector, and the core of the replay filters the same
-//! way.
+//! before the boxes in the areas that the source ignores are taken out
+//! and before the store filters out queries removed in the meantime: the
+//! log stands in for the detector, and the core of the replay filters the
+//! same way. A replay with other areas so shows what those would have
+//! done.
 //!
 //! Applying a result is what counts it in its source's `applied` counter,
 //! so a result was applied exactly when applying it raised that counter;
@@ -237,6 +239,36 @@ mod tests {
         assert_eq!(core.vision_stats(0).unwrap().glimpses, 1);
         let rec = core.store(0).unwrap().records().next().unwrap();
         assert_eq!(rec.last_glimpsed, Some(f(3).pts));
+    }
+
+    #[test]
+    fn a_box_in_an_ignored_area_is_still_part_of_the_record() {
+        let (mut core, p) = studio();
+        let cam = SourceId("cam".into());
+        let q = vec![QueryId("person".into())];
+        // The left two fifths of the picture: `det` at 0.1 lies in them.
+        let marked = crate::EngineCommand::SetIgnored {
+            source: cam.clone(),
+            areas: vec![Rect::new(0.0, 0.0, 0.4, 1.0)],
+        };
+        core.apply(&marked).unwrap();
+        tick(&mut core, &p, 0, Vec::new());
+        let found = vec![det(&q[0], 0.1), det(&q[0], 0.6)];
+        let faint = vec![Detection {
+            score: 0.2,
+            ..det(&q[0], 0.15)
+        }];
+        let frame = p.frame(&cam, 1);
+        let answer = DiscoveryResult {
+            faint: faint.clone(),
+            ..result(0, &frame, &q, Ok(found.clone()))
+        };
+        let out = tick(&mut core, &p, 2, vec![answer]);
+        let record = PassRecord::new(cam, 1, frame.pts, q, found);
+        assert_eq!(out.applied, vec![record.with_faint(faint)]);
+        let store = core.store(0).unwrap();
+        assert_eq!(store.len(), 1, "the box outside the area made a subject");
+        assert_eq!(store.records().next().unwrap().anchor().x, 0.6);
     }
 
     #[test]

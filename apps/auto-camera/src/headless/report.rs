@@ -92,6 +92,11 @@ pub(super) fn summarize(
                     state: format!("{:?}", v.state).to_lowercase(),
                     error: v.error.clone(),
                     size: [v.width, v.height],
+                    ignore: v
+                        .ignore
+                        .iter()
+                        .map(|a| [a.x, a.y, a.w, a.h].map(|c| round(c, 4)))
+                        .collect(),
                     fps: round(v.fps, 2),
                     frames: v.frames,
                     missed: v.missed,
@@ -116,6 +121,7 @@ pub(super) fn summarize(
                         unconfirmed: v.vision.retired_by.unconfirmed,
                         hidden_overflow: v.vision.retired_by.hidden_overflow,
                         query_removed: v.vision.retired_by.query_removed,
+                        ignored: v.vision.retired_by.ignored,
                     },
                 })
                 .collect()
@@ -176,6 +182,7 @@ pub(super) fn summarize(
                             source: m.source.0.clone(),
                             count: m.count,
                             kept: m.kept,
+                            ignored: m.ignored,
                             floor: round(f64::from(m.floor), 2),
                             best: m.best.map(|b| round(f64::from(b), 2)),
                             seq: m.seq,

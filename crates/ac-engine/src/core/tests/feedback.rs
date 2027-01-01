@@ -78,6 +78,7 @@ fn each_query_reports_its_count_and_best_score_per_source() {
             best: Some(0.9),
             kept: 2,
             floor: 0.35,
+            ignored: 0,
         }]
     );
 }
@@ -213,6 +214,7 @@ fn a_later_pass_replaces_the_feedback_rather_than_adding_to_it() {
             best: None,
             kept: 0,
             floor: 0.35,
+            ignored: 0,
         }],
         "the second pass's own count, not the sum, nor the first pass's"
     );

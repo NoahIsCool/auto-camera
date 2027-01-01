@@ -38,6 +38,9 @@ pub enum RetireReason {
     HiddenOverflow,
     /// The operator removed the subject's query.
     QueryRemoved,
+    /// The operator marked the area the subject was in as one to ignore
+    /// (`crate::store`, "Ignored areas").
+    Ignored,
 }
 
 /// A state change reported by the store.

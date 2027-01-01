@@ -323,6 +323,14 @@ impl SubjectRecord {
         self.subject.state == TrackState::Tracking
     }
 
+    /// The subject's anchor: the box it was last given by something other
+    /// than its tracker, which is the newest detection that matched it,
+    /// or the operator's correction since. The subject's own box follows
+    /// the tracker from there and need not be this one for long.
+    pub fn anchor(&self) -> Rect {
+        self.motion.anchor
+    }
+
     /// The newest score the subject's primary query gave it, if that query
     /// has scored it (module docs, "Two scores").
     pub fn primary_score(&self) -> Option<f64> {
