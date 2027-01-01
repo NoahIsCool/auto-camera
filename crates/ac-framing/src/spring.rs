@@ -125,14 +125,9 @@ impl Spring {
             (next, next_velocity) = (goal, pace);
         }
 
-        // A cap that is no speed is none, and under one of nothing the
-        // value stays, also over a step without end.
-        let cap = if self.max_speed >= 0.0 {
-            self.max_speed
-        } else {
-            f64::INFINITY
-        };
-        let most = cap + pace.abs();
+        // Under a bound of nothing the value stays, also over a step
+        // without end.
+        let most = self.bound(pace);
         let max_step = if most > 0.0 { most * dt } else { 0.0 };
         let step = next - self.value;
         if step.abs() > max_step {
@@ -142,6 +137,19 @@ impl Spring {
             self.value = next;
             self.velocity = next_velocity;
         }
+    }
+
+    /// The fastest the value travels on a step that is told `pace`, per
+    /// second: the speed cap and the pace together; see "A goal that
+    /// travels" in the module docs. A cap that is no speed (less than
+    /// nothing, or no number) is none, and the bound then without end.
+    pub(crate) fn bound(&self, pace: f64) -> f64 {
+        let cap = if self.max_speed >= 0.0 {
+            self.max_speed
+        } else {
+            f64::INFINITY
+        };
+        cap + pace.abs()
     }
 
     /// The spring's rate `y = 2 ln 2 / half_life`, per second: a spring

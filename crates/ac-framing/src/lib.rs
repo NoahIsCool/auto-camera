@@ -18,10 +18,11 @@
 //!    decides whether the camera should move at all (a dead zone with
 //!    hysteresis, so a subject that sways slightly gets a static shot), then
 //!    follows the ideal crop with critically damped [`Spring`]s on centre
-//!    and log-width, with explicit speed caps, the centres carrying the
-//!    pace of a subject who walks so that the shot stays composed on them
-//!    ([`controller`], "Following"), and keeps the smoothed crop inside the
-//!    source picture, whose edges are walls to the springs.
+//!    and log-width, with explicit caps on their speed and on how fast they
+//!    pick it up, the centres carrying the pace of a subject who walks so
+//!    that the shot stays composed on them ([`controller`], "Following"),
+//!    and keeps the smoothed crop inside the source picture, whose edges
+//!    are walls to the springs.
 //!
 //! Everything here is a pure function of its inputs and `dt`, so it can be
 //! tested deterministically and evaluated offline on recorded observations.
@@ -34,6 +35,7 @@ pub mod compose;
 pub mod controller;
 mod pace;
 pub mod person;
+mod pickup;
 pub mod spring;
 
 pub use compose::{Composition, SubjectGeometry, compose, compose_subject};

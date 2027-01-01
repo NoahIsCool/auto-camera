@@ -18,6 +18,18 @@ fn plain() -> FramerConfig {
     }
 }
 
+/// The default camera with no cap on what it picks up: where a test has
+/// numbers for it beside the default's, they are the following's own, and
+/// the difference is the cap's (the `starts` tests; "How hard a camera
+/// starts" in the controller's module docs).
+fn uncapped() -> FramerConfig {
+    FramerConfig {
+        max_pan_accel: 0.0,
+        max_zoom_accel: 0.0,
+        ..FramerConfig::default()
+    }
+}
+
 /// One frame of a walk: the target, the crop made of it, and the camera's
 /// speed across and down since the frame before, in crop widths a second.
 #[derive(Debug, Clone, Copy)]
@@ -135,17 +147,29 @@ fn a_walk_faster_than_the_pan_cap_stays_in_its_shot() {
 #[test]
 fn a_walk_faster_than_the_follow_cap_gets_what_both_caps_allow() {
     // 1.2 a second: 1.0 is carried, 0.2 is the spring's own, trailing as a
-    // spring trails a goal at 0.2.
+    // spring trails a goal at 0.2. The camera that is capped in what it
+    // picks up closes on the walker more gently, and has a hundredth of a
+    // crop width a second more to lose by the end of this walk. (How far
+    // the camera's speed is over the walk's then: more than, and under.)
     let start = at(0.15, 0.5, W);
-    let mut f = ShotFramer::new(FramerConfig::default(), start, A, A);
-    let frames = walk(&mut f, start, (1.2, 0.0), 2.9, 30.0);
-    let last = frames.last().unwrap();
-    assert!((last.behind(1.0) - 0.2 * plain_trail(30.0)).abs() < 0.01);
-    assert!((last.vx - 1.2).abs() < 0.01, "{}", last.vx);
-    // Catching up, the camera travelled at both caps together and no
-    // faster.
-    let top = frames.iter().map(|x| x.vx).fold(0.0, f64::max);
-    assert!((top - 1.4).abs() < 1e-9, "{top}");
+    for (config, over) in [
+        (uncapped(), (0.0, 0.01)),
+        (FramerConfig::default(), (0.01, 0.02)),
+    ] {
+        let mut f = ShotFramer::new(config, start, A, A);
+        let frames = walk(&mut f, start, (1.2, 0.0), 2.9, 30.0);
+        let last = frames.last().unwrap();
+        assert!((last.behind(1.0) - 0.2 * plain_trail(30.0)).abs() < 0.01);
+        assert!(
+            last.vx - 1.2 > over.0 && last.vx - 1.2 < over.1,
+            "{}",
+            last.vx
+        );
+        // Catching up, the camera travelled at both caps together and no
+        // faster.
+        let top = frames.iter().map(|x| x.vx).fold(0.0, f64::max);
+        assert!((top - 1.4).abs() < 1e-9, "{top}");
+    }
     // Past both caps nothing keeps up, as nothing did past the one.
     let mut f = ShotFramer::new(FramerConfig::default(), start, A, A);
     let frames = walk(&mut f, start, (1.9, 0.0), 2.0, 30.0);

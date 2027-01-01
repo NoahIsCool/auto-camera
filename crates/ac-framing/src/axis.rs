@@ -97,8 +97,8 @@
 //!
 //! What is not here: a camera that leads the walker (the specification's
 //! look room), a pace kept up while the subject is not seen (dead
-//! reckoning: the camera only glides to a stop), a cap on the camera's
-//! acceleration and a shortest hold at rest. And the goal of a moving axis
+//! reckoning: the camera only glides to a stop), a cap on how hard the
+//! camera brakes and a shortest hold at rest. And the goal of a moving axis
 //! is the target it is shown, also on a frame for which a slower source
 //! had nothing new: the pace is read over that frame ([`crate::pace`], "A
 //! target that stays"), but the spring chases a goal that is a frame old.
@@ -106,16 +106,51 @@
 //! What following does on recorded stages, and what it costs, is in the
 //! repository's HANDOFF.md ("The camera's following").
 //!
+//! # How hard it starts
+//!
+//! A spring starts as hard as its goal is far: sent to a goal a crop
+//! width away, a centre travels at its speed cap from its second frame
+//! on. So the step the spring takes is held back to what the axis may
+//! pick up ([`Caps::pickup`], [`crate::pickup`]): from rest it is at its
+//! speed cap no sooner than an even start gets it there. That is done to
+//! every axis, the zoom as well, before the walls: a wall that closes in
+//! still moves the axis as far as the wall goes. Slowing down is the
+//! spring's, the slew's and the brake's as before.
+//!
+//! An axis that carries a pace is held back in what it picks up *on top
+//! of that pace*: the cap is counted in the frame of its goal. Taking up
+//! the pace of a subject who walks off is not held back (how fast the
+//! pace carried may change is the slew's business, above), so a walker
+//! is framed nearly as before there was a cap: no further from the
+//! middle of their shot at up to half a crop width a second, and a
+//! fiftieth of the crop further at the fastest pace carried, where what
+//! is carried is still short of their pace when the camera has it. What
+//! is eased is the catching up from then on, and the way to a goal that
+//! leaps, under a camera that walks as under one that stands.
+//!
+//! In the picture an axis that carries a pace is held as well
+//! ([`Caps::with_pace`]): a centre to [`WITH_A_PACE`] crop widths a
+//! second each second, or to its cap where that is more. However the
+//! pace it carries comes up, the camera picks up no more than that. It is
+//! what the fastest walk asks, so no walk is followed worse for it,
+//! however low the cap on top of the pace is set; what it holds is a leap
+//! and a pace together, which without it show in the picture at the rate
+//! a pace is believed ([`PACE_SLEW`]).
+//!
 //! # Invariants
 //!
-//! * An axis without a [`Carry`] is a plain spring behind a dead zone: it
-//!   carries nothing, and every step is the one it took before there was
-//!   following, to the last bit.
+//! * An axis without a [`Carry`] and with no cap on what it picks up is a
+//!   plain spring behind a dead zone: it carries nothing, and every step
+//!   is the one it took before there was following, to the last bit.
 //! * An axis that rests on its goal, carrying nothing, stays exactly where
 //!   it is for as long as its targets stay inside the band and no wall
 //!   pushes it, whatever their pace reads.
 //! * In one step the spring moves by at most `(max_speed + |carried|) *
-//!   dt` of its own; only a wall that closes in moves it further.
+//!   dt` of its own, gains no more on a goal that travels at `carried`
+//!   than what it may pick up lets it ([`crate::pickup`], "The rule"),
+//!   and with a pace travels no further in the picture than what it may
+//!   pick up there lets it ([`Caps::with_pace`]); only a wall that closes
+//!   in moves it further.
 //! * `carried` is finite: zero without a carry, and with one never
 //!   larger than `most` in size, and changed by at most `slew * dt` in a
 //!   step except where `most` itself fell further than that.
@@ -143,6 +178,7 @@
 //!   for none: its frame is one on which the subject was not seen.
 
 use crate::pace::Pace;
+use crate::pickup;
 use crate::spring::Spring;
 
 /// Fraction of the engage band below which a moving axis comes to rest.
@@ -158,6 +194,26 @@ pub(crate) const LEAP: f64 = 2.0;
 /// The most the pace a centre carries changes, in crop widths per second
 /// each second; see "Following" in the module docs.
 pub(crate) const PACE_SLEW: f64 = 4.0;
+
+/// What a centre that carries a pace may pick up in the picture however
+/// low its cap on top of the pace, in crop widths per second each second;
+/// see "How hard it starts" in the module docs. It is what the fastest
+/// pace carried asks of a camera whose subject is off at once (2.55), and
+/// twice what the specification found acceptable for a crop a quarter of
+/// the picture wide (C.4).
+pub(crate) const WITH_A_PACE: f64 = 2.5;
+
+/// What a centre that may pick up `pickup` on top of the pace it carries
+/// may pick up in the picture, both in crop widths per second each
+/// second: [`WITH_A_PACE`], or `pickup` where that is more. No cap (zero)
+/// where `pickup` is none.
+pub(crate) fn with_a_pace(pickup: f64) -> f64 {
+    if pickup > 0.0 {
+        WITH_A_PACE.max(pickup)
+    } else {
+        0.0
+    }
+}
 
 /// How fast a centre that carries its target's pace slows down before an
 /// edge of the picture, in crop widths per second each second; see
@@ -298,6 +354,21 @@ pub(crate) struct Carry {
     pub(crate) brake: f64,
 }
 
+/// The caps on an axis's own travel on one step, in the axis's units.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Caps {
+    /// The fastest it travels, per second, on top of the pace it carries.
+    pub(crate) speed: f64,
+    /// The most its speed picks up on top of the pace it carries, per
+    /// second each second; see "How hard it starts" in the module docs. No
+    /// positive, finite number: no cap.
+    pub(crate) pickup: f64,
+    /// The most its speed picks up in the picture while it carries a
+    /// pace, per second each second ([`with_a_pace`], for a centre). No
+    /// positive, finite number: no cap.
+    pub(crate) with_pace: f64,
+}
+
 /// One axis with dead-zone hysteresis.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Axis {
@@ -331,18 +402,19 @@ impl Axis {
         }
     }
 
-    /// Updates the goal if the target left the band, steps the spring and
-    /// keeps it in `room`. A moving axis comes to rest near its goal, or
-    /// near the wall of `room` that keeps it from its goal. With a `carry`
-    /// the moving axis also carries its target's pace, and comes to rest
-    /// only once that pace reads slow, and without a target (or with one
-    /// that is no finite number) it glides to a stop and takes its goal
-    /// along. See "Following" in the module docs.
+    /// Updates the goal if the target left the band, steps the spring
+    /// under `caps` and keeps it in `room`. A moving axis comes to rest
+    /// near its goal, or near the wall of `room` that keeps it from its
+    /// goal. With a `carry` the moving axis also carries its target's
+    /// pace, and comes to rest only once that pace reads slow, and without
+    /// a target (or with one that is no finite number) it glides to a stop
+    /// and takes its goal along. See "Following" and "How hard it starts"
+    /// in the module docs.
     pub(crate) fn step(
         &mut self,
         target: Option<f64>,
         band: f64,
-        max_speed: f64,
+        caps: Caps,
         carry: Option<Carry>,
         dt: f64,
         room: &Room,
@@ -394,8 +466,25 @@ impl Axis {
                 self.goal += travel;
             }
         }
-        self.spring.max_speed = max_speed;
+        self.spring.max_speed = caps.speed;
+        let was = self.spring.velocity;
         self.spring.follow(self.goal, self.carried, dt);
+        // Held to what it may pick up: on top of the pace it carries, and
+        // with a pace in the picture as well.
+        let bound = self.spring.bound(self.carried);
+        pickup::hold_back(
+            &mut self.spring,
+            from,
+            was,
+            self.carried,
+            bound,
+            caps.pickup,
+            dt,
+        );
+        if self.carried != 0.0 {
+            let with = caps.with_pace;
+            pickup::hold_back(&mut self.spring, from, was, 0.0, bound, with, dt);
+        }
         if let Some(carry) = carry {
             room.ease(self.walls, &mut self.spring, from, carry.brake, dt);
         }

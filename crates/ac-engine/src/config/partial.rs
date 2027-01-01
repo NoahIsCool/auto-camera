@@ -43,8 +43,9 @@ where
 }
 
 /// Checks that every framing parameter is a positive finite number, but
-/// for `max_follow_speed`, which may also be zero: a camera that carries
-/// nothing of its subject's pace.
+/// for three that may also be zero: `max_follow_speed` (a camera that
+/// carries nothing of its subject's pace), and `max_pan_accel` and
+/// `max_zoom_accel` (no cap on what a camera picks up).
 pub(super) fn validate_framing(f: &FramerConfig) -> Result<(), String> {
     let values = [
         ("pan_half_life", f.pan_half_life),
@@ -61,11 +62,17 @@ pub(super) fn validate_framing(f: &FramerConfig) -> Result<(), String> {
             return Err(format!("framing.{name} must be a positive number, got {v}"));
         }
     }
-    let follow = f.max_follow_speed;
-    if !(follow.is_finite() && follow >= 0.0) {
-        return Err(format!(
-            "framing.max_follow_speed must be zero or a positive number, got {follow}"
-        ));
+    let or_zero = [
+        ("max_follow_speed", f.max_follow_speed),
+        ("max_pan_accel", f.max_pan_accel),
+        ("max_zoom_accel", f.max_zoom_accel),
+    ];
+    for (name, v) in or_zero {
+        if !(v.is_finite() && v >= 0.0) {
+            return Err(format!(
+                "framing.{name} must be zero or a positive number, got {v}"
+            ));
+        }
     }
     Ok(())
 }

@@ -98,10 +98,21 @@ fn a_box_that_flickers_after_a_walk_does_not_leave_the_camera_ahead_of_it() {
     // out goes on reading the walk: its camera stands 0.6 s of the walk
     // ahead of the box (0.3 of the crop from half a crop a second) for as
     // long as the flicker lasts.
-    for speed in [0.5, 1.0] {
+    //
+    // (The walk's pace, and between which parts of it the camera runs on
+    // at most: with no cap on what it picks up, and by default. Falling
+    // back from a pace it still carries is picking up speed in the frame
+    // of its goal, and held: from the fastest pace the default camera
+    // runs on a fourteenth further.)
+    for (speed, config, ran_on) in [
+        (0.5, uncapped(), (0.25, 0.31)),
+        (1.0, uncapped(), (0.25, 0.31)),
+        (0.5, FramerConfig::default(), (0.25, 0.31)),
+        (1.0, FramerConfig::default(), (0.31, 0.33)),
+    ] {
         let places = row(0.15, steady(speed, 1.5).chain(flicker(0.1, 4.0)));
         let middle = places[44] + 0.05 * W;
-        let (frames, f) = shown(FramerConfig::default(), &places);
+        let (frames, f) = shown(config, &places);
         let ahead: Vec<f64> = frames
             .iter()
             .map(|x| (x.crop.center.x - middle) / W)
@@ -111,7 +122,7 @@ fn a_box_that_flickers_after_a_walk_does_not_leave_the_camera_ahead_of_it() {
         // the middle of the flicker before long.
         let most = ahead.iter().cloned().fold(0.0, f64::max);
         assert!(
-            most > 0.25 * speed && most < 0.31 * speed,
+            most > ran_on.0 * speed && most < ran_on.1 * speed,
             "{speed}: {most}"
         );
         for (second, within) in [(2, 0.11), (3, 0.025), (4, 0.006)] {
@@ -289,12 +300,14 @@ fn a_walk_that_goes_on_under_a_flicker_is_followed_as_by_the_plain_camera() {
 fn a_walk_that_starts_against_a_leap_is_picked_up_a_little_later() {
     // A standing box re-seated 0.3 crop widths to the right, and half a
     // second later its subject walks off to the left at 0.3 a second:
-    // the leap is still held against the walk, and the camera is 0.04
+    // the leap is still held against the walk, and the camera is 0.02
     // further behind a second into it, and 0.03 after two. (The crop
-    // behind the walker 1, 2 and 3 s into the walk.)
-    let trailing = |seat: f64| {
+    // behind the walker 1, 2 and 3 s into the walk.) With no cap on what
+    // it picks up the camera had gone after the re-seat harder, and was
+    // 0.04 further behind a second into the walk.
+    let trailing = |config: FramerConfig, seat: f64| {
         let start = at(0.5, 0.5, W);
-        let mut f = ShotFramer::new(FramerConfig::default(), start, A, A);
+        let mut f = ShotFramer::new(config, start, A, A);
         let (mut state, mut place) = (5u64, 0.5);
         let mut behind = Vec::new();
         for k in 0..136 {
@@ -312,13 +325,15 @@ fn a_walk_that_starts_against_a_leap_is_picked_up_a_little_later() {
         }
         behind
     };
-    let (plain, seated) = (trailing(0.0), trailing(0.3));
-    for (k, (wanted, with)) in [(0.070, 0.112), (0.011, 0.042), (0.001, 0.013)]
-        .into_iter()
-        .enumerate()
-    {
-        assert!((plain[k] - wanted).abs() < 5e-3, "{plain:?}");
-        assert!((seated[k] - with).abs() < 5e-3, "{seated:?}");
+    for (config, with) in [
+        (FramerConfig::default(), [0.090, 0.039, 0.013]),
+        (uncapped(), [0.112, 0.042, 0.013]),
+    ] {
+        let (plain, seated) = (trailing(config, 0.0), trailing(config, 0.3));
+        for (k, wanted) in [0.070, 0.011, 0.001].into_iter().enumerate() {
+            assert!((plain[k] - wanted).abs() < 5e-3, "{plain:?}");
+            assert!((seated[k] - with[k]).abs() < 5e-3, "{seated:?}");
+        }
     }
 }
 
