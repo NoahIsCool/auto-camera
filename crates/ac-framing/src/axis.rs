@@ -119,23 +119,27 @@
 //!
 //! An axis that carries a pace is held back in what it picks up *on top
 //! of that pace*: the cap is counted in the frame of its goal. Taking up
-//! the pace of a subject who walks off is not held back (how fast the
-//! pace carried may change is the slew's business, above), so a walker
-//! is framed nearly as before there was a cap: no further from the
-//! middle of their shot at up to half a crop width a second, and a
-//! fiftieth of the crop further at the fastest pace carried, where what
-//! is carried is still short of their pace when the camera has it. What
-//! is eased is the catching up from then on, and the way to a goal that
+//! the pace of a subject who walks off is not held back there (how fast
+//! the pace carried may change is the slew's business, above). What is
+//! eased is the catching up from then on, and the way to a goal that
 //! leaps, under a camera that walks as under one that stands.
 //!
 //! In the picture an axis that carries a pace is held as well
 //! ([`Caps::with_pace`]): a centre to [`WITH_A_PACE`] crop widths a
 //! second each second, or to its cap where that is more. However the
 //! pace it carries comes up, the camera picks up no more than that. It is
-//! what the fastest walk asks, so no walk is followed worse for it,
-//! however low the cap on top of the pace is set; what it holds is a leap
-//! and a pace together, which without it show in the picture at the rate
-//! a pace is believed ([`PACE_SLEW`]).
+//! what taking up the fastest walk asks, so no walk is followed worse for
+//! it, however low the cap on top of the pace is set. What it holds is a
+//! leap and a pace together, which without it show in the picture at the
+//! rate a pace is believed ([`PACE_SLEW`]), and a pace that turns round:
+//! behind someone who turns on the spot at a run the pace carried changes
+//! at that rate too, and the camera picks the new way up at this one.
+//!
+//! What is seen of an axis is held by the hold in the picture: with a
+//! pace the second cap, and without one the first, whose frame is the
+//! picture's then. From one step to the next the speed that its travel
+//! shows grows by no more than that cap allows between the middles of
+//! the two steps ([`crate::pickup`], "What a viewer sees").
 //!
 //! # Invariants
 //!
@@ -151,6 +155,15 @@
 //!   and with a pace travels no further in the picture than what it may
 //!   pick up there lets it ([`Caps::with_pace`]); only a wall that closes
 //!   in moves it further.
+//! * From one step to the next, the speed an axis's travel shows in the
+//!   picture grows, the way it goes, by no more than it may pick up there
+//!   between the middles of the two steps: half of each step, at
+//!   [`Caps::with_pace`] for a step with a pace and at [`Caps::pickup`]
+//!   for one without. That is exact for an axis no wall moves or eases.
+//! * An axis that is shown the mirror image of its targets, in the
+//!   mirror image of its room, is the mirror image; to the last bit
+//!   where the mirror stands at nothing, so that mirroring rounds no
+//!   number.
 //! * `carried` is finite: zero without a carry, and with one never
 //!   larger than `most` in size, and changed by at most `slew * dt` in a
 //!   step except where `most` itself fell further than that.
@@ -198,9 +211,10 @@ pub(crate) const PACE_SLEW: f64 = 4.0;
 /// What a centre that carries a pace may pick up in the picture however
 /// low its cap on top of the pace, in crop widths per second each second;
 /// see "How hard it starts" in the module docs. It is what the fastest
-/// pace carried asks of a camera whose subject is off at once (2.55), and
+/// pace carried asks of a camera whose subject is off at once (2.55),
 /// twice what the specification found acceptable for a crop a quarter of
-/// the picture wide (C.4).
+/// the picture wide (C.4), and the default of the cap on top of the pace
+/// as well ([`crate::FramerConfig::max_pan_accel`]).
 pub(crate) const WITH_A_PACE: f64 = 2.5;
 
 /// What a centre that may pick up `pickup` on top of the pace it carries
@@ -484,6 +498,10 @@ impl Axis {
         if self.carried != 0.0 {
             let with = caps.with_pace;
             pickup::hold_back(&mut self.spring, from, was, 0.0, bound, with, dt);
+            // A step cut there may end the faster for being further
+            // behind: not faster on top of its pace than the first hold
+            // let it (`pickup`, "Two frames").
+            pickup::no_faster(&mut self.spring, from, was, self.carried, caps.pickup, dt);
         }
         if let Some(carry) = carry {
             room.ease(self.walls, &mut self.spring, from, carry.brake, dt);

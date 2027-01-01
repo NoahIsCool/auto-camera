@@ -2,9 +2,13 @@
 //! crop widths; the zoom's; what a shot picks up with its subject; the
 //! defaults, a config from before them and settings that are no cap. See
 //! "How hard a camera starts" in the controller's module docs; the axis's
-//! own tests are in `axis/tests/starts.rs`.
+//! own tests are in `axis/tests/starts.rs`, and what the caps cost someone
+//! who turns round or paces, the other way round and with springs that
+//! snap, in `starts/turns.rs`.
 
 use super::*;
+
+mod turns;
 
 /// Thirty frames a second.
 const DT: f64 = 1.0 / 30.0;
@@ -45,26 +49,26 @@ fn a_shot_sent_across_the_picture_picks_up_speed_evenly() {
     let mut f = ShotFramer::new(FramerConfig::default(), from, A, A);
     let eased = speeds(&mut f, to, 60);
     // Over frame n the crop travels at the mean of an even start's speeds
-    // at its two ends: 1.25 crop widths a second each second, so the speed
-    // cap of 0.4 is met after 0.32 s, in the tenth frame.
-    for (n, (vx, vy, zoom)) in eased.iter().enumerate().take(9) {
-        let even = 1.25 * (n as f64 + 0.5) * DT;
+    // at its two ends: 2.5 crop widths a second each second, so the speed
+    // cap of 0.4 is met after 0.16 s, within the fifth frame.
+    for (n, (vx, vy, zoom)) in eased.iter().enumerate().take(4) {
+        let even = 2.5 * (n as f64 + 0.5) * DT;
         assert!((vx - even).abs() < 1e-9, "frame {n}: {vx} against {even}");
         assert!((vy - even).abs() < 1e-9, "frame {n}: {vy} against {even}");
         assert_eq!(*zoom, 0.0);
     }
-    for (n, (vx, vy, _)) in eased.iter().enumerate().skip(10).take(20) {
+    for (n, (vx, vy, _)) in eased.iter().enumerate().skip(5).take(20) {
         assert!((vx - 0.4).abs() < 1e-9, "frame {n}: {vx}");
         assert!((vy - 0.4).abs() < 1e-9, "frame {n}: {vy}");
     }
     assert!(eased.iter().all(|(vx, vy, _)| vx.max(*vy) <= 0.4 + 1e-9));
     // With no cap on it the same shot is at full speed in its second
-    // frame: thirty times the specification's accepted peak within one
-    // frame, which is the fault.
+    // frame: it picks up within one frame what the default gives it five
+    // for, which is the fault.
     let mut f = ShotFramer::new(picking_up(0.0, 0.0), from, A, A);
     let hard = speeds(&mut f, to, 60);
     assert!(hard[1].0 > 0.39 && hard[1].1 > 0.39, "{:?}", hard[1]);
-    assert!(eased[1].0 < 0.07);
+    assert!(eased[1].0 < 0.13);
     // Both arrive.
     for config in [FramerConfig::default(), picking_up(0.0, 0.0)] {
         let mut f = ShotFramer::new(config, from, A, A);
@@ -76,9 +80,11 @@ fn a_shot_sent_across_the_picture_picks_up_speed_evenly() {
 #[test]
 fn the_pans_cap_is_counted_in_crop_widths() {
     // A crop twice as wide, sent one crop width across, starts twice as
-    // hard in the picture and just as hard in the crop.
-    let mut narrow = ShotFramer::new(FramerConfig::default(), at(0.3, 0.5, 0.2), A, A);
-    let mut wide = ShotFramer::new(FramerConfig::default(), at(0.3, 0.5, 0.4), A, A);
+    // hard in the picture and just as hard in the crop. (Under half the
+    // default's cap, which gives a start eight frames to show in.)
+    let half = picking_up(1.25, 0.8);
+    let mut narrow = ShotFramer::new(half, at(0.3, 0.5, 0.2), A, A);
+    let mut wide = ShotFramer::new(half, at(0.3, 0.5, 0.4), A, A);
     let a = speeds(&mut narrow, at(0.5, 0.5, 0.2), 8);
     let b = speeds(&mut wide, at(0.7, 0.5, 0.4), 8);
     for (n, (a, b)) in a.iter().zip(&b).enumerate() {
@@ -171,10 +177,17 @@ fn with_its_subject_a_shot_picks_up_what_the_fastest_pace_asks_at_most() {
     let (hardest, top) = picked_up(FramerConfig::default());
     assert!(hardest > 2.45 && hardest < 2.5 + 1e-9, "{hardest}");
     assert!(top > 1.39 && top < 1.4 + 1e-9, "{top}");
-    // That bound is not the pan's cap doubled: it is what the fastest
-    // pace asks, and stands where the cap is set lower. A cap set higher
-    // takes its place.
-    for (cap, bound) in [(0.3, 2.5), (0.8, 2.5), (2.5, 2.5), (3.0, 3.0), (4.0, 4.0)] {
+    // That bound is what the fastest pace asks, and the default of the
+    // pan's own cap as well. It stands where the cap is set lower, and a
+    // cap set higher takes its place.
+    for (cap, bound) in [
+        (0.3, 2.5),
+        (0.8, 2.5),
+        (1.25, 2.5),
+        (2.5, 2.5),
+        (3.0, 3.0),
+        (4.0, 4.0),
+    ] {
         let (hardest, _) = picked_up(picking_up(cap, 0.8));
         assert!(
             hardest > bound - 0.05 && hardest < bound + 1e-9,
@@ -188,10 +201,10 @@ fn the_caps_have_defaults_that_a_config_from_before_them_takes() {
     use serde::Deserialize;
     use serde::de::value::{Error, MapDeserializer};
     let default = FramerConfig::default();
-    assert_eq!((default.max_pan_accel, default.max_zoom_accel), (1.25, 0.8));
-    // A pan and a zoom are at their speed caps a third of a second after
-    // they start, as the docs say.
-    assert!((default.max_pan_speed / default.max_pan_accel - 0.32).abs() < 1e-12);
+    assert_eq!((default.max_pan_accel, default.max_zoom_accel), (2.5, 0.8));
+    // A pan is at its speed cap a sixth of a second after it starts and a
+    // zoom a third, as the docs say.
+    assert!((default.max_pan_speed / default.max_pan_accel - 0.16).abs() < 1e-12);
     assert!((default.max_zoom_speed / default.max_zoom_accel - 0.3125).abs() < 1e-12);
     let before = [
         ("pan_half_life", 0.45),
@@ -265,10 +278,12 @@ fn caps_that_are_none_are_one_camera_and_not_the_default_one() {
 fn slowing_down_is_left_as_hard_as_it_was() {
     // A walker at 0.8 crop widths a second who stops dead: the camera that
     // carries their pace slows at up to 2.8 crop widths a second each
-    // second, over twice what it may pick up, runs past where they stopped
-    // and comes back. The cap takes nothing from that: the stop is the one
-    // of a camera without it. Capping how hard a camera slows is not built
-    // (it needs the shot to lead its subject); this pins what is.
+    // second, more than it may pick up, runs past where they stopped and
+    // comes back. The cap takes nothing from that: by default the walk
+    // and the stop are those of the camera without it, to the last bit,
+    // and under half the default's cap the stop is. Capping how hard a
+    // camera slows is not built (it needs the shot to lead its subject);
+    // this pins what is.
     let stop = |config: FramerConfig| {
         let start = at(0.2, 0.5, 0.2);
         let mut f = ShotFramer::new(config, start, A, A);
@@ -285,7 +300,9 @@ fn slowing_down_is_left_as_hard_as_it_was() {
             .chain(speeds(&mut f, target, 240).iter().map(|s| s.0))
             .collect::<Vec<_>>()
     };
-    let (eased, free) = (stop(FramerConfig::default()), stop(picking_up(0.0, 0.0)));
+    let free = stop(picking_up(0.0, 0.0));
+    assert_eq!(stop(FramerConfig::default()), free);
+    let eased = stop(picking_up(1.25, 0.8));
     for speeds in [&eased, &free] {
         let hardest = speeds
             .windows(2)
@@ -296,8 +313,8 @@ fn slowing_down_is_left_as_hard_as_it_was() {
         assert!(back < -0.15 && back > -0.18, "{back}");
         assert!(speeds[240].abs() < 1e-6, "{}", speeds[240]);
     }
-    // The two walked a little apart (the capped camera closes on a walker
-    // more gently) and stop alike to the thousandth.
+    // Those two walked a little apart (the camera that is capped lower
+    // closes on a walker more gently) and stop alike to the thousandth.
     for (n, (a, b)) in eased.iter().zip(&free).enumerate() {
         assert!((a - b).abs() < 2e-3, "frame {n}: {a} against {b}");
     }

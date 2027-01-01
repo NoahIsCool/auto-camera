@@ -4,9 +4,16 @@
 //! frame of a goal that travels, in which taking up its pace is slowing
 //! down, and the picture's, in which it is picking up; a step within
 //! which the axis turns round; that a step is only ever held back; and
-//! that no step of a real spring picks up more than it may.
+//! that no step of a real spring picks up more than it may. How a step
+//! ends against its own travel, and what is seen of a held spring from
+//! one step to the next, is in `tests/shown.rs`; springs that snap, the
+//! mirror image, numbers that are none and a spring left alone beside
+//! one that is held in `tests/whole.rs`.
 
 use super::*;
+
+mod shown;
+mod whole;
 
 /// The next value of a fixed pseudo-random sequence, in `0..1`.
 fn next(state: &mut u64) -> f64 {
@@ -132,13 +139,6 @@ fn a_start_goes_on_from_the_speed_the_axis_had() {
     let spring = held(0.3, 0.1, 0.5, 1.5, f64::INFINITY, 0.1);
     assert!((spring.value - (0.3 + 0.01 + 0.0075)).abs() < 1e-15);
     assert!((spring.velocity - 0.25).abs() < 1e-15);
-    // The speed it had the other way counts for nothing: the step starts
-    // from rest, as slowing down is free.
-    for was in [-0.1, -3.0] {
-        let spring = held(0.3, was, 0.5, 1.5, f64::INFINITY, 0.1);
-        assert!((spring.value - (0.3 + 0.0075)).abs() < 1e-15, "{was}");
-        assert!((spring.velocity - 0.15).abs() < 1e-15, "{was}");
-    }
     // Mirrored.
     let spring = held(0.3, -0.1, -0.5, 1.5, f64::INFINITY, 0.1);
     assert!((spring.value - (0.3 - 0.01 - 0.0075)).abs() < 1e-15);
@@ -146,16 +146,81 @@ fn a_start_goes_on_from_the_speed_the_axis_had() {
 }
 
 #[test]
+fn in_a_frame_that_stands_a_speed_the_other_way_is_lost_before_the_start() {
+    // At 1.5 a second each second, a speed of 0.1 the other way takes
+    // 0.0667 s to lose. The axis stands for that long and starts evenly
+    // in the 0.0333 s that are left of a tenth of a second: 1.5 / 2 of
+    // their square on, at 0.05. (How fast it went the other way; how far
+    // the step gets, and how fast it ends.)
+    let third = 0.1 / 3.0;
+    for (was, far, speed) in [
+        (-0.1, 1.5 * third * third / 2.0, 0.05),
+        (-0.03, 1.5 * 0.08 * 0.08 / 2.0, 0.12),
+        // All of the step, or more, to lose it: it stands.
+        (-0.15, 0.0, 0.0),
+        (-3.0, 0.0, 0.0),
+        (f64::NEG_INFINITY, 0.0, 0.0),
+    ] {
+        for sign in [1.0, -1.0] {
+            let spring = held(0.3, sign * was, sign * 0.5, 1.5, f64::INFINITY, 0.1);
+            let case = format!("{was} {sign}");
+            assert!((spring.value - (0.3 + sign * far)).abs() < 1e-15, "{case}");
+            assert!((spring.velocity - sign * speed).abs() < 1e-15, "{case}");
+        }
+    }
+    // Under a speed cap that the start meets within the step as well: a
+    // second, of which 0.0667 s standing, 0.2 s up to a cap of 0.3 and
+    // the rest at it.
+    let spring = held(0.0, -0.1, 0.9, 1.5, 0.3, 1.0);
+    let far = 0.3 * 0.2 / 2.0 + 0.3 * (1.0 - 0.1 / 1.5 - 0.2);
+    assert!((spring.value - far).abs() < 1e-15, "{}", spring.value);
+    assert_eq!(spring.velocity, 0.3);
+}
+
+#[test]
+fn in_a_frame_that_travels_a_speed_the_other_way_counts_for_nothing() {
+    // On top of a pace of 0.3 the same axis, 0.1 or 3 short of the pace
+    // and pulled ahead of its goal, starts as from rest there: the pace
+    // of such a frame is another on every step, and what the axis has
+    // "the other way" in it is in part that change (the module docs, "A
+    // step that turns the axis round").
+    for pace in [0.3, -0.3, 1e-9] {
+        for short in [0.1, 3.0] {
+            for sign in [1.0, -1.0] {
+                let (from, dt) = (0.3, 0.1);
+                let mut spring = Spring::new(from + pace * dt + sign * 0.5, 0.45, f64::INFINITY);
+                spring.velocity = pace + sign * 1e3;
+                hold(&mut spring, from, pace - sign * short, pace, 1.5, dt);
+                let gained = spring.value - from - pace * dt;
+                let case = format!("{pace} {short} {sign}");
+                assert!((gained - sign * 0.0075).abs() < 1e-15, "{case}");
+                assert!(
+                    (spring.velocity - pace - sign * 0.15).abs() < 1e-12,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_step_within_reach_is_the_springs_own_to_the_last_bit() {
     // From 0.1 a second, a tenth of a second at 1.5 reaches 0.0175, and
-    // 0.25 a second.
+    // 0.25 a second. A step that got less far shows less speed than
+    // that start, and may end 0.075 above what it shows (`tests/shown.rs`).
+    // (How far the step went, and the fastest it may end the way it went.)
     let reach = 0.1 * 0.1 + 1.5 * 0.01 / 2.0;
-    for step in [0.0, 1e-9, 0.01, reach - 1e-12] {
+    for (step, most) in [
+        (0.0, 0.075),
+        (1e-9, 0.075 + 1e-8),
+        (0.01, 0.175),
+        (reach - 1e-12, 0.25 - 1e-11),
+    ] {
         for sign in [1.0, -1.0] {
             // With any speed that it may have picked up by then, or
-            // slowed to: the other way, what an even start from rest
-            // comes to (0.15).
-            for own in [0.25, 0.2, 0.1, 0.0, -0.1, -0.15] {
+            // slowed to: the other way, what is left of a step's start
+            // (0.15) once the 0.1 it had is lost.
+            for own in [most - 1e-12, 0.07, 0.0, -0.03, -0.05] {
                 let mut spring = Spring::new(0.3 + sign * step, 0.45, 0.4);
                 spring.velocity = sign * own;
                 let before = spring;
@@ -164,13 +229,18 @@ fn a_step_within_reach_is_the_springs_own_to_the_last_bit() {
             }
             // One that ended faster is left where the spring put it, and
             // slowed to that.
-            for (own, left) in [(7.0, 0.25), (0.26, 0.25), (-7.0, -0.15)] {
+            for (own, left) in [
+                (7.0, most),
+                (most + 0.01, most),
+                (-0.06, -0.05),
+                (-7.0, -0.05),
+            ] {
                 let mut spring = Spring::new(0.3 + sign * step, 0.45, 0.4);
                 spring.velocity = sign * own;
                 hold(&mut spring, 0.3, sign * 0.1, 0.0, 1.5, 0.1);
                 assert_eq!(spring.value, 0.3 + sign * step, "{step} {sign}");
                 assert!(
-                    (spring.velocity - sign * left).abs() < 1e-15,
+                    (spring.velocity - sign * left).abs() < 1e-13,
                     "{step} {sign} {own}: {}",
                     spring.velocity
                 );
@@ -184,41 +254,75 @@ fn a_step_within_reach_is_the_springs_own_to_the_last_bit() {
 }
 
 #[test]
-fn a_step_that_is_cut_ends_no_faster_than_the_springs_own_did() {
+fn a_step_that_is_cut_ends_no_faster_than_a_spring_that_far_behind_may() {
     // From rest, a tenth of a second at 1.5 reaches 0.0075 and 0.15 a
-    // second. A spring whose own step went further but ended slower than
-    // that (its pull fell under the cap on the way, or it had all but
-    // arrived) keeps the speed it ended with; one that ended faster gets
-    // the even start's; one that ended on its way back, or with a speed
-    // that is no number, stands.
-    for (own, left) in [
-        (0.1, 0.1),
-        (0.15, 0.15),
-        (0.2, 0.15),
-        (1e9, 0.15),
-        (0.0, 0.0),
-        (-0.3, 0.0),
-        (f64::NAN, 0.0),
+    // second. A spring whose own step went 0.05 is cut 0.0425 short of
+    // where it put itself, and may end the step faster than its own did
+    // by that, times its rate (3.08 a second at a half-life of 0.45 s,
+    // so 0.131): that far behind, a spring that much faster is never
+    // ahead of one left alone. That is less than the even start's speed
+    // only where the spring's own step ended all but standing. A spring
+    // that ended on its way back, or with a speed that is no number,
+    // counts as one that stood. (How far the spring's own step went and
+    // how fast it ended; how fast the held step ends.)
+    let rate = 2.0 * std::f64::consts::LN_2 / 0.45;
+    for (step, own, left) in [
+        (0.05, 0.1, 0.15),
+        (0.05, 0.15, 0.15),
+        (0.05, 1e9, 0.15),
+        (0.05, 0.02, 0.15),
+        (0.05, 0.01, 0.01 + rate * 0.0425),
+        (0.05, 0.0, rate * 0.0425),
+        (0.05, -0.3, rate * 0.0425),
+        (0.05, f64::NAN, rate * 0.0425),
+        // Cut by little, it is the spring's own speed and little more.
+        (0.0085, 0.1, 0.1 + rate * 0.001),
+        (0.0085, 0.0, rate * 0.001),
+        (0.0085, 0.2, 0.15),
     ] {
         for sign in [1.0, -1.0] {
-            let mut spring = Spring::new(0.3 + sign * 0.05, 0.45, f64::INFINITY);
+            let mut spring = Spring::new(0.3 + sign * step, 0.45, f64::INFINITY);
             spring.velocity = sign * own;
             hold(&mut spring, 0.3, 0.0, 0.0, 1.5, 0.1);
             assert!((spring.value - (0.3 + sign * 0.0075)).abs() < 1e-15);
             assert!(
-                (spring.velocity - sign * left).abs() < 1e-15,
-                "{own} {sign}: {}",
+                (spring.velocity - sign * left).abs() < 1e-12,
+                "{step} {own} {sign}: {}",
                 spring.velocity
             );
         }
+    }
+    // The rate is the spring's own. One that snaps (no half-life, or one
+    // that is no number) has no speed of its own after any step, and any
+    // cut leaves it the even start's; one that never moves of itself (a
+    // half-life without end) keeps to the speed its own step ended with.
+    for (half_life, own, left) in [
+        (0.0, 0.0, 0.15),
+        (-1.0, 0.0, 0.15),
+        (f64::NAN, 0.0, 0.15),
+        (f64::INFINITY, 0.0, 0.0),
+        (f64::INFINITY, 0.1, 0.1),
+        (f64::INFINITY, 0.4, 0.15),
+    ] {
+        let mut spring = Spring::new(0.35, half_life, f64::INFINITY);
+        spring.velocity = own;
+        hold(&mut spring, 0.3, 0.0, 0.0, 1.5, 0.1);
+        assert!((spring.value - 0.3075).abs() < 1e-15, "{half_life}");
+        assert!(
+            (spring.velocity - left).abs() < 1e-15,
+            "{half_life} {own}: {}",
+            spring.velocity
+        );
     }
 }
 
 #[test]
 fn slowing_down_is_never_held_back() {
     // Whatever speed the axis had on its goal, a step that gains less on
-    // it than that speed would have is left alone, under the smallest cap
-    // there is.
+    // it than that speed would have, and ends slower than the step as a
+    // whole went (as one does over which the axis slowed all through),
+    // is left alone, under the smallest cap there is. (`tests/shown.rs`
+    // has the same of real springs.)
     let mut state = 11u64;
     for _ in 0..2000 {
         let pace = if next(&mut state) < 0.3 {
@@ -231,8 +335,9 @@ fn slowing_down_is_never_held_back() {
         let step = (was - pace) * dt * next(&mut state);
         let most = 0.1 + 3.0 * next(&mut state);
         let mut spring = Spring::new(0.5 + pace * dt + step, 0.45, most);
-        // Slower on its goal than it was, the way it went.
-        spring.velocity = pace + (was - pace) * next(&mut state);
+        // Slower on its goal than it was, the way it went, and than
+        // the step shows it went on the whole.
+        spring.velocity = pace + step / dt * next(&mut state);
         let before = spring;
         hold(&mut spring, 0.5, was, pace, 1e-9, dt);
         assert_eq!(spring, before, "{was} {pace} {dt} {step}");
@@ -240,18 +345,80 @@ fn slowing_down_is_never_held_back() {
 }
 
 #[test]
-fn an_axis_that_turns_round_within_a_step_ends_it_no_faster_than_an_even_start() {
-    // An axis that loses ground on a goal a unit ahead of it. The spring
-    // pulls it about within the one step, and would have it gaining by
-    // nearly what it was losing as the step ends: more than it may pick
-    // up in a step. (How fast it was losing ground, and what comes of the
-    // step: cut, since it gained ground on the whole; and slowed to the
-    // speed an even start from rest has come to, since the spring ended
-    // faster. With neither the step is the spring's own.)
+fn an_axis_that_turns_round_in_a_frame_that_stands_first_loses_the_speed_it_had() {
+    // An axis that travels away from a goal a unit off. The spring pulls
+    // it about within the one step (9.5 a second each second, that far
+    // off) and would have it coming at nearly the speed it was going
+    // at: more than it may pick up in a step. Held at 1.25, the speed it
+    // had the other way is lost first, at that rate, and the start is
+    // what is left of the step. (How fast it went away; whether the
+    // spring's own step came out nearer the goal on the whole; how far
+    // the held step gets that way, and how fast it ends.)
+    let dt = 1.0 / 30.0;
+    let left = dt - 0.02 / 1.25;
+    for (away, nearer, far, speed) in [
+        (0.02, true, 1.25 * left * left / 2.0, 1.25 * dt - 0.02),
+        (0.1, true, 0.0, 0.0),
+        (0.17, false, 0.0, 0.0),
+        (0.32, false, 0.0, 0.0),
+    ] {
+        for way in [1.0, -1.0] {
+            let mut spring = Spring::new(0.2, 0.45, f64::INFINITY);
+            spring.velocity = -away * way;
+            spring.follow(0.2 + way, 0.0, dt);
+            let own = spring;
+            let gained = |s: &Spring| (s.value - 0.2) * way;
+            let case = format!("{away} {way}");
+            // (Coming, as its own step ends: barely, from the fastest.)
+            assert!(own.velocity * way > 0.0, "{case}");
+            assert!(away > 0.3 || own.velocity * way > 3.0 * 1.25 * dt, "{case}");
+            hold(&mut spring, 0.2, -away * way, 0.0, 1.25, dt);
+            if nearer {
+                // Cut to the start that is left: none, where losing the
+                // speed takes the whole step.
+                assert!(gained(&own) > far + 1e-3, "{case}");
+                assert!((gained(&spring) - far).abs() < 1e-15, "{case}");
+            } else {
+                // Away on the whole: slowing down, and the spring's own.
+                assert!(gained(&own) < 0.0, "{case}");
+                assert_eq!(spring.value, own.value, "{case}");
+            }
+            assert!(
+                (spring.velocity * way - speed).abs() < 1e-15,
+                "{case}: {}",
+                spring.velocity
+            );
+        }
+    }
+    // One that a weak pull turns, and that ends the step within what is
+    // left of its start, is the spring's own; so is every one without a
+    // cap.
+    for (away, off, pickup) in [(0.01, 0.05, 1.25), (0.32, 1.0, f64::INFINITY)] {
+        let mut spring = Spring::new(0.2, 0.45, f64::INFINITY);
+        spring.velocity = -away;
+        spring.follow(0.2 + off, 0.0, dt);
+        let own = spring;
+        assert!(own.velocity > 0.0, "{away}");
+        hold(&mut spring, 0.2, -away, 0.0, pickup, dt);
+        assert_eq!(spring, own, "{away}");
+    }
+}
+
+#[test]
+fn an_axis_that_turns_round_on_top_of_a_pace_starts_as_from_rest_there() {
+    // An axis that loses ground on a goal a unit ahead of it, which
+    // travels. The spring pulls it about within the one step, and would
+    // have it gaining by nearly what it was losing as the step ends. In
+    // a frame that travels, what the axis was losing counts for nothing:
+    // the step is an even start from rest on top of the pace. (How fast
+    // it was losing ground, and what comes of the step: cut, since it
+    // gained ground on the whole; and slowed to the speed an even start
+    // from rest has come to, since the spring ended faster. With neither
+    // the step is the spring's own.)
     let dt = 1.0 / 30.0;
     let even = 1.25 * dt;
     for (losing, cut, slowed) in [(0.1, true, true), (0.17, false, true), (0.32, false, false)] {
-        for pace in [0.0, 0.3, -0.7] {
+        for pace in [0.3, -0.7] {
             for way in [1.0, -1.0] {
                 let mut spring = Spring::new(0.2, 0.45, f64::INFINITY);
                 spring.velocity = pace - losing * way;
@@ -282,15 +449,16 @@ fn an_axis_that_turns_round_within_a_step_ends_it_no_faster_than_an_even_start()
     }
     // Under a smaller cap the last of them is slowed as well, and with no
     // cap none is touched.
+    let pace = 0.3;
     let mut spring = Spring::new(0.2, 0.45, f64::INFINITY);
-    spring.velocity = -0.32;
-    spring.follow(1.2, 0.0, dt);
+    spring.velocity = pace - 0.32;
+    spring.follow(1.2 + pace * dt, pace, dt);
     let own = spring;
-    hold(&mut spring, 0.2, -0.32, 0.0, 0.3, dt);
+    hold(&mut spring, 0.2, pace - 0.32, pace, 0.3, dt);
     assert_eq!(spring.value, own.value);
-    assert!((spring.velocity - 0.3 * dt).abs() < 1e-15);
+    assert!((spring.velocity - pace - 0.3 * dt).abs() < 1e-15);
     let mut spring = own;
-    hold(&mut spring, 0.2, -0.32, 0.0, f64::INFINITY, dt);
+    hold(&mut spring, 0.2, pace - 0.32, pace, f64::INFINITY, dt);
     assert_eq!(spring, own);
 }
 
@@ -452,6 +620,7 @@ fn no_cap_no_time_no_pace_and_a_time_without_end_touch_nothing() {
 fn a_step_is_held_back_and_never_pushed_on_or_turned_round() {
     let mut state = 23u64;
     let (mut cut, mut left, mut slowed) = (0, 0, 0);
+    let (mut evenly, mut stood, mut shown) = (0, 0, 0);
     for _ in 0..20_000 {
         let from = next(&mut state);
         let pace = if next(&mut state) < 0.3 {
@@ -486,11 +655,29 @@ fn a_step_is_held_back_and_never_pushed_on_or_turned_round() {
         let before = spring;
         hold(&mut spring, from, was, pace, pickup, dt);
         assert!(spring.value.is_finite() && spring.velocity.is_finite());
+        // The speed it had a way, as its frame counts that: less than
+        // nothing the other way in a frame that stands, nothing then in
+        // one that travels.
+        let along = |way: f64| {
+            let had = (was - pace) * way;
+            if pace == 0.0 { had } else { had.max(0.0) }
+        };
         if spring.value == before.value {
             // Not cut: the spring's own step, but for a speed that it
-            // picked up beyond what it may, the way it ended.
-            let (had, own) = (was - pace, before.velocity - pace);
-            let may = (had * own.signum()).max(0.0) + pickup * dt;
+            // picked up beyond what it may, the way it ended; and, in a
+            // frame that stands, for one beyond what the step's travel
+            // shows that way and half a step's start.
+            let own = before.velocity - pace;
+            let mut may = (along(own.signum()) + pickup * dt).max(0.0);
+            if pace == 0.0 {
+                // (Where the step ended is known to the last place of
+                // that number: the rounding is given.)
+                let travel = ((before.value - from) * own.signum()).max(0.0);
+                let told = (travel + before.value.abs() * f64::EPSILON) / dt;
+                let by_travel = told + pickup * dt / 2.0;
+                shown += usize::from(by_travel < may && own.abs() > by_travel);
+                may = may.min(by_travel);
+            }
             if own.abs() > may {
                 let now = spring.velocity - pace;
                 assert!(now * own >= 0.0, "turned back: {now} of {own}");
@@ -509,35 +696,43 @@ fn a_step_is_held_back_and_never_pushed_on_or_turned_round() {
         let gain = before.value - from - pace * dt;
         assert!(gone * way >= -1e-15, "turned round: {gone} of {gain}");
         assert!(gone.abs() <= gain.abs(), "pushed on: {gone} of {gain}");
-        // On top of the pace it travels the way the step went: no faster
-        // than it may, no more than the cap allows faster than it did,
-        // and no faster than the spring's own step ended.
-        let had = ((was - pace) * way).max(0.0);
+        // On top of the pace it travels the way the step went, or not
+        // at all: no faster than it may, than the cap allows faster than
+        // it did, and than the spring's own step ended and what the cut
+        // leaves it behind that, times the spring's rate. The lesser of
+        // those two it is, to the bit.
+        let had = along(way);
         let most = spring.bound(pace) - pace * way;
         let speed = (spring.velocity - pace) * way;
-        let even = (had + pickup * dt).min(most);
+        let even = (had + pickup * dt).max(0.0).min(most);
+        let behind = gain.abs() - gone.abs();
+        let kept = own.max(0.0) + 2.0 * std::f64::consts::LN_2 / 0.45 * behind;
         assert!(speed >= 0.0 && speed <= most + 1e-12, "{speed} of {most}");
-        assert!(speed <= even + 1e-12, "{speed} from {had}");
         assert!(
-            speed <= own.max(0.0) + 1e-12,
-            "{speed} of the spring's {own}"
+            (speed - even.min(kept)).abs() <= 1e-12,
+            "{speed} for {even} and {kept}"
         );
-        // The even start's own speed, where the spring ended faster.
-        if own >= even {
-            assert!((speed - even).abs() <= 1e-12, "{speed} for {even}");
-        }
-        // And it got as far as the even start takes it, no less: the mean
-        // of its two speeds over the step, when the cap on speed was not
-        // met.
+        evenly += usize::from(even <= kept);
+        // And it got as far as its start takes it, no less: after the
+        // time it stood to lose a speed the other way, the mean of its
+        // two speeds over the rest of the step, when the cap on speed
+        // was not met.
         if had + pickup * dt < most {
-            let far = (had + pickup * dt / 2.0) * dt;
+            let rest = dt - (-had / pickup).clamp(0.0, dt);
+            let far = (had.max(0.0) + pickup * rest / 2.0) * rest;
             assert!((gone.abs() - far).abs() <= 1e-12 * (1.0 + far), "{gone}");
+            stood += usize::from(had < 0.0);
         }
         // In the picture its speed is within the spring's bound.
         assert!(spring.velocity.abs() <= spring.bound(pace) + 1e-12);
     }
     assert!(cut > 2000 && left > 2000, "{cut} cut, {left} left");
     assert!(slowed > 500, "{slowed} slowed");
+    assert!(shown > 200, "{shown} slowed to what their travel shows");
+    // Most cut steps end at the even start's speed, some at less; and
+    // some started late, for a speed the other way.
+    assert!(evenly > 1000 && cut - evenly > 200, "{evenly} of {cut}");
+    assert!(stood > 200, "{stood} stood");
 }
 
 #[test]
@@ -608,7 +803,7 @@ fn no_step_of_a_spring_picks_up_more_than_it_may_on_top_of_its_pace() {
     // for a step it leaves alone: a spring that pulls an axis on pulls
     // hardest as the step begins.
     let mut state = 29u64;
-    let (mut held, mut alone) = (0, 0);
+    let (mut held, mut alone, mut quicker) = (0, 0, 0);
     for case in 0..20_000 {
         let pace = if next(&mut state) < 0.3 {
             0.0
@@ -638,17 +833,26 @@ fn no_step_of_a_spring_picks_up_more_than_it_may_on_top_of_its_pace() {
             held += 1;
         }
         let over = spring.velocity - pace;
-        let had = ((was - pace) * over.signum()).max(0.0);
+        // (In a frame that stands, a speed the other way is less than
+        // nothing; in one that travels, nothing.)
+        let had = (was - pace) * over.signum();
+        let had = if pace == 0.0 { had } else { had.max(0.0) };
         assert!(
-            over.abs() <= had + pickup * dt + 1e-12,
+            over.abs() <= (had + pickup * dt).max(0.0) + 1e-12,
             "case {case}: {over} from {had} under {pickup} over {dt}"
         );
         // And it is no further along than the spring alone, nor faster
-        // the way the spring ended.
+        // the way the spring ended than a spring that far behind may be.
         let way = (own.value - from - pace * dt).signum();
-        assert!((spring.value - own.value) * way <= 0.0, "case {case}");
+        let behind = (own.value - spring.value) * way;
+        assert!(behind >= 0.0, "case {case}");
         let faster = (spring.velocity - own.velocity) * (own.velocity - pace).signum();
-        assert!(faster <= 1e-12, "case {case}: {faster}");
+        assert!(
+            faster <= spring.rate() * behind + 1e-12,
+            "case {case}: {faster}"
+        );
+        quicker += usize::from(faster > 1e-9);
     }
     assert!(held > 3000 && alone > 3000, "{held} held, {alone} alone");
+    assert!(quicker > 300, "{quicker} quicker");
 }

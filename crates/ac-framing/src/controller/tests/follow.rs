@@ -5,7 +5,7 @@
 //! the controller's module docs.
 
 use super::*;
-use crate::axis::{PACE_SLEW, RELEASE_RATIO, WALL_BRAKE};
+use crate::axis::{PACE_SLEW, RELEASE_RATIO, WALL_BRAKE, WITH_A_PACE};
 
 /// The width of the crops walked here, and so the unit of their speeds.
 const W: f64 = 0.2;
@@ -26,6 +26,17 @@ fn uncapped() -> FramerConfig {
     FramerConfig {
         max_pan_accel: 0.0,
         max_zoom_accel: 0.0,
+        ..FramerConfig::default()
+    }
+}
+
+/// The default camera with another cap on what its pan picks up on top of
+/// a pace: half the default's (1.25) shows what that cap does by itself,
+/// where the default's is as much as the camera may pick up in the
+/// picture anyway.
+fn capped(pan: f64) -> FramerConfig {
+    FramerConfig {
+        max_pan_accel: pan,
         ..FramerConfig::default()
     }
 }
@@ -148,13 +159,15 @@ fn a_walk_faster_than_the_pan_cap_stays_in_its_shot() {
 fn a_walk_faster_than_the_follow_cap_gets_what_both_caps_allow() {
     // 1.2 a second: 1.0 is carried, 0.2 is the spring's own, trailing as a
     // spring trails a goal at 0.2. The camera that is capped in what it
-    // picks up closes on the walker more gently, and has a hundredth of a
-    // crop width a second more to lose by the end of this walk. (How far
-    // the camera's speed is over the walk's then: more than, and under.)
+    // picks up closes on the walker more gently, and has a little more
+    // speed to lose by the end of this walk: a thousandth of a crop width
+    // a second by default, a hundredth under half that cap. (How far the
+    // camera's speed is over the walk's then: more than, and under.)
     let start = at(0.15, 0.5, W);
     for (config, over) in [
-        (uncapped(), (0.0, 0.01)),
-        (FramerConfig::default(), (0.01, 0.02)),
+        (uncapped(), (0.004, 0.005)),
+        (FramerConfig::default(), (0.005, 0.007)),
+        (capped(1.25), (0.012, 0.015)),
     ] {
         let mut f = ShotFramer::new(config, start, A, A);
         let frames = walk(&mut f, start, (1.2, 0.0), 2.9, 30.0);

@@ -59,11 +59,13 @@ fn a_walk_on_a_slower_source_is_followed_as_on_one_that_shows_every_frame() {
     // width behind after three seconds. Each line: the frames between
     // two places; the furthest behind as the walk starts and the furthest
     // in its fourth second, for the camera with no cap on what it picks
-    // up; and the same two by default. Capped, the camera closes on the
-    // walker more gently once it has their pace, and the later the pace
-    // is read the more ground there is to close: one or two hundredths of
-    // the crop further behind at worst on a source half or a third as
-    // fast as the program, a twentieth on one a fifth as fast.
+    // up and for the default one, which is within three thousandths of a
+    // crop width of it on every line; and the same two under half the
+    // default's cap. So capped, the camera closes on the walker more
+    // gently once it has their pace, and the later the pace is read the
+    // more ground there is to close: one or two hundredths of the crop
+    // further behind at worst on a source half or a third as fast as the
+    // program, a twentieth on one a fifth as fast.
     let places = row(0.15, steady(0.8, 3.5));
     let lines: [(&[usize], [f64; 2], [f64; 2]); 6] = [
         (&[1], [0.24, 0.012], [0.24, 0.012]),
@@ -76,7 +78,8 @@ fn a_walk_on_a_slower_source_is_followed_as_on_one_that_shows_every_frame() {
     for (beats, free, eased) in lines {
         for (config, [starting, trailing], steady) in [
             (uncapped(), free, 0.06),
-            (FramerConfig::default(), eased, 0.08),
+            (FramerConfig::default(), free, 0.06),
+            (capped(1.25), eased, 0.08),
         ] {
             let (frames, behind, carried) = followed_by(config, &places, beats);
             let worst = behind.iter().cloned().fold(0.0, f64::max);
@@ -262,14 +265,15 @@ fn a_walk_on_a_source_with_a_clock_of_its_own_is_followed() {
 /// A framer of `config` shown a standing box that trembles, of which a
 /// new place is seen on every `beat`-th frame at 30 frames a second, and
 /// that is re-seated by `seat` crop widths after forty such places: the
-/// crop's top speed, the hardest change of that speed in a second, the
-/// most pace carried, and how far the crop went past the new place.
-fn re_seated(config: FramerConfig, beat: usize, seat: f64) -> [f64; 4] {
+/// crop's top speed, the most that speed grew in a second the way the
+/// crop went, the most pace carried, how far the crop went past the new
+/// place, and the most its speed fell in a second.
+fn re_seated(config: FramerConfig, beat: usize, seat: f64) -> [f64; 5] {
     let start = at(0.3, 0.5, W);
     let mut f = ShotFramer::new(config, start, A, A);
     let (dt, mut state, mut shown) = (1.0 / 30.0, 7u64, 0.3);
     let (mut last, mut last_v) = (f.current().center.x, 0.0);
-    let mut out = [0.0f64; 4];
+    let mut out = [0.0f64; 5];
     for k in 0..beat * 60 + 150 {
         if (k + 1) % beat == 0 {
             let seated = if k >= beat * 40 { seat * W } else { 0.0 };
@@ -284,11 +288,13 @@ fn re_seated(config: FramerConfig, beat: usize, seat: f64) -> [f64; 4] {
         target.center.x = shown;
         let x = f.step(Some(target), dt).center.x;
         let v = (x - last) / dt / W;
+        let grew = (v.abs() - (last_v * v.signum()).max(0.0)) / dt;
         out = [
             out[0].max(v.abs()),
-            out[1].max((v - last_v).abs() / dt),
+            out[1].max(grew),
             out[2].max(f.x.carried.abs() / W),
             out[3].max((x - (0.3 + seat * W)) / W),
+            out[4].max(-grew),
         ];
         (last, last_v) = (x, v);
     }
@@ -299,39 +305,39 @@ fn re_seated(config: FramerConfig, beat: usize, seat: f64) -> [f64; 4] {
 fn a_re_seat_that_a_slower_source_shows_passes_for_a_step() {
     // What waiting costs. At the full rate a box re-seated by 0.15 crop
     // widths is a leap, and the crop goes to it as the plain camera's.
-    let [top, _, carried, past] = re_seated(FramerConfig::default(), 1, 0.15);
+    let [top, _, carried, past, _] = re_seated(FramerConfig::default(), 1, 0.15);
     let [plain_top, ..] = re_seated(plain(), 1, 0.15);
     assert!(top < plain_top + 0.005 && carried < 0.01 && past < 1e-4);
     // Seen on every third frame, the same step took a tenth of a second
     // as far as anyone can tell: 1.5 crop widths a second, a sprint that
     // the camera takes up. It reframes about twice as fast and as hard
     // as the plain camera, and ends on the place all the same.
-    let [top, hardest, carried, past] = re_seated(FramerConfig::default(), 3, 0.15);
-    let [plain_top, plain_hardest, ..] = re_seated(plain(), 3, 0.15);
+    let [top, grew, carried, past, _] = re_seated(FramerConfig::default(), 3, 0.15);
+    let [plain_top, plain_grew, ..] = re_seated(plain(), 3, 0.15);
     assert!(top > 0.31 && top < 0.35, "{top}");
     assert!(plain_top > 0.16 && plain_top < 0.18, "{plain_top}");
-    assert!(hardest > 2.2 && hardest < 2.5, "{hardest}");
-    assert!(
-        plain_hardest > 1.0 && plain_hardest < 1.2,
-        "{plain_hardest}"
-    );
+    assert!(grew > 2.2 && grew < 2.5, "{grew}");
+    assert!(plain_grew > 1.0 && plain_grew < 1.2, "{plain_grew}");
     assert!(carried > 0.35 && carried < 0.39, "{carried}");
     assert!(past > 0.0 && past < 0.008, "{past}");
     // The larger the step that still passes for one, the faster: every
     // fifth frame and 0.3 crop widths is over the pan cap. The camera
     // with no cap on what it picks up takes that sprint up at 3.4 crop
-    // widths a second each second.
-    let [top, hardest, carried, past] = re_seated(uncapped(), 5, 0.3);
+    // widths a second each second, and loses it as hard.
+    let [top, grew, carried, past, fell] = re_seated(uncapped(), 5, 0.3);
     assert!(top > 0.6 && top < 0.68, "{top}");
-    assert!(hardest > 3.3 && hardest < 3.5, "{hardest}");
+    assert!(grew > 3.3 && grew < 3.5, "{grew}");
+    assert!(fell > 3.2 && fell < 3.4, "{fell}");
     assert!(carried > 0.63 && carried < 0.7, "{carried}");
     assert!(past > 0.006 && past < 0.012, "{past}");
     // By default it is held to the 2.5 that a camera may pick up in the
-    // picture with its subject: a tenth slower at its fastest, and a
-    // third as far past the place.
-    let [top, hardest, carried, past] = re_seated(FramerConfig::default(), 5, 0.3);
+    // picture: a tenth slower at its fastest, and a third as far past
+    // the place. How hard it slows down is not held, and the pace it let
+    // go of takes that much off it in one frame still.
+    let [top, grew, carried, past, fell] = re_seated(FramerConfig::default(), 5, 0.3);
     assert!(top > 0.56 && top < 0.6, "{top}");
-    assert!((hardest - 2.5).abs() < 1e-3, "{hardest}");
+    assert!((grew - 2.5).abs() < 1e-9, "{grew}");
+    assert!(fell > 2.5 && fell < 2.56, "{fell}");
     assert!(carried > 0.63 && carried < 0.7, "{carried}");
     assert!(past > 0.0 && past < 0.004, "{past}");
 }

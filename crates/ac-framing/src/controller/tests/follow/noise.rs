@@ -100,15 +100,18 @@ fn a_box_that_flickers_after_a_walk_does_not_leave_the_camera_ahead_of_it() {
     // long as the flicker lasts.
     //
     // (The walk's pace, and between which parts of it the camera runs on
-    // at most: with no cap on what it picks up, and by default. Falling
-    // back from a pace it still carries is picking up speed in the frame
-    // of its goal, and held: from the fastest pace the default camera
-    // runs on a fourteenth further.)
+    // at most: with no cap on what it picks up, by default, and under
+    // half the default's cap. Falling back from a pace it still carries
+    // is picking up speed in the frame of its goal, and held: the default
+    // camera runs on as far as the one with no cap, and under half its
+    // cap a fourteenth further from the fastest pace.)
     for (speed, config, ran_on) in [
-        (0.5, uncapped(), (0.25, 0.31)),
-        (1.0, uncapped(), (0.25, 0.31)),
-        (0.5, FramerConfig::default(), (0.25, 0.31)),
-        (1.0, FramerConfig::default(), (0.31, 0.33)),
+        (0.5, uncapped(), (0.25, 0.30)),
+        (1.0, uncapped(), (0.28, 0.31)),
+        (0.5, FramerConfig::default(), (0.25, 0.30)),
+        (1.0, FramerConfig::default(), (0.28, 0.31)),
+        (0.5, capped(1.25), (0.25, 0.30)),
+        (1.0, capped(1.25), (0.31, 0.33)),
     ] {
         let places = row(0.15, steady(speed, 1.5).chain(flicker(0.1, 4.0)));
         let middle = places[44] + 0.05 * W;
@@ -300,11 +303,12 @@ fn a_walk_that_goes_on_under_a_flicker_is_followed_as_by_the_plain_camera() {
 fn a_walk_that_starts_against_a_leap_is_picked_up_a_little_later() {
     // A standing box re-seated 0.3 crop widths to the right, and half a
     // second later its subject walks off to the left at 0.3 a second:
-    // the leap is still held against the walk, and the camera is 0.02
+    // the leap is still held against the walk, and the camera is 0.04
     // further behind a second into it, and 0.03 after two. (The crop
-    // behind the walker 1, 2 and 3 s into the walk.) With no cap on what
-    // it picks up the camera had gone after the re-seat harder, and was
-    // 0.04 further behind a second into the walk.
+    // behind the walker 1, 2 and 3 s into the walk.) By default that is
+    // the camera with no cap on what it picks up, to the fourth decimal.
+    // Under half the default's cap the camera had gone after the re-seat
+    // less hard, and is 0.02 less far behind a second into the walk.
     let trailing = |config: FramerConfig, seat: f64| {
         let start = at(0.5, 0.5, W);
         let mut f = ShotFramer::new(config, start, A, A);
@@ -326,13 +330,14 @@ fn a_walk_that_starts_against_a_leap_is_picked_up_a_little_later() {
         behind
     };
     for (config, with) in [
-        (FramerConfig::default(), [0.090, 0.039, 0.013]),
-        (uncapped(), [0.112, 0.042, 0.013]),
+        (FramerConfig::default(), [0.1115, 0.0416, 0.0134]),
+        (uncapped(), [0.1115, 0.0416, 0.0134]),
+        (capped(1.25), [0.0900, 0.0390, 0.0132]),
     ] {
         let (plain, seated) = (trailing(config, 0.0), trailing(config, 0.3));
-        for (k, wanted) in [0.070, 0.011, 0.001].into_iter().enumerate() {
-            assert!((plain[k] - wanted).abs() < 5e-3, "{plain:?}");
-            assert!((seated[k] - with[k]).abs() < 5e-3, "{seated:?}");
+        for (k, wanted) in [0.0701, 0.0111, 0.0011].into_iter().enumerate() {
+            assert!((plain[k] - wanted).abs() < 2e-4, "{plain:?}");
+            assert!((seated[k] - with[k]).abs() < 2e-4, "{seated:?}");
         }
     }
 }
@@ -347,6 +352,9 @@ fn no_row_of_targets_takes_the_camera_past_its_caps_or_out_of_its_picture() {
     let (lo, hi) = (W / 2.0, 1.0 - W / 2.0);
     let mut state = 77u64;
     let (mut stayed, mut flickered, mut fastest) = (0, 0, 0.0f64);
+    // What the crop picks up in the picture, with its subject or without.
+    let pickup = config.max_pan_accel.max(WITH_A_PACE);
+    let mut evenly = 0;
     for hz in [24.0, 30.0, 60.0] {
         let dt = 1.0 / hz;
         let start = at(0.5, 0.5, W);
@@ -358,6 +366,7 @@ fn no_row_of_targets_takes_the_camera_past_its_caps_or_out_of_its_picture() {
         // by `flicker` forth and back.
         let (mut v, mut beat, mut flicker, mut left) = (0.0, 1usize, 0.0, 0usize);
         let mut walked = target.center.x;
+        let mut last_speed = 0.0f64;
         for i in 0..8_000 {
             if left == 0 {
                 left = 5 + (40.0 * draw(&mut state)) as usize;
@@ -390,6 +399,15 @@ fn no_row_of_targets_takes_the_camera_past_its_caps_or_out_of_its_picture() {
             // own and changing gradually.
             let speed = (crop.center.x - was.center.x).abs() / dt / W;
             assert!(speed <= most + 1e-9, "frame {i}: {speed}");
+            // From one frame to the next the crop's speed grows, the way
+            // it goes, by no more than it may pick up: what a viewer
+            // sees of the cap, kept to the last digits a float has for
+            // it whatever the targets do (no wall moves here).
+            let signed = (crop.center.x - was.center.x) / dt / W;
+            let grew = (signed.abs() - (last_speed * signed.signum()).max(0.0)) / dt;
+            assert!(grew <= pickup + 1e-9, "frame {i}: {grew}");
+            evenly += usize::from(grew > pickup - 1e-6);
+            last_speed = signed;
             assert!(f.x.carried.abs() <= config.max_follow_speed * W + 1e-12);
             let change = (f.x.carried - before.carried).abs();
             assert!(change <= PACE_SLEW * W * dt + 1e-12, "frame {i}: {change}");
@@ -404,4 +422,5 @@ fn no_row_of_targets_takes_the_camera_past_its_caps_or_out_of_its_picture() {
     // The rows did what they were made for.
     assert!(fastest > 1.39, "{fastest}");
     assert!(stayed > 4_000 && flickered > 2_500, "{stayed} {flickered}");
+    assert!(evenly > 300, "{evenly} frames at the cap");
 }

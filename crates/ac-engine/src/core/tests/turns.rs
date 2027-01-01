@@ -414,10 +414,10 @@ fn chased(camera: Camera) -> (f64, i32, i32) {
 #[test]
 fn a_camera_that_follows_keeps_the_runner_a_trailing_camera_loses() {
     let (behind, lost, back) = chased(Camera::Follows);
-    // The camera gives them a little over a third of the shot's width at
-    // most (they are in the picture up to 0.425 from its middle); the
-    // trailing camera was a whole width behind by the end of the run.
-    assert!(behind > 0.33 && behind < 0.36, "{behind}");
+    // The camera gives them a third of the shot's width at most (they
+    // are in the picture up to 0.425 from its middle); the trailing
+    // camera was a whole width behind by the end of the run.
+    assert!(behind > 0.31 && behind < 0.34, "{behind}");
     // The close shot loses them on the way and has them again within
     // three quarters of a second of their stop at frame 184.
     assert!((155..184).contains(&lost), "{lost}");
@@ -425,7 +425,7 @@ fn a_camera_that_follows_keeps_the_runner_a_trailing_camera_loses() {
 }
 
 #[test]
-fn an_even_start_costs_a_runners_cameras_a_little_of_the_picture_and_a_third_of_a_second() {
+fn an_even_start_costs_a_runners_cameras_a_little_of_the_picture_and_a_quarter_of_a_second() {
     // Someone who is off at a run asks of a camera all that it may pick
     // up, and a camera that starts evenly picks up less. Beside the
     // camera that starts as hard as its springs ask, on the same run:
@@ -436,17 +436,18 @@ fn an_even_start_costs_a_runners_cameras_a_little_of_the_picture_and_a_third_of_
     assert!(abrupt.0 > 0.30 && abrupt.0 < 0.32, "{}", abrupt.0);
     assert!((160..184).contains(&abrupt.1), "{}", abrupt.1);
     assert!((184..204).contains(&abrupt.2), "{}", abrupt.2);
-    // The even start: the runner up to a twentieth of the width further
-    // from the middle of the shot on air, their close shot lost a few
-    // frames sooner and back a third of a second later. (What its camera
-    // falls behind while it picks its speed up it makes good after their
-    // stop at the speed it pans at, 0.4 of its widths a second.)
+    // The even start: the runner a sixtieth of the width further from
+    // the middle of the shot on air at most, their close shot lost three
+    // frames sooner and back a quarter of a second later. (What its
+    // camera falls behind while it picks its speed up it makes good
+    // after their stop at the speed it pans at, 0.4 of its widths a
+    // second.)
     let further = eased.0 - abrupt.0;
-    assert!(further > 0.02 && further < 0.05, "{further}");
+    assert!(further > 0.01 && further < 0.02, "{further}");
     let sooner = abrupt.1 - eased.1;
-    assert!((1..=5).contains(&sooner), "{sooner}");
+    assert!((2..=4).contains(&sooner), "{sooner}");
     let later = eased.2 - abrupt.2;
-    assert!((6..=12).contains(&later), "{later}");
+    assert!((6..=10).contains(&later), "{later}");
 }
 
 mod doubt;

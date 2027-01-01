@@ -23,7 +23,11 @@ where
     merge_onto_default(patch).map_err(D::Error::custom)
 }
 
-/// Overlays the keys of `patch` on the serialized default of `T`.
+/// Overlays the keys of `patch` on the serialized default of `T`. A value
+/// that is refused is named by its key where the patch itself shows which
+/// it is: a number that is none (a file's `nan` or `inf`, which reads as
+/// null here and is a setting of no key), or the first value of another
+/// kind than the default it replaces.
 fn merge_onto_default<T>(patch: serde_json::Value) -> Result<T, String>
 where
     T: Serialize + DeserializeOwned + Default,
@@ -33,13 +37,25 @@ where
     else {
         return Err("expected a table".into());
     };
+    let mut odd = None;
     for (key, value) in patch {
-        if !fields.contains_key(&key) {
+        let Some(default) = fields.get(&key) else {
             return Err(format!("unknown field `{key}`"));
+        };
+        if value.is_null() {
+            return Err(format!(
+                "`{key}` is given a number that is none (`nan` or `inf`)"
+            ));
+        }
+        if odd.is_none() && std::mem::discriminant(default) != std::mem::discriminant(&value) {
+            odd = Some(key.clone());
         }
         fields.insert(key, value);
     }
-    serde_json::from_value(base).map_err(|e| e.to_string())
+    serde_json::from_value(base).map_err(|e| match odd {
+        Some(key) => format!("`{key}`: {e}"),
+        None => e.to_string(),
+    })
 }
 
 /// Checks that every framing parameter is a positive finite number, but

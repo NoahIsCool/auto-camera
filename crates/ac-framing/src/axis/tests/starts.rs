@@ -3,9 +3,13 @@
 //! walker is gone after as before there was a cap, and a goal that leaps
 //! under a camera that walks by what the pace allows; slowing down and the
 //! walls are as they were. See "How hard it starts" in the axis's module
-//! docs; the rule itself is tested with the `pickup` module.
+//! docs; the rule itself is tested with the `pickup` module, and that an
+//! axis is one camera both ways, within its caps whatever it is shown, in
+//! `starts/ways.rs`.
 
 use super::*;
+
+mod ways;
 
 /// Thirty frames a second.
 const DT: f64 = 1.0 / 30.0;

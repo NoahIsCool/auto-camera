@@ -18,85 +18,122 @@ source pixels a second each second was acceptable, 8,759 was rejected; for a
 crop a quarter of a 4K picture wide that is 1.25 and 9.1 crop widths).
 
 **What is built** (`ac-framing`: `pickup.rs`, `axis.rs`; the module docs
-have the rule, its proof and each number):
+have the rule, its proofs and each number):
 
-- The step of every axis is **held back to an even start**: it gets no
+- The step of every axis is **held back to an even start**. It gets no
   further than something that picked up the cap each second from the speed
-  the axis had, and ends no faster than that. Picking up only. Slowing down
+  the axis had; it ends no faster than that start does; and it ends no
+  faster than its own travel shows and half a step's pick-up. The three
+  together make the cap one on **what a viewer sees**: the speed a crop
+  shows over one frame exceeds that over the frame before by no more than
+  the cap allows between the middles of the two frames, for any spring, at
+  any frame rate and over frames that stall. Picking up only. Slowing down
   is left as it was: the spring's own stop is gentle, and a camera that may
   not brake as hard as it is asked runs past its subject and comes back.
 - A centre that carries its subject's pace is held **twice**. On top of the
   pace it carries, to `framing.max_pan_accel` (new key, crop widths a second
-  each second, default 1.25; the zoom has `framing.max_zoom_accel`,
+  each second, default 2.5; the zoom has `framing.max_zoom_accel`,
   natural-log widths, default 0.8). Taking up the pace of someone who walks
-  off is not held to that, so a walker is framed nearly as before; what is
-  eased is the catching up and the way to a box that was seated anew. And in
-  the picture, to 2.5 (or to the cap, where that is set higher): it is what
-  taking up the fastest pace carried asks, and it holds the hardest starts,
-  a pace and a leap together, which showed at the 4 crop widths a second
-  each second at which a pace is believed.
+  off is not held to that; what is eased is the catching up and the way to a
+  box that was seated anew. And in the picture, to 2.5 (or to the cap, where
+  that is set higher): it is what taking up the fastest pace carried asks,
+  and it holds the hardest starts, a pace and a leap together, which showed
+  at the 4 crop widths a second each second at which a pace is believed.
+- A camera that **turns round** loses the speed it had before it starts the
+  other way: on the step on which it turns it stands for as long as that
+  takes at the cap.
 - Zero for a key is no cap: the camera as it was, to the last bit (three
   minutes of the demonstration stage replayed byte for byte). A studio file
-  with a cap under zero or one that is no number is refused by the key's
-  name. Nothing in the window sets the keys; a show needs no change.
+  with a cap under zero is refused by the key's name, and so is one with
+  `nan` or `inf` (which named no key before, for any key of the `framing`
+  and `tracker` tables). Nothing in the window sets the keys; a show needs
+  no change.
 
-**What it costs** (measured; crop widths, 30 frames a second). The worst
-distance of a walker from the middle of their shot, without and with the
-caps: off at once at 0.2, 0.35 and 0.5 crop widths a second the same to the
-last bit; at 0.7, 0.208 and 0.213; at 1.0, 0.290 and 0.314. On a source a
-third as fast as the program, at 0.8: 0.287 and 0.304; a fifth as fast,
-0.381 and 0.428. A box seated 0.3 or 0.5 of a crop further along under a
-camera that follows a fast walk is picked up at 2.5 in the picture where it
-was 3.9 to 6.5, and two and a half seconds on the camera is 0.02 to 0.13
-crop widths further behind it.
+**The default is 2.5, not the specification's 1.25.** The rule written here
+before the data was: 1.25 stays unless, against 2.5 on replays of the three
+stage clips, it puts boxes outside their crops on over 1 % more shot-ticks,
+widens the 95th percentile of the pan's error by over a tenth, or costs the
+program a shot. On the development Mac (the first form of the rule; the
+replays without caps equal the earlier ones tick for tick) the walk-on
+clip's program changed at 1.25 (51 changes of shot against 46, another
+picture on 6,497 ticks) and no clip's at 2.5. At 2.5 that clip had boxes
+outside their crops on 36,772 shot-ticks against 36,706 without caps, and
+the ticks on which a pan picked up over 2.6 fell from 169 to 17 (sermon 91
+to 6, band 30 to 6; the hardest start from rest from 6.2 to 1.25, the
+hardest of all from 8.6 to 3.75). The 3.75 was a fault, below. 2.5 is twice
+the accepted figure for a crop a quarter of a 4K picture wide and four times
+for one half as wide, a quarter and a half of what was rejected: the wider
+the shot, the nearer its hardest start is to that.
 
-The demonstration stage, three minutes, 32,870 shot-ticks (pan; what a
-camera picks up from one tick to the next; the program is the same cut for
-cut in every row):
+**What it costs** (measured, and pinned in
+`controller/tests/starts/turns.rs`; crop widths, 30 frames a second; without
+a cap, at 2.5, at 1.25). Someone who is off at once, worst distance from the
+middle of their shot: at 0.8 a second 0.222, 0.222, 0.229 (the default is
+the camera without a cap to the last bit up to there, as it is for whoever
+stops dead); at 1.0, 0.280, 0.286, 0.303; at 1.2, 0.326, 0.350, 0.374.
+Someone who turns on the spot without a pause: nothing at up to 0.6; at 0.8,
+0.422, 0.457, 0.500; at 1.0, 0.545, 0.633, 0.671, and outside a quarter of
+the crop for a quarter of a second longer. After half a second's stand
+before coming back, the default costs nothing. Pacing to and fro costs
+nothing while it turns no harder than the cap. Someone off at a run
+(`ac-engine`, `core/tests/turns.rs`, 1.125 widths of the shot on air a
+second) gets 0.324 of its width from its middle where they got 0.309, and
+the close shot they outrun loses them three ticks sooner and has them back
+eight ticks later, a quarter of a second.
 
-| `max_pan_accel` | 90 % | 99 % | most | ticks over 2.6 | off target, 95 % | box outside its crop |
+The demonstration stage, three minutes, 32,870 shot-ticks (pan; the program
+is the same cut for cut in every row). "Most, of the cap" is what a viewer
+sees: the most a centre picked up between two ticks, over what 2.5 allows
+there in the widths the framer counted in (`seen35.py`, with `compare34.py`
+in the project's handover folder):
+
+| `max_pan_accel` | picks up, 99 % | most | most, of the cap | pairs of ticks over it | off target, 95 % | box outside its crop |
 |---|---|---|---|---|---|---|
-| 0 (no caps) | 1.58 | 2.46 | 4.39 | 77 | 0.239 | 8,737 ticks |
-| 1.25 (default) | 1.35 | 2.31 | 2.70 | 2 | 0.254 | 8,797 |
-| 2.0 | 1.58 | 2.35 | 2.94 | 3 | 0.241 | 8,748 |
-| 2.5 | 1.58 | 2.44 | 3.31 | 4 | 0.240 | 8,742 |
-| 0.6 | 1.12 | 2.32 | 2.63 | 1 | 0.321 | 9,145 |
+| 0 (no caps) | 2.46 | 4.39 | 1.76 | 104 | 0.239 | 8,737 ticks |
+| 2.5 (default) | 2.43 | 2.59 | 1.00 | 0 | 0.240 | 8,751 |
+| 1.25 | 2.32 | 2.55 | 1.00 | 0 | 0.255 | 8,808 |
 
-(The few ticks left over 2.6 each follow a camera that turned round, where a
-tick's travel tells its speed a little short.) Someone who is off at a run
-pays most (`ac-engine`, `core/tests/turns.rs`): at 1.125 widths of the shot
-on air a second they get 0.347 of its width from its middle where they got
-0.309, and the close shot they outrun loses them three ticks sooner and has
-them back ten ticks later, a third of a second, because what a camera falls
-behind while it picks its speed up it makes good after their stop at the 0.4
-it pans at.
+(The 2.59 is the unit: a crop that narrows while it pans has its next tick's
+speed counted in a smaller width.) The zoom picks up 0.800 at most where it
+picked up 1.30, and no more than its cap on any pair of ticks where it did
+on 221.
 
-**The default is provisional.** 1.25 is the specification's accepted figure
-and costs what the table says; 2.0 and 2.5 are nearly free on the
-demonstration stage and ease only the hardest starts. Replays of the three
-stage clips on the development Mac with the key at 0, 1.25, 2.0 and 2.5
-decide: 1.25 stays unless it puts boxes outside their crops on over 1 % more
-shot-ticks than 2.5 does, widens the 95th percentile of the pan's error by
-over a tenth, or costs the program a shot.
+**Faults of the first form**, found by an independent review and by tests
+one level down, and corrected before the merge:
+
+- A step on which an axis turned round, or over which the pull on it grew,
+  could end at a speed that its travel did not show, and the next frame then
+  showed up to one and a half times the cap (the Mac's 3.75; the first
+  form's zoom on the demonstration stage 1.3 times its cap on 21 pairs of
+  ticks). The rule on how a step ends by how far it got closes that,
+  exactly.
+- A spring that snaps (no half-life; only a config built in the program has
+  one) was held to the speed its own step ended with, which is none: it
+  crawled half a crop in 23 s. It now starts evenly and is there in 0.63 s.
+- Every test sent its camera one way. Mirror images are now tested at all
+  three levels, to the last bit at two.
+- The costs above were stated too low for whoever turns round, and the
+  default's relation to the specification too kindly.
+- Absurd numbers (a pace or a cap near the largest float) could leave a
+  speed that is no number.
 
 Left out, and next:
 
 - **A cap on braking.** A camera that lets go of a pace brakes at the rate a
   pace is believed (4 crop widths a second each second), and before an edge
   of the picture at 2: on the demonstration stage that is now the hardest
-  change there is (99 % of the slowing under 2.9, 4.7 at most). Braking more
+  change there is (99 % of the slowing under 2.9, 4.9 at most). Braking more
   gently needs room to stop in, which is the specification's look room
   (lead): the shot must be ahead of its subject first.
 - **A shortest hold at rest** (C.4: 0.5 to 1.0 s). On the stage clips many
   rests between two moves are under a quarter of a second.
-- A step within which an axis turns round counts its even start from the
-  start of the step: up to one frame's pick-up more than the strict reading.
-- The spring's speed cap bounds a step's travel; after a step that was not
-  cut the speed it says can be a few percent over the cap (as before this
-  piece).
+- **Jerk.** An even start begins at its full rate.
 - `ac-eval`'s motion scorer holds both directions to 1,200 source pixels a
-  second each second and needs a labelled clip; braking as it is will exceed
-  it.
+  second each second and needs a labelled clip. These cameras do not pass
+  it: not their stops, and not their starts in a crop wider than an eighth
+  of a 4K picture.
+- The replays of the three stage clips with the rule as merged (the numbers
+  above are the first form's).
 
 ## A window out of sight, 2027-01-01
 

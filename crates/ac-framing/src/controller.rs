@@ -94,44 +94,57 @@
 //! to what something would travel that picked up
 //! [`FramerConfig::max_pan_accel`] (the centres, in crop widths) or
 //! [`FramerConfig::max_zoom_accel`] (the zoom) each second from the speed
-//! the axis had; the `pickup` module's docs have the rule. At the defaults
-//! a pan is at its speed cap a third of a second after it starts, 0.064
-//! crop widths behind one that started at full speed.
+//! the axis had, and ends no faster than such a start does; the `pickup`
+//! module's docs have the rule. What comes of it is a cap on what is
+//! seen: from one frame to the next a crop's centre, and its width, pick
+//! up no more speed than that, at any frame rate. At the defaults a pan
+//! is at its speed cap a sixth of a second after it starts, 0.032 crop
+//! widths behind one that started at full speed, and a zoom a third of a
+//! second.
 //!
 //! For a centre that carries its subject's pace the cap is counted in the
 //! frame of its goal, which travels at that pace. Coming up to the pace of
-//! someone who walks off is not held (seen from them the camera is only
-//! falling behind more slowly), so a walker is framed as before; what is
-//! held is the speed the camera picks up on top of the pace, to make good
-//! the ground it lost or to go after a box that was seated anew under a
-//! camera that walks. Where what is carried is still short of a fast
-//! walker's pace when the camera has it, the even catching up costs a
-//! little: nothing up to half a crop width a second, a fiftieth of the
-//! crop further from the middle at worst at the fastest pace carried
-//! (0.31 for 0.29), and up to a twentieth more behind a fast walk on a
-//! source a fifth as fast as the program.
+//! someone who walks off is not held there (seen from them the camera is
+//! only falling behind more slowly); what is held is the speed the camera
+//! picks up on top of the pace, to make good the ground it lost or to go
+//! after a box that was seated anew under a camera that walks. In the
+//! picture such a centre is held too, to 2.5 crop widths a second each
+//! second, or to its cap where that is set higher. That is what taking
+//! up the fastest pace carried asks (2.55), so no walk is followed worse
+//! for a cap set low; and a pace and a leap together, which without it
+//! show at the four crop widths a second each second at which a pace is
+//! believed and more, are picked up at that.
 //!
-//! In the picture a camera that takes up a walk picks up 1.4 (a stroll)
-//! to 2.55 crop widths a second each second (someone off at once at the
-//! fastest pace carried), and a centre that carries a pace is held there
-//! too, to 2.5 (or to its cap, where that is set higher): no walk is
-//! followed worse for that, and a pace and a leap together, which without
-//! it show at the four crop widths a second each second at which a pace
-//! is believed and more, are picked up at 2.5. So of its own accord a
-//! camera picks up what the specification found acceptable at most, and
-//! with its subject twice that, which is under a third of what it
-//! rejected. Someone who is off at a run pays for it: the shot on air has
-//! them a twenty-fifth of its width further from its middle, and a close
-//! shot that they outrun has them back a third of a second later (the
-//! engine's tests of a runner).
+//! The default of the centres' cap is that same 2.5. For a crop a
+//! quarter of a 4K picture wide it is twice what the specification's one
+//! accepted measurement reads as (1,200 source pixels a second squared:
+//! 1.25 of its widths) and a good quarter of what it rejected (8,759:
+//! 9.1); for a crop half the picture wide, four times the one and over
+//! half the other. It was chosen over 1.25 on three recorded stages
+//! (HANDOFF.md, "How hard a camera starts"). Either eases the hardest
+//! starts, which without a cap came to 8.6; but at 1.25 one stage's
+//! program changed and whoever walks briskly is framed a little worse,
+//! and at 2.5 neither. Someone who walks off at up to 0.8 crop widths a
+//! second, or stops dead, is framed as by a camera with no cap, to the
+//! last bit. What it costs: someone off at once at the fastest pace
+//! carried is 0.006 of the crop further from the middle of their shot at
+//! worst; someone who turns on the spot at a run, without a pause, up to
+//! 0.09; and someone off at a run has the shot on air a sixtieth of its
+//! width further from them, and a close shot that they outrun back a
+//! quarter of a second later (the tests of starts and turns here, and
+//! the engine's of a runner).
 //!
 //! Only picking up is capped. Slowing down is left to the spring, whose
 //! own stop is gentle; to the pace, which is let go of quickly so that a
 //! camera stops where its subject does; and to the brake before an edge
 //! of the picture. A cap there would have the camera run past its subject
 //! and come back, unless the shot led them (the specification's look
-//! room, which is not built). And a wall that closes in moves a centre as
-//! far as it must, whatever the centre may pick up.
+//! room, which is not built). So the evaluation harness's gate on motion
+//! (`ac-eval`: 1,200 source pixels a second squared, slowing included) is
+//! not met by these cameras: not by their stops, and not by their starts
+//! in any crop wider than an eighth of a 4K picture. Nor is there a cap
+//! on how fast picking up sets in (jerk). And a wall that closes in
+//! moves a centre as far as it must, whatever the centre may pick up.
 //!
 //! # Picture edges
 //!
@@ -254,7 +267,8 @@ pub struct FramerConfig {
     pub max_follow_speed: f64,
     /// The most a pan or tilt picks up speed, in crop widths per second
     /// each second: a camera at rest is at `max_pan_speed` no sooner than
-    /// `max_pan_speed / max_pan_accel` seconds later. A camera that
+    /// `max_pan_speed / max_pan_accel` seconds later, and from one frame
+    /// to the next its crop is seen to pick up no more. A camera that
     /// carries its subject's pace is held to it in what it picks up on
     /// top of that pace, and in the picture to 2.5 (what taking up the
     /// fastest pace asks) or to this cap where it is more. See "How hard
@@ -288,11 +302,14 @@ fn default_max_follow_speed() -> f64 {
 }
 
 /// Default [`FramerConfig::max_pan_accel`], in crop widths per second
-/// each second: the top of what the specification's one accepted
-/// measurement reads as (C.4: about 1,200 source pixels a second squared on
-/// a 4K source, for a crop a quarter of the picture wide). A pan is at its
-/// speed cap a third of a second after it starts.
-const MAX_PAN_ACCEL: f64 = 1.25;
+/// each second: what taking up the fastest pace carried asks, so that
+/// nobody who walks is followed worse for it, and twice what the
+/// specification's one accepted measurement reads as for a crop a quarter
+/// of the picture wide (C.4: about 1,200 source pixels a second squared
+/// on a 4K source). A pan is at its speed cap a sixth of a second after
+/// it starts. Why not the accepted figure itself is in "How hard a camera
+/// starts" in the module docs.
+const MAX_PAN_ACCEL: f64 = 2.5;
 
 /// [`MAX_PAN_ACCEL`], for serde.
 fn default_max_pan_accel() -> f64 {
@@ -300,8 +317,8 @@ fn default_max_pan_accel() -> f64 {
 }
 
 /// Default [`FramerConfig::max_zoom_accel`], in natural-log width per
-/// second each second: like a pan, the zoom is at its speed cap a third of
-/// a second after it starts.
+/// second each second: the zoom is at its speed cap a third of a second
+/// after it starts.
 const MAX_ZOOM_ACCEL: f64 = 0.8;
 
 /// [`MAX_ZOOM_ACCEL`], for serde.

@@ -66,7 +66,7 @@ fn the_type_read_whole_without_the_key_follows_too() {
     assert_eq!(keys.len(), 8);
     let read: FramerConfig = serde_json::from_value(whole).unwrap();
     assert_eq!(read, FramerConfig::default());
-    assert_eq!((read.max_pan_accel, read.max_zoom_accel), (1.25, 0.8));
+    assert_eq!((read.max_pan_accel, read.max_zoom_accel), (2.5, 0.8));
 }
 
 #[test]
@@ -76,21 +76,22 @@ fn what_a_camera_may_pick_up_is_set_in_the_framing_table() {
     let c = minimal();
     assert_eq!(
         (c.framing.max_pan_accel, c.framing.max_zoom_accel),
-        (1.25, 0.8)
+        (2.5, 0.8)
     );
     let older = framed("max_follow_speed = 0.6").unwrap();
     older.validate().unwrap();
     assert_eq!(
         (older.framing.max_pan_accel, older.framing.max_zoom_accel),
-        (1.25, 0.8)
+        (2.5, 0.8)
     );
     // Any cap is taken, and zero, which is none: the camera as it was.
     for (line, pan, zoom) in [
         ("max_pan_accel = 2", 2.0, 0.8),
+        ("max_pan_accel = 1.25", 1.25, 0.8),
         ("max_pan_accel = 0.4", 0.4, 0.8),
         ("max_pan_accel = 0", 0.0, 0.8),
-        ("max_zoom_accel = 0.25", 1.25, 0.25),
-        ("max_zoom_accel = 0.0", 1.25, 0.0),
+        ("max_zoom_accel = 0.25", 2.5, 0.25),
+        ("max_zoom_accel = 0.0", 2.5, 0.0),
         ("max_pan_accel = 0\nmax_zoom_accel = 0", 0.0, 0.0),
     ] {
         let c = framed(line).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -102,7 +103,7 @@ fn what_a_camera_may_pick_up_is_set_in_the_framing_table() {
         );
         // Nothing else in the table moved.
         let rest = FramerConfig {
-            max_pan_accel: 1.25,
+            max_pan_accel: 2.5,
             max_zoom_accel: 0.8,
             ..c.framing
         };
@@ -126,10 +127,23 @@ fn a_cap_under_zero_or_not_a_number_is_refused_by_name() {
             let msg = refused_for(&c, key);
             assert!(msg.contains("zero or a positive number"), "{line}: {msg}");
         }
-        // A file cannot hold a number that is none, nor a word for one.
-        for value in ["nan", "inf", "-inf", "\"gently\""] {
+        // A file cannot hold a number that is none, nor a word for one:
+        // either is refused when read, by the key's name.
+        for value in ["nan", "inf", "-inf", "+inf"] {
             let line = format!("{key} = {value}");
-            assert!(framed(&line).is_err(), "{line}");
+            let msg = framed(&line).expect_err(&line);
+            let told = format!("`{key}` is given a number that is none");
+            assert!(msg.contains(&told), "{line}: {msg}");
+            assert!(msg.contains("[framing]"), "{line}: {msg}");
+        }
+        for (value, kind) in [("\"gently\"", "string \"gently\""), ("true", "boolean")] {
+            let line = format!("{key} = {value}");
+            let msg = framed(&line).expect_err(&line);
+            assert!(
+                msg.contains(&format!("`{key}`: invalid type")),
+                "{line}: {msg}"
+            );
+            assert!(msg.contains(kind) && msg.contains("f64"), "{line}: {msg}");
         }
         // A config put together in the program can, and is refused: zero
         // is the one way to say that there is no cap.
@@ -143,8 +157,18 @@ fn a_cap_under_zero_or_not_a_number_is_refused_by_name() {
         set(&mut c.framing, f64::MIN_POSITIVE);
         c.validate().unwrap();
     }
-    // A misspelt key is no setting.
-    assert!(framed("max_pan_acel = 1.0").is_err());
+    // A misspelt key is no setting, and is named.
+    let msg = framed("max_pan_acel = 1.0").unwrap_err();
+    assert!(msg.contains("unknown field `max_pan_acel`"), "{msg}");
+    // Of two values of the wrong kind the first is the one named; a
+    // value of the right kind beside one of the wrong kind is not; and a
+    // whole number is a number.
+    let msg = framed("max_zoom_accel = \"b\"\nmax_pan_accel = \"a\"").unwrap_err();
+    assert!(msg.contains("`max_pan_accel`: invalid type"), "{msg}");
+    let msg = framed("max_pan_accel = 1.0\nmax_zoom_accel = \"b\"").unwrap_err();
+    assert!(msg.contains("`max_zoom_accel`: invalid type"), "{msg}");
+    assert!(!msg.contains("`max_pan_accel`"), "{msg}");
+    framed("max_pan_accel = 3").unwrap().validate().unwrap();
 }
 
 /// Asserts that `c` is refused for its framing key `key`, and returns the
