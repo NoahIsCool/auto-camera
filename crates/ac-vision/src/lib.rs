@@ -34,7 +34,9 @@ pub mod replay;
 pub mod scripted;
 pub mod tracker;
 
-pub use api::{Detection, Detector, PromptQuery, TrackObservation, Tracker, sanitize_detections};
+pub use api::{
+    Detection, Detector, PromptQuery, Seen, TrackObservation, Tracker, sanitize_detections,
+};
 pub use boxes::{clamp_box, cxcywh_to_rect, nms, nms_indices};
 pub use error::VisionError;
 #[cfg(feature = "onnx")]

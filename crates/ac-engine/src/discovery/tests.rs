@@ -138,6 +138,45 @@ fn worker_answers_with_the_frame_it_saw_and_survives_panics() {
     assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
 }
 
+/// A worker hands on what its detector saw: the faint boxes of a pass
+/// beside its detections, and none with an answer that failed.
+#[test]
+fn a_worker_hands_on_the_faint_boxes_of_a_pass() {
+    let (tx, rx) = channel();
+    let p = SyntheticPattern::new(16, 9, 30.0, 0).unwrap();
+    let source = SourceId("s".into());
+    let frame = p.frame(&source, 7);
+    let boxed = |x: f64, score: f32| Detection {
+        query: QueryId("q".into()),
+        bbox: Rect::new(x, 0.1, 0.2, 0.2),
+        score,
+        extent: Extent::Object,
+    };
+    let (found, faint) = (vec![boxed(0.1, 0.5)], vec![boxed(0.6, 0.2)]);
+    // A detector that has faint boxes to give: the replay of a log.
+    let looked_for = vec![QueryId("q".into())];
+    let pass = ac_vision::PassRecord::new(source.clone(), 7, frame.pts, looked_for, found.clone())
+        .with_faint(faint.clone());
+    let detector = ac_vision::ReplayDetector::new(source.clone(), vec![pass], Duration::ZERO);
+    let mut w = DiscoveryWorker::spawn(0, "t", ready(Box::new(detector)), tx).unwrap();
+    let queries = vec![PromptQuery::new("q", "thing")];
+    w.submit(DiscoveryRequest {
+        frame,
+        queries: queries.clone(),
+    });
+    let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(r.outcome.unwrap(), found);
+    assert_eq!(r.faint, faint);
+    // No pass of the log is about this frame.
+    w.submit(DiscoveryRequest {
+        frame: p.frame(&source, 8),
+        queries,
+    });
+    let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(r.outcome.is_err() && r.faint.is_empty(), "{r:?}");
+    w.stop();
+}
+
 #[test]
 fn a_worker_whose_loader_fails_answers_every_request_with_the_reason() {
     let (tx, rx) = channel();

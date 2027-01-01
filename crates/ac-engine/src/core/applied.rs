@@ -7,7 +7,8 @@
 //! Stale and failed passes changed no subject, so the log leaves them out,
 //! and a replay that misses on their frames changes nothing either. Each
 //! record is the pass as the detector answered it (its frame's source,
-//! sequence number and PTS, the queries it looked for and every detection),
+//! sequence number and PTS, the queries it looked for, every detection
+//! and every faint box),
 //! before the store filters out queries removed in the meantime: the log
 //! stands in for the detector, and the core of the replay filters the same
 //! way.
@@ -47,13 +48,14 @@ impl EngineCore {
     fn pass_record(&self, r: &DiscoveryResult) -> Option<PassRecord> {
         let s = self.sources.get(r.source)?;
         let detections = r.outcome.as_ref().ok()?;
-        Some(PassRecord::new(
+        let record = PassRecord::new(
             s.id.clone(),
             r.frame.seq,
             r.frame.pts,
             r.queries.clone(),
             detections.clone(),
-        ))
+        );
+        Some(record.with_faint(r.faint.clone()))
     }
 
     /// Passes applied so far on source `index`; 0 for an unknown source.
@@ -123,6 +125,7 @@ mod tests {
             frame: frame.clone(),
             queries: queries.to_vec(),
             outcome,
+            faint: Vec::new(),
             latency: Duration::from_millis(5),
         }
     }
@@ -172,6 +175,68 @@ mod tests {
             )]
         );
         assert_eq!(core.store(0).unwrap().len(), 1, "and it was applied");
+    }
+
+    /// A pass's faint boxes travel with it: into its record as the
+    /// detector gave them, and to the subjects, where one speaks for the
+    /// subject that the pass did not find. Those of a pass that is not
+    /// applied reach neither.
+    #[test]
+    fn the_faint_boxes_of_a_pass_reach_the_log_and_the_subjects() {
+        let (mut core, p) = studio();
+        let cam = SourceId("cam".into());
+        let q = vec![QueryId("person".into())];
+        let f = |n| p.frame(&cam, n);
+        tick(&mut core, &p, 0, Vec::new());
+        // Two passes find the subject, which makes it one to keep.
+        for n in [1, 2] {
+            let found = result(0, &f(n), &q, Ok(vec![det(&q[0], 0.1)]));
+            assert_eq!(tick(&mut core, &p, n + 1, vec![found]).applied.len(), 1);
+        }
+        assert_eq!(core.vision_stats(0).unwrap().glimpses, 0);
+        // The third finds nothing, and has a faint box on the subject and
+        // one of a query that is gone.
+        let under = |query: &QueryId, x| Detection {
+            score: 0.2,
+            ..det(query, x)
+        };
+        let faint = vec![under(&q[0], 0.12), under(&QueryId("gone".into()), 0.5)];
+        let missed = DiscoveryResult {
+            faint: faint.clone(),
+            ..result(0, &f(3), &q, Ok(Vec::new()))
+        };
+        let out = tick(&mut core, &p, 4, vec![missed]);
+        let record = PassRecord::new(cam.clone(), 3, f(3).pts, q.clone(), Vec::new());
+        assert_eq!(out.applied, vec![record.with_faint(faint.clone())]);
+        assert_eq!(core.vision_stats(0).unwrap().glimpses, 1);
+        let store = core.store(0).unwrap();
+        assert_eq!(store.len(), 1, "a faint box makes no subject");
+        let rec = store.records().next().unwrap();
+        assert_eq!(rec.last_glimpsed, Some(f(3).pts));
+        assert_eq!(rec.last_detected, f(2).pts);
+
+        // Stale, failed, and for a frame of another source.
+        let with_faint = |r: DiscoveryResult| DiscoveryResult {
+            faint: faint.clone(),
+            ..r
+        };
+        let cases = [
+            with_faint(result(0, &f(2), &q, Ok(Vec::new()))),
+            with_faint(result(0, &f(5), &q, Err("boom".into()))),
+            with_faint(result(
+                0,
+                &p.frame(&SourceId("other".into()), 5),
+                &q,
+                Ok(vec![]),
+            )),
+        ];
+        for (n, case) in (5..).zip(cases) {
+            let out = tick(&mut core, &p, n, vec![case]);
+            assert!(out.applied.is_empty(), "tick {n}: {:?}", out.applied);
+        }
+        assert_eq!(core.vision_stats(0).unwrap().glimpses, 1);
+        let rec = core.store(0).unwrap().records().next().unwrap();
+        assert_eq!(rec.last_glimpsed, Some(f(3).pts));
     }
 
     #[test]

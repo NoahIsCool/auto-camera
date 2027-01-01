@@ -146,6 +146,7 @@ fn the_newest_outcome_says_whether_the_feedback_is_current() {
         frame: rig.frame(),
         queries: vec![QueryId("person".into())],
         outcome: Err("the sidecar is unavailable: crashed".into()),
+        faint: Vec::new(),
         latency: Duration::from_secs(9),
     });
     rig.step();
@@ -157,6 +158,7 @@ fn the_newest_outcome_says_whether_the_feedback_is_current() {
         frame: rig.pattern.frame(&cam(), 0),
         queries: vec![QueryId("person".into())],
         outcome: Ok(Vec::new()),
+        faint: Vec::new(),
         latency: Duration::ZERO,
     });
     rig.step();
@@ -249,6 +251,7 @@ fn stale_and_failed_results_keep_the_feedback() {
         frame: old.clone(),
         queries: asked.clone(),
         outcome: Ok(Vec::new()),
+        faint: Vec::new(),
         latency: Duration::ZERO,
     });
     rig.pending.push(DiscoveryResult {
@@ -256,6 +259,7 @@ fn stale_and_failed_results_keep_the_feedback() {
         frame: rig.frame(),
         queries: asked,
         outcome: Err("model crashed".into()),
+        faint: Vec::new(),
         latency: Duration::ZERO,
     });
     rig.step();

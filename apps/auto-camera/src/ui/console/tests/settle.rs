@@ -131,6 +131,7 @@ impl Stage {
                     queries: request.queries.iter().map(|q| q.id.clone()).collect(),
                     frame: request.frame,
                     outcome: Ok(serde_json::from_value(outcome).expect("detections")),
+                    faint: Vec::new(),
                     latency: Duration::ZERO,
                 });
             }

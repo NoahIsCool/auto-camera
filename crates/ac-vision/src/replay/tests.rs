@@ -1,7 +1,8 @@
 //! The detection log and the replay detector: lines that read back to the
 //! same bytes and bits, refused versions and bad lines, and answers by PTS
 //! for an exact hit, a hit within the tolerance, a miss, a pass removed
-//! from the log and a log of another source.
+//! from the log and a log of another source; and a pass's faint boxes,
+//! in the log and in the answers.
 
 use std::sync::Arc;
 
@@ -335,4 +336,176 @@ fn a_replay_is_usable_as_a_trait_object() {
         1
     );
     assert!(format!("{:?}", replay(Vec::new(), 1)).contains("ReplayDetector"));
+}
+
+/// A faint box of `query` at `x`: one that scored under its threshold.
+fn faint(query: &str, x: f64) -> Detection {
+    det(query, x, 0.1, Extent::Person)
+}
+
+/// A pass without faint boxes is written as passes always were, and a
+/// line written before there were faint boxes reads as a pass with none.
+#[test]
+fn a_pass_without_faint_boxes_is_written_as_before() {
+    let record = pass("cam", 1, 33, 0.3);
+    let line = record.to_json_line();
+    assert!(!line.contains("faint"), "{line}");
+    assert!(
+        line.trim_end().ends_with(r#""extent":"person"}]}"#),
+        "{line}"
+    );
+    let back = PassRecord::from_json_line(&line).unwrap();
+    assert!(back.faint.is_empty());
+    assert_eq!(back, record);
+    assert_eq!(record.clone().with_faint(Vec::new()), record);
+}
+
+#[test]
+fn faint_boxes_read_back_to_the_same_record_and_bytes() {
+    let record = pass("cam", 1, 33, 0.3).with_faint(vec![
+        faint("person", 0.6),
+        Detection {
+            bbox: Rect::new(1.0 / 3.0, 2.0 / 7.0, 0.1, 0.2),
+            ..det("guitar", 0.0, 0.123_456_79, Extent::Object)
+        },
+    ]);
+    let line = record.to_json_line();
+    assert!(
+        line.starts_with(r#"{"version":1,"source":"cam","seq":1,"#),
+        "{line}"
+    );
+    assert!(line.contains(r#"}],"faint":[{"query":"person","#), "{line}");
+    let back = PassRecord::from_json_line(&line).unwrap();
+    assert_eq!(back, record);
+    assert_eq!(back.to_json_line(), line, "the same bytes");
+    for (a, b) in back.faint.iter().zip(&record.faint) {
+        assert_eq!(a.bbox.x.to_bits(), b.bbox.x.to_bits());
+        assert_eq!(a.bbox.y.to_bits(), b.bbox.y.to_bits());
+        assert_eq!(a.score.to_bits(), b.score.to_bits());
+    }
+    // A log of such lines reads in order.
+    let log = parse_pass_log(&text(&[record.clone(), pass("cam", 2, 66, 0.4)])).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!((log[0].faint.len(), log[1].faint.len()), (2, 0));
+}
+
+/// The log's version stays 1: a reader that knows no faint boxes, as
+/// every build before them, ignores the list and reads what the pass
+/// found.
+#[test]
+fn a_reader_that_knows_no_faint_boxes_reads_what_the_pass_found() {
+    /// A pass as builds before faint boxes read it.
+    #[derive(serde::Deserialize)]
+    struct Before {
+        /// The format's version.
+        version: u32,
+        /// What the pass found.
+        detections: Vec<Detection>,
+    }
+    let record = pass("cam", 1, 33, 0.3).with_faint(vec![faint("person", 0.6)]);
+    let before: Before = serde_json::from_str(&record.to_json_line()).unwrap();
+    assert_eq!(before.version, PASS_LOG_VERSION);
+    assert_eq!(before.detections, record.detections);
+}
+
+/// A replayed pass gives its faint boxes to [`Detector::see`], held to
+/// the same contract as its detections (the queries asked for, boxes
+/// within the frame, scores within 0 to 1), and [`Detector::detect`]
+/// answers with what the pass found, as it always did.
+#[test]
+fn a_replayed_pass_gives_its_faint_boxes_to_see_and_not_to_detect() {
+    let record = pass("cam", 1, 33, 0.3).with_faint(vec![
+        faint("person", 0.6),
+        faint("guitar", 0.7),
+        // Half outside the frame, and over 1: clipped and clamped.
+        Detection {
+            bbox: Rect::new(0.9, 0.25, 0.2, 0.5),
+            ..det("person", 0.0, 1.5, Extent::Person)
+        },
+        // No box at all: dropped.
+        Detection {
+            bbox: Rect::new(f64::NAN, 0.25, 0.2, 0.5),
+            ..faint("person", 0.0)
+        },
+    ]);
+    let mut d = replay(vec![record.clone()], 0);
+    let at = frame("cam", 1, 33);
+
+    let seen = d.see(&at, &queries()).unwrap();
+    assert_eq!(seen.found, record.detections);
+    assert_eq!(seen.faint.len(), 3);
+    assert_eq!(seen.faint[..2], record.faint[..2], "in the log's order");
+    assert!(Rect::FULL.contains_rect(&seen.faint[2].bbox));
+    assert_eq!(seen.faint[2].score, 1.0);
+    assert_eq!(d.detect(&at, &queries()).unwrap(), record.detections);
+
+    let only_people = [PromptQuery::new("person", "a person")];
+    let seen = d.see(&at, &only_people).unwrap();
+    assert_eq!(seen.faint.len(), 2);
+    assert!(seen.faint.iter().all(|f| f.query.0 == "person"));
+    let drums = [PromptQuery::new("drums", "drums")];
+    assert_eq!(d.see(&at, &drums).unwrap(), Seen::default());
+    // A frame without a pass is a miss for both.
+    assert!(is_miss(
+        &d.see(&frame("cam", 2, 66), &queries()).unwrap_err()
+    ));
+    // Through the trait object the engine holds.
+    let mut boxed: Box<dyn Detector> = Box::new(d);
+    assert_eq!(boxed.see(&at, &queries()).unwrap().faint.len(), 3);
+}
+
+#[test]
+fn a_pass_recorded_without_faint_boxes_is_seen_with_none() {
+    let mut d = replay(vec![pass("cam", 1, 33, 0.3)], 0);
+    let seen = d.see(&frame("cam", 1, 33), &queries()).unwrap();
+    assert_eq!(
+        seen,
+        Seen::only(vec![det("person", 0.3, 0.9, Extent::Person)])
+    );
+}
+
+/// A line that is written reads back, whatever a detector handed over.
+/// JSON has no number for a NaN or an infinity: a box with such a score
+/// or coordinate is left out of the line, in either list, and the rest of
+/// the pass and the passes around it read as they were. With `null` in
+/// the number's place the reader refused the line, and a run lost its
+/// whole log to one box.
+#[test]
+fn a_box_without_a_number_is_left_out_of_its_line_and_the_log_reads() {
+    let good = det("person", 0.3, 0.6, Extent::Person);
+    let off = |x: f64, w: f64| Detection {
+        bbox: Rect { x, w, ..good.bbox },
+        ..good.clone()
+    };
+    let scored = |score: f32| Detection {
+        score,
+        ..good.clone()
+    };
+    let bad = [
+        scored(f32::NAN),
+        scored(f32::INFINITY),
+        scored(f32::NEG_INFINITY),
+        off(f64::NAN, 0.1),
+        off(0.2, f64::INFINITY),
+    ];
+    let want = pass("cam", 1, 33, 0.3).with_faint(vec![faint("person", 0.5)]);
+    for bad in bad {
+        // Among what the pass found, among its faint boxes, and in both.
+        for (found, faintly) in [(true, false), (false, true), (true, true)] {
+            let mut record = want.clone();
+            if found {
+                record.detections.push(bad.clone());
+            }
+            if faintly {
+                record.faint.insert(0, bad.clone());
+            }
+            let line = record.to_json_line();
+            assert!(!line.contains("null"), "{line}");
+            assert_eq!(PassRecord::from_json_line(&line), Ok(want.clone()));
+            assert_eq!(line, want.to_json_line());
+            let log = [pass("cam", 0, 0, 0.3), record, pass("cam", 2, 66, 0.3)];
+            let back = parse_pass_log(&text(&log)).expect("the whole log reads");
+            assert_eq!(back, [log[0].clone(), want.clone(), log[2].clone()]);
+        }
+    }
 }

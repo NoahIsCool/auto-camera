@@ -32,6 +32,13 @@
 //! still matched with what they hold. With `people_first` off it returns each
 //! prompt's own boxes (`Extent::Object`).
 //!
+//! A pass also hands over its faint boxes ([`Detector::see`]): the model's
+//! outputs are decoded down to each query's keep floor (`OwlConfig::keep`
+//! times its threshold), and [`crate::matching`] says which of the boxes
+//! were found and which are faint. What is found is the same as without
+//! them: duplicate boxes are suppressed best first, so a box under a
+//! threshold never costs one above it its place.
+//!
 //! The execution provider is CoreML on macOS when the loaded ONNX Runtime has
 //! it, CUDA on a build with the `cuda` feature, and the CPU elsewhere; the
 //! `coreml` submodule says how each is set up, where CoreML's compiled model
@@ -57,9 +64,9 @@ mod coreml;
 
 pub use config::{OwlConfig, OwlModel, OwlTensorNames};
 
-use crate::api::{Detection, Detector, PromptQuery};
+use crate::api::{Detection, Detector, PromptQuery, Seen};
 use crate::error::VisionError;
-use crate::matching::{MatchParams, MatchPlan};
+use crate::matching::{MatchParams, MatchPlan, floors, split};
 use crate::owl::pass::{self, RawOutputs, Scratch};
 use crate::owl::{DecodeParams, normalize_prompt, pack_tokens};
 use coreml::{
@@ -417,22 +424,24 @@ impl Detector for OnnxOwlDetector {
         frame: &VideoFrame,
         queries: &[PromptQuery],
     ) -> Result<Vec<Detection>, VisionError> {
+        Ok(self.see(frame, queries)?.found)
+    }
+
+    fn see(&mut self, frame: &VideoFrame, queries: &[PromptQuery]) -> Result<Seen, VisionError> {
         if queries.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Seen::default());
         }
+        let keep = self.config.keep;
         if !self.config.people_first {
-            let thresholds = queries
-                .iter()
-                .map(|q| {
-                    *self
-                        .config
-                        .query_thresholds
-                        .get(&q.id)
-                        .unwrap_or(&self.config.score_threshold)
-                })
-                .collect();
+            let (own, default) = (
+                self.config.query_thresholds.clone(),
+                self.config.score_threshold,
+            );
+            let threshold = |id: &ac_core::QueryId| *own.get(id).unwrap_or(&default);
+            let thresholds: Vec<f32> = queries.iter().map(|q| threshold(&q.id)).collect();
             let max = self.config.max_per_query;
-            return self.detect_queries(frame, queries, thresholds, max);
+            let decoded = self.detect_queries(frame, queries, floors(&thresholds, keep), max)?;
+            return Ok(split(decoded, threshold));
         }
         let plan = MatchPlan::new(
             queries,
@@ -443,12 +452,13 @@ impl Detector for OnnxOwlDetector {
                 object_threshold: self.config.score_threshold,
                 min_overlap: self.config.min_overlap,
                 max_per_query: self.config.max_per_query,
+                keep,
             },
         );
         // Keep enough people for a crowd; the plan caps each query again.
         let max = self.config.max_per_query.max(MAX_PEOPLE);
-        let found = self.detect_queries(frame, plan.queries(), plan.thresholds().to_vec(), max)?;
-        Ok(plan.assign(&found))
+        let decoded = self.detect_queries(frame, plan.queries(), plan.floors(), max)?;
+        Ok(plan.see(&decoded))
     }
 }
 
@@ -457,8 +467,9 @@ const MAX_PEOPLE: usize = 64;
 
 impl OnnxOwlDetector {
     /// Runs one pass for `queries` ([`pass::run`]): the model on every view
-    /// of the frame, each query's boxes decoded at its threshold, and the
-    /// views merged, keeping at most `max_per_query` per query.
+    /// of the frame, each query's boxes decoded down to its entry of
+    /// `thresholds`, and the views merged, keeping at most `max_per_query`
+    /// per query, the best first.
     fn detect_queries(
         &mut self,
         frame: &VideoFrame,

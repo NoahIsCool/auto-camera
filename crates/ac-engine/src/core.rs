@@ -438,6 +438,11 @@ impl EngineCore {
         self.sources.get(index).map(|s| s.vision.store())
     }
 
+    /// The vision counters of source `index`.
+    pub fn vision_stats(&self, index: usize) -> Option<crate::vision::VisionStats> {
+        self.sources.get(index).map(|s| s.vision.stats())
+    }
+
     /// Runs one tick at master-clock time `now`; see the module docs.
     pub fn tick(
         &mut self,

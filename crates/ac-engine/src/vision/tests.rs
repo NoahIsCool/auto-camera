@@ -3,11 +3,13 @@
 //! kept walking, the rule that detections vouch for existence (by time and
 //! by passes), failed tracker starts and stale frames; in [`sure`], when a
 //! subject counts as believed; in [`renewed`], a subject that changes its
-//! look where it stands.
+//! look where it stands; in [`glimpsed`], faint boxes that speak for a
+//! subject the detector did not find.
 
 use super::*;
 use ac_sources::SyntheticPattern;
 
+mod glimpsed;
 mod renewed;
 mod stayed_behind;
 mod sure;

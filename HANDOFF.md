@@ -5,6 +5,148 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## Faint boxes keep a found subject, 2027-01-01
+
+**Why.** Read tick by tick (`stand16.py` on the replays of the stage
+clips), most spells in which an object's shot had no picture began with the
+detector going silent on a thing its tracker still held: after three seconds
+without a finding the engine stops believing the tracker, and a second later
+the subject is lost. Two more recordings of each clip with lower thresholds
+showed what the detector saw in those passes. People who score at the floor
+of the person scale had a "person" box at their place in 71 to 74 % of the
+passes at 0.15 and above, and in 93 to 94 % at 0.08 and above. Things found
+at the floor of the object scale (median score 0.30 to 0.35) were found in 6
+to 9 % of the passes between their first and last finding and had a box at
+0.1 or above in 72 to 96 %. Guitars found firmly (median 0.5 and above) had
+a box in 93 to 99 % of the passes without the faint ones and in 95 to 99 %
+with them: little to gain there. And where the detector misses the person
+who walks on in the walk-on clip there is nothing at all (a box in 160 of
+1,197 passes, 8 of them faint): this change does nothing for that case.
+
+**What is built.** A detector pass gives two lists (`ac_vision::Seen`, from
+`Detector::see`): what it found, exactly as before, and its *faint* boxes,
+which are what the same rules find with every threshold lowered to its keep
+floor (half the threshold: `ac-vision/src/matching/faint.rs`), less what was
+found. Nothing is made, moved, recovered or framed from a faint box. The
+subject store lets one speak for a subject that is tracking and confirmed
+(found by two passes, or taken up by the operator), that the pass did not
+find, and on whose box on the pass's frame it lies: the pass has *glimpsed*
+the subject (`ac-subjects/src/associate/glimpses.rs`). A glimpse sets one
+time on the record and is no event. Two rules count it as the detector's
+word: the engine's, which stops believing a tracker that the detector no
+longer backs (`ac-engine/src/vision.rs`, "Detections vouch for existence"),
+and the clock of a subject on which no tracker runs. A faint box that lies
+mostly inside a box its own prompt found on the same pass is nobody's
+glimpse: it is a part of that thing, and it would keep a twin whose tracker
+has drifted onto somebody. The boxes of a pass go to the subjects in one
+assignment over all prompts, as many pairs as can be, so that who is
+glimpsed does not depend on what the prompts are called. And a box that a
+pass *found* under the store's own floor (`subjects.min_score`, which only
+a hand-written studio file sets above a detector's threshold) was never a
+detection to the store: it speaks as a faint box does, whatever detector
+gave it, so that a box does not say less for scoring more.
+
+**Where it reaches.** Only the ONNX detector gives faint boxes; the scripted
+detector and the SAM sidecar answer as before and have none. The detection
+log carries them under a key of their own (`faint`) that is left out when a
+pass has none: a log without them is written byte for byte and replayed tick
+for tick as before (unless it holds boxes found under the store's floor,
+which now speak), an older build reads a newer log as what the passes
+found, and the log's version stays 1. A box whose score or coordinates are
+no numbers is left out of its line, in either list: JSON has no such
+number, the reader refused a line with `null` in its place, and one such
+box cost a run its whole log. The eval runner's report counts, per
+source, the faint boxes of the passes it applied and the glimpses. There is
+no key for the keep fraction in the studio file, since nobody has to set it
+(`OwlConfig::keep`: 0.5, and at least 0.25).
+
+**Tests.** 69 new ones: the matcher's (15: the faint pass is the same rules
+over again, and what is found depends neither on the boxes under the
+thresholds nor on the keep fraction), the store's (27, one of them over 40
+random scenes of 12 passes each: a glimpse changes nothing but its own
+time), the engine's (14), the log's and the trait's (7), four through a real
+ONNX session on the fixture graphs, and two replays (a subject seen only
+faintly is tracked to the end of a run that loses it otherwise; each source
+counts its own). 96 faults planted by hand in the change each fail a test.
+
+**Reviewed.** An independent review of the first commit found its claims
+sound where it could test them (that a pass finds what it found before: by
+reading, and by comparing found boxes at the thresholds and at the keep
+floors over 4,000 random scenes), and showed two faults, each now corrected
+with tests that fail on the first commit. A box found by the detector and
+refused by the store's floor said nothing, and as a "found" box it still
+made faint boxes inside it parts: the same box kept a subject at 0.29 and
+lost it at 0.32. And glimpses were assigned prompt by prompt in the order
+of the prompts' names, a glimpsed subject being withheld from the later
+ones: a subject with two prompts could take the shared prompt's box first,
+waste its own, and leave its neighbour without. The review also showed the
+limit of the rule of parts (below), a test named for more than it checked,
+and the unreadable log line.
+
+**Measured on whole runs.** The development Mac recorded the three stage
+clips again with this detector (291 passes each, one a second). What the
+passes found is what the recordings of 24 December hold, pass for pass
+(290 of 290 on every clip), and a replay of the new recordings with their
+faint boxes cut off equals the replays of the old ones tick for tick.
+Against that replay, the same recordings with their faint boxes (first
+commit; replayed with the corrections of the review, all three runs are
+the same tick for tick):
+
+- *Sermon clip.* A guitar went from tracking to lost 6 times before and
+  never now. The twelve spells (24.8 s) in which a guitar's shot had no
+  picture because the detector had gone silent are gone; the guitars'
+  shots have a picture 99.5 % of their time (98.2 %). Microphones, people,
+  the speaker and the auto-director's program are the same cut for cut.
+- *Band clip.* Tracking to lost: "guitar" 20 to 8, "guitarist" 12 to 4,
+  "person" 8 to 1. Spells without a picture that began with the detector's
+  silence: guitar 32 (126 s) to 10 (43 s), person 14 (62 s) to 2 (12 s),
+  guitarist 24 (56 s) to 8 (52 s; the eight that remain are long and end
+  with the subject gone). Share of the time with a picture: guitar 93.3
+  to 97.7 %, person 96.8 to 99.1 %, guitarist 96.1 to 96.4 %. The program
+  cut away from a lost subject once before and not at all now.
+- *Walk-on clip.* Nothing gained. The person who walks on is not helped,
+  as foreseen. Three microphones and two people are held some passes
+  longer and lost all the same: they were found by one pass only, and one
+  look is not made a subject by faint boxes. And its guitars are the same
+  in every number, because of the rule of parts (Limits). The program of
+  this run cut away from a lost subject 13 times against 7, five of the
+  six more on shots whose subjects are the same in both runs: what the
+  auto-director had on air when they were lost differs, not the subjects.
+
+The price is the expected one: a subject whose thing has gone is held
+longer before it is lost. On the band clip the longest wait between a
+guitar's last finding and its loss grew from 8 passes to 11 and a person's
+from 5 to 9, and a guitarist's median wait from 5 passes to 11. The
+subjects tracking at one time stay under what a pass finds (guitars: 3.99
+a tick, against 3.74 before and 4.11 boxes found a pass), so the store
+does not fill with leftovers. The keep fraction stays at a half.
+
+**Limits.** A subject whose thing has left stays for as long as its tracker
+reports it with confidence *and* faint boxes of its prompt keep turning up
+on its box; on the recordings a faint box lay at a place in two to three of
+the ten passes after its last finding. A thing whose score hovers at the
+threshold is kept from its second finding on: whether such things are what
+the prompt names, the recordings cannot say. A subject that is only
+glimpsed is not put back on its thing as a finding puts it: its tracker
+alone says where it is.
+
+The rule of parts is blunt, and it is the next thing to look at. A subject
+whose box lies inside a bigger box that its prompt found on the pass is
+not glimpsed by the faint box on it. On the walk-on clip that rule turned
+away 37 of the 41 faint boxes that lay on a guitar subject the pass had
+not found: a small "guitar" box (0.05 of the frame wide) in the lower
+middle of a guitar box six times its area, which is a subject of its own
+and found on nearly every pass. The small one is found on a few passes,
+faint on most, and gets a new number each time it comes back (three in
+300 s). On the sermon clip the people stand inside a found box around the
+whole group on 615 of their 870 subject-passes; no faint box was turned
+away there only because they were found on every pass. Geometry alone
+does not tell such a subject from a twin whose tracker has drifted onto
+somebody, which is what the rule is for; a finer rule (no glimpse for a
+subject on whose own box a box of its prompt was found and given to
+another) needs its own measurement on the three clips before it replaces
+this one.
+
 ## The newest ffmpeg and the Mac checks, 2026-12-30
 
 **With ffmpeg 9.1 the app had no output.** ffmpeg 9.1 refuses a queue

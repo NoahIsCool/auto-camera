@@ -76,6 +76,15 @@
 //! torso boxes, the smaller people behind them and the audience heads in
 //! front of them. The rule is in the `groups` submodule.
 //!
+//! # Faint boxes
+//!
+//! A pass can also say what it saw under its thresholds
+//! ([`MatchPlan::see`]): the boxes these same rules would have found with
+//! every threshold lowered to its keep floor ([`MatchParams::keep`]), less
+//! what was found. They make no subject; they let the store keep one that
+//! a pass did not find while something fainter is still at its place. The
+//! `faint` submodule has the reasons and the rules.
+//!
 //! # Limits
 //!
 //! The model sees objects, not actions: a speaker who is not at a lectern is
@@ -110,8 +119,10 @@ use ac_core::{Basis, Extent, QueryId, Rect};
 use crate::api::{Detection, PromptQuery};
 use crate::owl::normalize_prompt;
 
+mod faint;
 mod groups;
 
+pub use faint::{MIN_KEEP, floors, split};
 use groups::drop_groups;
 
 /// The default person query, asked on every pass.
@@ -268,6 +279,11 @@ pub struct MatchParams {
     /// Largest number of people returned per query; like the detector's
     /// own `max_per_query`, above what a store can hold of one query.
     pub max_per_query: usize,
+    /// How far under its threshold a box still counts as faint: the keep
+    /// floor of a threshold is the threshold times this (the `faint`
+    /// submodule). 1 gives no faint boxes, and so does any value that is
+    /// no fraction between 0 and 1.
+    pub keep: f32,
 }
 
 impl Default for MatchParams {
@@ -278,6 +294,7 @@ impl Default for MatchParams {
             object_threshold: 0.3,
             min_overlap: 0.45,
             max_per_query: 48,
+            keep: faint::KEEP,
         }
     }
 }
@@ -381,28 +398,38 @@ impl MatchPlan {
     /// except for object queries, which get their phrase's own boxes
     /// ([`Extent::Object`]).
     pub fn assign(&self, detections: &[Detection]) -> Vec<Detection> {
+        self.assign_at(detections, 1.0)
+    }
+
+    /// [`MatchPlan::assign`] with every threshold multiplied by `scale`:
+    /// 1 for what a pass found (a threshold times 1 is that threshold, to
+    /// the bit), and the keep fraction for what it would have found at the
+    /// keep floors (the `faint` submodule).
+    fn assign_at(&self, detections: &[Detection], scale: f32) -> Vec<Detection> {
+        let person_floor = self.params.person_threshold * scale;
         let mut people: Vec<(Rect, f32)> = detections
             .iter()
-            .filter(|d| d.query == self.internal[0].id && d.score >= self.params.person_threshold)
+            .filter(|d| d.query == self.internal[0].id && d.score >= person_floor)
             .map(|d| (d.bbox, d.score))
             .collect();
         people.sort_by(|a, b| b.1.total_cmp(&a.1));
         drop_groups(&mut people);
         let mut out = Vec::new();
         for (id, threshold, route) in &self.routes {
+            let threshold = *threshold * scale;
             let mut best: Vec<Option<f32>> = vec![None; people.len()];
             match route {
                 Route::Own(i) => {
                     out.extend(self.own_boxes(
                         id,
-                        *threshold,
+                        threshold,
                         &detections_of(detections, &self.internal[*i].id),
                     ));
                     continue;
                 }
                 Route::Everyone => {
                     for (slot, (_, score)) in best.iter_mut().zip(&people) {
-                        if *score >= *threshold {
+                        if *score >= threshold {
                             *slot = Some(*score);
                         }
                     }
@@ -411,7 +438,7 @@ impl MatchPlan {
                     let object = &self.internal[*i].id;
                     for d in detections
                         .iter()
-                        .filter(|d| &d.query == object && d.score >= *threshold)
+                        .filter(|d| &d.query == object && d.score >= threshold)
                     {
                         if let Some(p) = holder(&people, &d.bbox, self.params.min_overlap) {
                             best[p] = Some(best[p].map_or(d.score, |s: f32| s.max(d.score)));
