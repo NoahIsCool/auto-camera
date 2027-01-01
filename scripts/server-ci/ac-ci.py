@@ -106,12 +106,22 @@ def env_for(extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def fetch() -> None:
-    """Fetch every branch of the repository (public, no credentials)."""
-    if not SRC.exists():
-        sh(["git", "clone", "-q", f"https://github.com/{REPO}.git", str(SRC)])
-    sh(["git", "fetch", "-q", "--prune", f"https://github.com/{REPO}.git",
-        "+refs/heads/*:refs/remotes/origin/*"], cwd=SRC)
+def fetch() -> str | None:
+    """Fetch every branch of the repository (public, no credentials).
+
+    Returns None, or why the repository could not be reached: git's own
+    last line, so that a machine off the network says so in one line
+    instead of a traceback with no reason in it.
+    """
+    try:
+        if not SRC.exists():
+            sh(["git", "clone", "-q", f"https://github.com/{REPO}.git", str(SRC)])
+        sh(["git", "fetch", "-q", "--prune", f"https://github.com/{REPO}.git",
+            "+refs/heads/*:refs/remotes/origin/*"], cwd=SRC)
+    except subprocess.CalledProcessError as err:
+        lines = (err.stderr or "").strip().splitlines()
+        return lines[-1] if lines else f"git exit {err.returncode}"
+    return None
 
 
 def heads() -> list[tuple[str, str]]:
@@ -228,7 +238,8 @@ def locked(fn, wait: bool = False):
 
 def poll() -> None:
     """Test every head that has no verdict yet, main first."""
-    fetch()
+    if why := fetch():
+        sys.exit(f"no fetch, nothing tested: {why}")
     seen = done_shas()
     for sha, ref in heads():
         if sha not in seen:
@@ -237,8 +248,15 @@ def poll() -> None:
 
 
 def nightly() -> None:
-    """The heavy tiers on the head of main (scripts in ~/repos/ac-ci/nightly)."""
-    fetch()
+    """The heavy tiers on the head of main (scripts in ~/repos/ac-ci/nightly).
+
+    The tiers need no network, so a night without one still runs them, on
+    the head of main as last fetched, and says so.
+    """
+    if why := fetch():
+        print(f"no fetch, so the tiers run on main as last fetched: {why}", file=sys.stderr)
+        if not SRC.exists():
+            sys.exit("and there is no clone yet")
     sha = sh(["git", "rev-parse", "refs/remotes/origin/main"], cwd=SRC).stdout.strip()
     checkout(sha)
     night = RUNS / "nightly" / time.strftime("%Y-%m-%d")

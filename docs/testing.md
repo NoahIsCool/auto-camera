@@ -17,6 +17,9 @@ The server pulls; it never takes jobs from GitHub. The repository is
 public, so a self-hosted Actions runner would run the code of any fork's
 pull request there. `scripts/server-ci/` holds the poller and its
 systemd units (see its README); a pull request from a fork is never run.
+A server that cannot reach GitHub says why in one line and tests
+nothing in that poll; its nightly tiers need no network and run all the
+same, on `main` as last fetched (`scripts/test_server_ci.py`).
 
 To ask the server about a commit before merging, run on it:
 

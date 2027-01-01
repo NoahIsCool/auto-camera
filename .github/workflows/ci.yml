@@ -147,6 +147,9 @@ jobs:
       # The server's soak verdict (scripts/server-ci/nightly/soak_verdict.py):
       # standard library only, like the step above.
       - run: python3 -B -m unittest discover -s scripts -p test_soak_verdict.py
+      # How the server's checks take a machine that is off the network
+      # (scripts/server-ci/ac-ci.py): stand-ins for git, so no network here.
+      - run: python3 -B -m unittest discover -s scripts -p test_server_ci.py
       # The coarse timer for test runs (scripts/coarse_timer.py,
       # docs/testing.md).
       - run: python3 -B -m unittest discover -s scripts -p test_coarse_timer.py
