@@ -86,9 +86,12 @@ began 72 % of its ticks late; the same run without a window was late on
 none. So from its start to its end the app tells the system that it is
 doing what its user asked for and that its timers matter (an
 `NSProcessInfo` activity, `apps/auto-camera/src/nap.rs`), in the window
-and headless. With it the priority stayed normal for four minutes behind
-the lock screen. The activity does not keep the Mac awake: that stays
-with the section above, tied to program going out.
+and headless. With it, on a quiet machine behind the lock screen, the
+priority stayed normal for four minutes and no tick of 7,246 was late;
+the app as it was, run right after, was late on 79 % of its ticks. It
+does not protect the app from a machine that is overloaded by other
+work. The activity does not keep the Mac awake: that stays with the
+section above, tied to program going out.
 
 ## Program loudness
 

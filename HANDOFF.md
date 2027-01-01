@@ -46,13 +46,18 @@ to the front, and the question is open in the first frame that is drawn. A
 request that the guard lets through (nothing on air, closing confirmed
 before, a termination signal) closes the window as before.
 
-**Measured with it.** On the development Mac, behind the lock screen for
-four minutes (locked at each of nine readings), the process kept priority 46
-throughout. How many ticks are late with it is not known: during that run
-the machine's load was 22 to 60 from other work, and the app without the
-change was late on 80 % of its ticks in its first half minute at priority 46
-under the same load, so the run's own count (45 % late) says nothing about
-App Nap. A run on a quiet machine is still owed.
+**Measured with it.** On the development Mac, on a quiet machine behind the
+lock screen (locked at every look, five seconds apart), four minutes each,
+one run after the other. With the hold: 7,246 ticks, none late and none
+skipped, at priority 46 throughout. The app as it was: 7,205 ticks, 5,685 of
+them late (78.9 %) and 32 skipped, at priority 4 from the second minute on.
+The load was 5 to 12 during the first run and 14 falling to 6 during the
+second, whose late ticks did not ease as the load fell (787 to 821 of every
+900). The hold keeps the system from slowing the app; it does not protect
+the app from a machine that is overloaded: an earlier run with the hold, at
+a load of 22 to 60 from other work, was late on 45 % of its ticks at
+priority 46, and the app as it was on 80 % in its first half minute under
+the same load.
 
 **Tried in a real window.** On an X server (Xvfb, no window manager), with a
 recording running that a click on Start began, the window was moved off the
@@ -63,20 +68,24 @@ recording, and in sight both ask. That is now two tests
 server by hand, `x11_window/wire.rs`, since the xdotool of the Linux
 releases has no command for it).
 
-**Tests.** `nap`: one everywhere, five on a Mac, which the hosted Mac job
+**Tests.** `nap`: one everywhere, four on a Mac, which the hosted Mac job
 runs: the system lists an activity of the kind that keeps it awake as this
 process's, under the reason given (so the call reaches the system); the
 app's kind, and the app's own hold, are on no list of what keeps the system
-awake; and the options asked for are the ones above, bit for bit. The
-window: eight (`ui/shell/tests/unseen.rs`), each a pass as eframe makes it
-for a window that it does not draw, and one of the console's: held back
-while the output is live, minimized or covered, and the question is there in
-the next frame drawn; nothing is asked of a window in sight or of one that
-does not say whether it is; a request goes through with nothing on air, past
-the output of an engine that is down, after a termination signal, once
-closing was confirmed, and in a window without a studio. And the two with a
-real window. 18 faults planted by hand in the window's part each fail a
-test; four of them, planted again, fail the tests with a real window.
+awake; and the options asked for are the ones above, bit for bit. Six faults
+planted in `nap.rs` on the development Mac each fail one of them: the app's
+hold of the kind that keeps the Mac awake, the two kinds swapped, no latency
+option, the background kind, never the kind that keeps awake, and the
+activity dropped at once. The window: seven (`ui/shell/tests/unseen.rs`),
+each a pass as eframe makes it for a window that it does not draw, and one
+of the console's: held back while the output is live, minimized or covered,
+and the question is there in the next frame drawn; nothing is asked of a
+window in sight or of one that does not say whether it is; a request goes
+through with nothing on air, past the output of an engine that is down,
+after a termination signal, once closing was confirmed, and in a window
+without a studio. And the two with a real window. 18 faults planted by hand
+in the window's part each fail a test; four of them, planted again, fail the
+tests with a real window.
 
 **Limits.**
 
