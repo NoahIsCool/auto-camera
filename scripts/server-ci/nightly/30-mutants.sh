@@ -10,7 +10,11 @@ n=$#
 i=$(( $(date +%j | sed 's/^0*//') % n + 1 ))
 crate=$(eval echo \${$i})
 echo "crate: $crate"
-export CARGO_TARGET_DIR=$HOME/repos/ac-ci/target-mutants
+# No CARGO_TARGET_DIR: cargo-mutants gives each of its jobs a copy of the
+# tree with a target folder of its own. With one folder for all of them a
+# job tests the binary another job built ("0s build" in its log), and the
+# list of missed mutants is wrong and differs from run to run.
+unset CARGO_TARGET_DIR
 cargo +1.97.0 mutants --package "$crate" --output "$out" --timeout-multiplier 3 --jobs 2 --no-shuffle
 r=$?
 # 0: all caught; 2: some missed; 3: some timed out. Others are failures.

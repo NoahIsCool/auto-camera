@@ -419,3 +419,32 @@ fn the_limited_verdict_does_not_flicker_near_the_ceiling() {
     assert_eq!(aim(&mut f, 0.25), (false, false));
     assert!(f.current().zoom_fit > 1.05);
 }
+
+#[test]
+fn a_config_written_before_the_newer_settings_takes_their_defaults() {
+    use serde::Deserialize;
+    use serde::de::value::{Error, MapDeserializer};
+    // A config file from before `head_half_life` and `max_follow_speed`
+    // existed names neither: it reads as the defaults, which are the
+    // values the docs give (5 s, and one crop width a second).
+    let old = [
+        ("pan_half_life", 0.45),
+        ("zoom_half_life", 0.8),
+        ("max_pan_speed", 0.4),
+        ("max_zoom_speed", 0.25),
+        ("dead_zone_x", 0.08),
+        ("dead_zone_y", 0.05),
+        ("dead_zone_zoom", 0.07),
+    ];
+    let read = FramerConfig::deserialize(MapDeserializer::<_, Error>::new(old.into_iter()))
+        .expect("the older config reads");
+    assert_eq!(read, FramerConfig::default());
+    assert_eq!((read.head_half_life, read.max_follow_speed), (5.0, 1.0));
+    // Named, they are taken as written.
+    let named = old
+        .into_iter()
+        .chain([("head_half_life", 2.5), ("max_follow_speed", 0.0)]);
+    let read = FramerConfig::deserialize(MapDeserializer::<_, Error>::new(named))
+        .expect("the newer config reads");
+    assert_eq!((read.head_half_life, read.max_follow_speed), (2.5, 0.0));
+}
