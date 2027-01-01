@@ -435,12 +435,25 @@ window's Apply (3, `ui/shell/tests/recalled.rs`). Planted faults: 33 of 33
 caught. Not carried: the engine's alarms of that output, which the new
 engine never raised, and anything at all across a relaunch of the app.
 
-Left out, and next: an Apply in Sources or Settings starts the engine anew,
-and the output's last state, note and list are gone from the window with the
-old one (the log keeps them, and stderr has how an output ended that the
-Apply ended or that had not been read): the shell should carry them over as
-it carries the mute. A show that could not be saved as the window closed is
-likewise in the log only. A close request that reaches a window which draws
+**A flash that no picture showed, 2027-01-01.** The end-to-end shows asked
+each file for every whole flash of the sync clip, whatever the machine. A
+flash is three frames long, and a file source whose sleep ends a tenth of a
+second late hands out all three of its pictures and the one after them at
+once: the flash is never the newest picture when the engine looks, and the
+recording is right to lack it. GitHub's Mac runner lost three flashes of ten
+that way in one show, with every frame on its grid. At a desk
+`scripts/coarse_timer.py 100` lost one or two in four shows of nine and 130
+in every show; 70 lost none, nor did 24 busy loops. The count now follows
+what the run measured, as the windows do (`Load::flashes`): every whole
+flash while no tick ran late and the machine's sleeps ended less than a
+frame and a half late, one fewer for each tick late or skipped, and one
+alone where sleeps were later than that. An engine made to look at its
+sources for 100 ms of every 350 still fails it on a quiet machine, with 4
+flashes where 8 were wanted. As before, a quiet run is asked for all but the
+flashes at a file's two ends: a fault that cost a show one flash would pass.
+
+Left out, and next: a show that could not be saved as the window closed is
+in the log only. A close request that reaches a window which draws
 no frame (minimized, or hidden on some systems) is not asked about and gets
 no card: eframe then runs only `App::logic`, where the close guard could
 hold it back. The window's process exits with status 0 whatever the farewell

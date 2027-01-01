@@ -96,11 +96,14 @@ over 8 s with 70 and 13 s with 100). On any machine a stop in the first
 seconds of an outage is killed at that limit: ffmpeg follows its first
 failed attempt with a second at once, ten seconds in all. The recording
 is finished before the stream is closed, so such a session reads
-finished, with a note. With 150 the end-to-end shows lose
-whole flashes and a sound test on the fast clock fails too. Look for a
-failure seen only on GitHub's machines this way first, and try more than
-one lateness and the busy loops: the loop above failed with 70 and not
-with 50.
+finished, with a note. From 100 on the end-to-end shows lose whole
+flashes of their clip: a flash is three frames long, and a source whose
+sleep ends that late hands out its pictures and the next one together.
+Those tests ask a machine that measured such sleeps for fewer flashes
+and pass with 100, 130 and 150. With 150 a sound test on the fast clock
+fails. Look for a failure seen only on GitHub's machines this way first,
+and try more than one lateness and the busy loops: the loop above failed
+with 70 and not with 50.
 
 Hold a new test that waits on time to twice their lateness, give one
 that needs a number of sleeps within a time 400 ms for each, count what
@@ -153,15 +156,15 @@ differ (`temp_path` in `ac-engine/tests/common` and
 sync clip (a white flash and a 1 kHz beep together every two seconds)
 streaming to an ffmpeg RTMP receiver on 127.0.0.1 and recording to MP4.
 It measures both outputs with ffprobe: H.264 at the configured size and
-30 fps, AAC, a frame for every 1/30 s, a clean decode, and every beep
-within EBU R37's window of its flash (sound at most 40 ms early, 60 ms
-late) with less than a frame of drift, each widened by what the
-machine's own late sleeps can cost (above). Four more runs kill the
-encoder mid-show, tell it to end (`SIGTERM`, which makes ffmpeg finish
-its file), send `SIGTERM` to the app, and send `SIGINT` to the app's
-whole process group, as a terminal's Ctrl-C does. The first two also
-hold the summary and the log to both files of the show and to how each
-ended. Never a real ingest.
+30 fps, AAC, a frame for every 1/30 s, a clean decode, the clip's
+flashes, and every beep within EBU R37's window of its flash (sound at
+most 40 ms early, 60 ms late) with less than a frame of drift, each
+held to what the machine's own late sleeps allow (above). Four more runs
+kill the encoder mid-show, tell it to end (`SIGTERM`, which makes ffmpeg
+finish its file), send `SIGTERM` to the app, and send `SIGINT` to the
+app's whole process group, as a terminal's Ctrl-C does. The first two
+also hold the summary and the log to both files of the show and to how
+each ended. Never a real ingest.
 
 ## The window
 
