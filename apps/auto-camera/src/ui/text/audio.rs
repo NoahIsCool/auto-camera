@@ -46,7 +46,7 @@ use super::Tone;
 /// fast; 0.0 while its blocks pass as they are; steps are the silence put
 /// in, or audio cut, for a step in its timestamps). While it does not run,
 /// its state and error instead, as no correction is being applied:
-/// "Soundboard offline: <why>" in amber, weak while it starts. While it is
+/// "Soundboard offline: `<why>`" in amber, weak while it starts. While it is
 /// not heard for its rate, its error alone, in amber: "Soundboard runs at
 /// 96000 Hz; the output was started at 48000 Hz: not heard until the
 /// output is restarted". `None` while program audio is not an audio

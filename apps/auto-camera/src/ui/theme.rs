@@ -24,11 +24,11 @@
 //! monospaced (egui's Hack), so they do not jitter.
 //!
 //! Every text colour is chosen against the surfaces it sits on, and the
-//! tests hold the palette to WCAG contrast ratios ([`contrast`]): body text
-//! at least 7:1 on every surface, weak text and warnings 4.5:1, and the
-//! text on a signal colour 4.5:1 too. [`apply`] installs the fonts, the
-//! palette and the type scale once, as the window opens; the drawing code
-//! takes its colours and text styles from here.
+//! tests hold the palette to WCAG contrast ratios (`contrast`, which only
+//! they build): body text at least 7:1 on every surface, weak text and
+//! warnings 4.5:1, and the text on a signal colour 4.5:1 too. [`apply`]
+//! installs the fonts, the palette and the type scale once, as the window
+//! opens; the drawing code takes its colours and text styles from here.
 
 use std::sync::Arc;
 

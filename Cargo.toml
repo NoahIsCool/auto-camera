@@ -39,6 +39,13 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 missing_docs = "deny"
 unsafe_code = "forbid"
 
+# The documentation of this workspace is the one built with
+# `--document-private-items` (CLAUDE.md: private items are documented too),
+# so a public item's docs may link to a private one. Every other rustdoc
+# warning is fatal in CI (`RUSTDOCFLAGS="-D warnings"`, the `docs` job).
+[workspace.lints.rustdoc]
+private_intra_doc_links = "allow"
+
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 # CLAUDE.md: private items are documented too (`missing_docs` covers only

@@ -36,6 +36,7 @@ cargo fmt --all
 cargo clippy --all-targets -- -D warnings
 cargo test                                   # no GPU, camera or network needed;
                                              # ffmpeg tests skip without ffmpeg
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 ```
 
 Set `AC_REQUIRE_FFMPEG=1` to make the ffmpeg tests fail instead of skip when

@@ -185,6 +185,37 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --locked --workspace --all-targets
 
+  # The documentation, private items included (CLAUDE.md: every item has
+  # docs, and the module docs hold the theory and the invariants). A link
+  # that does not resolve or is ambiguous, or a stray tag, fails the build.
+  # Links from public docs to private items are allowed (Cargo.toml,
+  # `[workspace.lints.rustdoc]`): this is the build they resolve in.
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.97.0"
+          # For the docs of the code that only a Mac builds.
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo doc --locked --workspace --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The detector behind its features (`cuda` includes `onnx`); rustdoc
+      # links nothing, so ONNX Runtime need not be downloaded.
+      - name: Docs of the ONNX detector
+        run: cargo doc --locked --workspace --no-deps --document-private-items --features auto-camera/cuda
+        env:
+          RUSTDOCFLAGS: -D warnings
+          ORT_SKIP_DOWNLOAD: "1"
+      - name: Docs of the Mac's own code
+        run: cargo doc --locked --workspace --no-deps --document-private-items --target aarch64-apple-darwin --features auto-camera/coreaudio,ac-sources/coreaudio-hw,ac-sources/capture-hw
+        env:
+          RUSTDOCFLAGS: -D warnings
+
   # The ONNX Runtime backend is behind a feature; lint the whole workspace
   # with it and run the vision tests (model tests skip without artifacts).
   onnx:

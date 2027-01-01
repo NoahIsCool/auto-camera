@@ -21,7 +21,7 @@
 //! made the supervisor wait with it, and then whoever stopped the source
 //! and joined that thread: quitting the app hung. So ffprobe runs under the
 //! bounded-run helper the camera listings use
-//! ([`run_listing`](crate::capture::inventory::run_listing)): past the limit
+//! ([`run_listing`]): past the limit
 //! it is killed, and the probe fails with an error that says the file
 //! could not be read in time, which the supervisor reports and retries
 //! like any other failed open. The helper also keeps at most a megabyte of

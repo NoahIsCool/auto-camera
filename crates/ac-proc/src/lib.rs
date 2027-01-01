@@ -41,7 +41,7 @@
 //!    places in this crate's tests that measure against the standard
 //!    library, and by the app's build script, a program of one thread
 //!    that asks `git` a question and starts nothing else.
-//! 2. **A program's exit is its end, not the end of its pipes.** [`run`]
+//! 2. **A program's exit is its end, not the end of its pipes.** [`run()`]
 //!    gives a tool a time limit and reads its output on threads of their
 //!    own. Once the tool has exited, all it wrote is in its pipes, so the
 //!    readers are given [`DRAIN`] to fetch it; a pipe that is still open
@@ -57,7 +57,7 @@
 //! else. The system may take far longer over a spawn (a program on a
 //! drive that stopped answering, a first launch that is checked at
 //! length), and safe Rust has no way to end one that it does not finish.
-//! So the wait for a turn has a limit: [`TURN`] for [`spawn`], [`run`]
+//! So the wait for a turn has a limit: [`TURN`] for [`spawn`], [`run()`]
 //! and [`status`], and what the caller says for [`spawn_within`], which
 //! is for a thread that cannot wait that long (the engine thread, when it
 //! takes its keep-awake hold). A start whose wait is over fails with
@@ -87,7 +87,7 @@
 //!
 //! # Process groups
 //!
-//! On Unix [`run`] and [`status`] start their program in a process group
+//! On Unix [`run()`] and [`status`] start their program in a process group
 //! of its own. A tool may be a wrapper script whose children hold its
 //! output open or outlive it, so at the limit the whole group is killed
 //! ([`kill_group`]), not the tool alone.
@@ -104,7 +104,7 @@
 //!   is under way: the pipes the standard library makes for a program
 //!   are inherited by that program alone.
 //! * A start waits for another for at most its turn's limit. Beyond that
-//!   wait and the system's own spawn, [`run`] returns within its limit,
+//!   wait and the system's own spawn, [`run()`] returns within its limit,
 //!   twice [`DRAIN`] and [`REAP`], and [`status`] within its limit and
 //!   [`REAP`], whatever the program or anyone holding its pipes does.
 //! * A program stopped at its limit has been sent a kill, its group too,
@@ -113,12 +113,12 @@
 //!   a zombie.
 //! * No lock is held while a program is started, runs, is waited for or
 //!   is read.
-//! * [`run`] keeps at most [`KEEP`] bytes of each output and says when
+//! * [`run()`] keeps at most [`KEEP`] bytes of each output and says when
 //!   that is not all ([`Finished::cut`]): the beginning of an answer is
 //!   never given for all of it.
-//! * [`run`] and [`status`] change the command they are given, and the
+//! * [`run()`] and [`status`] change the command they are given, and the
 //!   change stays: nothing to read, a process group of its own, and for
-//!   [`run`] both outputs piped.
+//!   [`run()`] both outputs piped.
 
 mod gate;
 mod read;
@@ -196,10 +196,10 @@ pub trait Guarded {
     /// call it gives the program nothing to read, whatever the command
     /// was told.
     fn finish(&mut self) -> io::Result<ExitStatus>;
-    /// [`run`] within [`PATIENCE`], for `Command::output`. Unlike that
+    /// [`run()`] within [`PATIENCE`], for `Command::output`. Unlike that
     /// call it reads both outputs whatever the command was told to do
     /// with them, and gives the program nothing to read. It fails where
-    /// [`run`] only says so: when what was kept of an output is not all
+    /// [`run()`] only says so: when what was kept of an output is not all
     /// of it ([`Finished::cut`]), rather than give a beginning for the
     /// whole, and when an output was still open after the program had
     /// exited, whether the kill of its process group ended it

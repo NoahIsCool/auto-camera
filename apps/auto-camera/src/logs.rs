@@ -18,7 +18,7 @@
 //!   source ffmpegs' stderr, `ac-sidecar` the sidecar's stderr and its
 //!   starts, losses and restarts.
 //! * The core crates (and the engine) log nothing: their state reaches
-//!   the log as data, through the snapshot watcher ([`watch`]), which
+//!   the log as data, through the snapshot watcher ([`mod@watch`]), which
 //!   logs each change worth a line and keeps the crash summary current.
 //! * The app logs its own warnings and errors beside printing them on
 //!   stderr, since a window started from the Finder has no terminal: the
