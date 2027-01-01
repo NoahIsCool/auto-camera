@@ -21,9 +21,10 @@
 //! Power assertions are IOKit calls, and the workspace forbids `unsafe`
 //! code, so instead of calling them the app runs `caffeinate`, the way it
 //! runs ffmpeg. The assertions keep the machine awake; they do not stop App
-//! Nap from throttling the app while its window is minimized or hidden. App
-//! Nap is turned off per app, by `LSAppNapIsDisabled` in an app bundle's
-//! `Info.plist`, which this repository does not build yet.
+//! Nap from throttling the app while its window is minimized or hidden.
+//! That is the app's own to do, since only a process itself can tell the
+//! system what it is doing: it begins an `NSProcessInfo` activity at its
+//! start (`apps/auto-camera/src/nap.rs`).
 //!
 //! # No orphans
 //!

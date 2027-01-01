@@ -78,7 +78,9 @@
 //!
 //! On macOS the system is kept awake while output runs in the window, and
 //! for the whole of a headless run ([`awake`]); elsewhere a note on stderr
-//! and in the log says it is not.
+//! and in the log says it is not. For the whole of either run macOS is
+//! also told not to nap the app, so that the program keeps its time while
+//! the window is covered, minimized or behind the lock screen ([`nap`]).
 //!
 //! Every window and headless run keeps a log and writes a crash report on
 //! a panic ([`logs`]); a check writes none. The warnings and errors the app
@@ -97,6 +99,7 @@ mod detections;
 mod headless;
 mod home;
 mod logs;
+mod nap;
 mod setup;
 mod show;
 mod signals;
@@ -145,6 +148,9 @@ fn main() -> ExitCode {
     if let Some(note) = &settled.note {
         tracing::info!("{note}");
     }
+    // Before the engine: from here to the end of the process macOS is not
+    // to nap the app, whatever covers its window.
+    let _awake_to_its_clock = nap::hold();
     let quit = QuitSignal::new();
     if let Err(e) = quit.install() {
         eprintln!("auto-camera: {e}");

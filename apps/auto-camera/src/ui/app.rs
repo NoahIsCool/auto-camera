@@ -75,7 +75,7 @@ use ac_engine::{
 };
 use eframe::egui;
 
-use super::close_guard;
+use super::close_guard::{self, Verdict};
 use super::console::{Console, Typed};
 use super::farewell::{self, Farewell, Witness};
 use super::notices::notice_for;
@@ -416,6 +416,17 @@ impl OperatorApp {
             }
         }
         farewell
+    }
+
+    /// Whether a close request that no frame will see is to be held
+    /// back: the output is live and nothing lets a close through unasked
+    /// ([`Console::unseen_close`]). The close guard's question is then
+    /// open for the next frame that is drawn. The snapshot is read as it
+    /// is: an end recalled from before a restart is no live output.
+    pub fn holds_unseen_close(&mut self) -> bool {
+        let quitting = self.quit.requested();
+        let snap = self.handle.snapshot();
+        self.console.unseen_close(&snap, quitting) == Verdict::KeepOpen
     }
 
     /// Draws one frame into `ui`; asks the window to close once a

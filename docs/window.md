@@ -183,7 +183,9 @@ Ctrl, Alt or Cmd held. While the output is starting or running, closing the
 window or clicking Stop asks first, so a stray click cannot end the show; a
 termination signal (Ctrl-C, `SIGTERM`) still quits without asking. On the
 Mac, Cmd-Q and Cmd-W are the window's close button (Ctrl-Q elsewhere), so
-they ask too. The app puts no menu of its own in the Mac's menu bar (its
+they ask too. A close request that reaches the window while it is
+minimized or wholly covered asks as well: the window comes to the front
+with the question. The app puts no menu of its own in the Mac's menu bar (its
 Quit would end the app without asking), so there is no Hide; what macOS
 itself ends the app for (Quit in the Dock's menu, logging out, shutting
 down) does not ask either, but ends the stream and finishes the recording

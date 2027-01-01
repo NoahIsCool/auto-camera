@@ -73,7 +73,8 @@
 //!
 //! Closing shuts the engine down in order, behind a notice, and a window
 //! that the operator closed in mid-show stays up to say how the output
-//! ended when that needs a look: see [`leaving`].
+//! ended when that needs a look: see [`leaving`], also for a close request
+//! that reaches a window which is minimized or covered, and so not drawn.
 //!
 //! # Invariants
 //!
@@ -496,6 +497,12 @@ fn studio(engine: Engine, parts: Parts, locked: Option<String>, quit: &QuitSigna
 }
 
 impl eframe::App for Shell {
+    /// Runs in every pass, also for a window that is not drawn, where it
+    /// is all that runs: a close request is answered there too.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.unseen(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
