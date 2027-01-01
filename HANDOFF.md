@@ -35,16 +35,17 @@ the subject (`ac-subjects/src/associate/glimpses.rs`). A glimpse sets one
 time on the record and is no event. Two rules count it as the detector's
 word: the engine's, which stops believing a tracker that the detector no
 longer backs (`ac-engine/src/vision.rs`, "Detections vouch for existence"),
-and the clock of a subject on which no tracker runs. A faint box that lies
-mostly inside a box its own prompt found on the same pass is nobody's
-glimpse: it is a part of that thing, and it would keep a twin whose tracker
-has drifted onto somebody. The boxes of a pass go to the subjects in one
-assignment over all prompts, as many pairs as can be, so that who is
-glimpsed does not depend on what the prompts are called. And a box that a
-pass *found* under the store's own floor (`subjects.min_score`, which only
-a hand-written studio file sets above a detector's threshold) was never a
-detection to the store: it speaks as a faint box does, whatever detector
-gave it, so that a box does not say less for scoring more.
+and the clock of a subject on which no tracker runs. A subject that the pass
+*passed over* is not glimpsed: one on whose own box the pass found a box of
+its prompt that went to another. That is a twin whose tracker has drifted
+onto somebody, which the missing detections are there to remove. The boxes
+of a pass go to the subjects in one assignment over all prompts, as many
+pairs as can be, so that who is glimpsed does not depend on what the prompts
+are called. And a box that a pass *found* under the store's own floor
+(`subjects.min_score`, which only a hand-written studio file sets above a
+detector's threshold) was never a detection to the store: it speaks as a
+faint box does, whatever detector gave it, so that a box does not say less
+for scoring more.
 
 **Where it reaches.** Only the ONNX detector gives faint boxes; the scripted
 detector and the SAM sidecar answer as before and have none. The detection
@@ -60,14 +61,15 @@ source, the faint boxes of the passes it applied and the glimpses. There is
 no key for the keep fraction in the studio file, since nobody has to set it
 (`OwlConfig::keep`: 0.5, and at least 0.25).
 
-**Tests.** 69 new ones: the matcher's (15: the faint pass is the same rules
+**Tests.** 76 new ones: the matcher's (15: the faint pass is the same rules
 over again, and what is found depends neither on the boxes under the
-thresholds nor on the keep fraction), the store's (27, one of them over 40
+thresholds nor on the keep fraction), the store's (33, one of them over 40
 random scenes of 12 passes each: a glimpse changes nothing but its own
-time), the engine's (14), the log's and the trait's (7), four through a real
+time), the engine's (15), the log's and the trait's (7), four through a real
 ONNX session on the fixture graphs, and two replays (a subject seen only
 faintly is tracked to the end of a run that loses it otherwise; each source
-counts its own). 96 faults planted by hand in the change each fail a test.
+counts its own). 103 faults planted by hand in the change each fail a test
+(the 51 in the store and the engine planted again with the finer rule).
 
 **Reviewed.** An independent review of the first commit found its claims
 sound where it could test them (that a pass finds what it found before: by
@@ -76,12 +78,12 @@ floors over 4,000 random scenes), and showed two faults, each now corrected
 with tests that fail on the first commit. A box found by the detector and
 refused by the store's floor said nothing, and as a "found" box it still
 made faint boxes inside it parts: the same box kept a subject at 0.29 and
-lost it at 0.32. And glimpses were assigned prompt by prompt in the order
-of the prompts' names, a glimpsed subject being withheld from the later
-ones: a subject with two prompts could take the shared prompt's box first,
-waste its own, and leave its neighbour without. The review also showed the
-limit of the rule of parts (below), a test named for more than it checked,
-and the unreadable log line.
+lost it at 0.32. And glimpses were assigned prompt by prompt in the order of
+the prompts' names, a glimpsed subject being withheld from the later ones: a
+subject with two prompts could take the shared prompt's box first, waste its
+own, and leave its neighbour without. The review also showed the limit of
+the rule that stood here first (*The finer rule*, below), a test named for
+more than it checked, and the unreadable log line.
 
 **Measured on whole runs.** The development Mac recorded the three stage
 clips again with this detector (291 passes each, one a second). What the
@@ -108,7 +110,8 @@ the same tick for tick):
   as foreseen. Three microphones and two people are held some passes
   longer and lost all the same: they were found by one pass only, and one
   look is not made a subject by faint boxes. And its guitars are the same
-  in every number, because of the rule of parts (Limits). The program of
+  in every number, because of the rule that stood here first (*The finer
+  rule*, below). The program of
   this run cut away from a lost subject 13 times against 7, five of the
   six more on shots whose subjects are the same in both runs: what the
   auto-director had on air when they were lost differs, not the subjects.
@@ -121,6 +124,25 @@ subjects tracking at one time stay under what a pass finds (guitars: 3.99
 a tick, against 3.74 before and 4.11 boxes found a pass), so the store
 does not fill with leftovers. The keep fraction stays at a half.
 
+**The finer rule.** The first version turned a faint box away when it lay
+mostly inside a box that its own prompt had found on the pass: a part of
+that thing. On the walk-on clip that turned away 37 of the 41 faint boxes on
+a guitar the pass had not found: a small "guitar" box (0.05 of the frame
+wide) in the lower middle of a guitar box six times its area, which is a
+subject of its own and found on nearly every pass. And on the sermon clip
+the people stand inside a found box around the whole group on 615 of their
+870 subject-passes. The geometry of a faint box does not tell such a subject
+from a twin, so the rule now reads the subject (passed over, above).
+Replayed on the three recordings, the sermon and the band clip are the same
+tick for tick. On the walk-on clip a guitar goes from tracking to lost 33
+times (39 before), the guitars are tracking for 1,103 of the 1,376 s they
+are listed (1,046), their shots have a picture 75.9 % of the time (71.3 %),
+and the program cut to a shot that was then lost on air 8 times (13) and
+stood on the wide shot 7.6 % of the run (11.1 %). Three stretches of 13 to
+30 passes without a finding are now lived through: two end with the subject
+found again, one with its loss after 18 passes, where the longest wait had
+been 5.
+
 **Limits.** A subject whose thing has left stays for as long as its tracker
 reports it with confidence *and* faint boxes of its prompt keep turning up
 on its box; on the recordings a faint box lay at a place in two to three of
@@ -130,22 +152,17 @@ the prompt names, the recordings cannot say. A subject that is only
 glimpsed is not put back on its thing as a finding puts it: its tracker
 alone says where it is.
 
-The rule of parts is blunt, and it is the next thing to look at. A subject
-whose box lies inside a bigger box that its prompt found on the pass is
-not glimpsed by the faint box on it. On the walk-on clip that rule turned
-away 37 of the 41 faint boxes that lay on a guitar subject the pass had
-not found: a small "guitar" box (0.05 of the frame wide) in the lower
-middle of a guitar box six times its area, which is a subject of its own
-and found on nearly every pass. The small one is found on a few passes,
-faint on most, and gets a new number each time it comes back (three in
-300 s). On the sermon clip the people stand inside a found box around the
-whole group on 615 of their 870 subject-passes; no faint box was turned
-away there only because they were found on every pass. Geometry alone
-does not tell such a subject from a twin whose tracker has drifted onto
-somebody, which is what the rule is for; a finer rule (no glimpse for a
-subject on whose own box a box of its prompt was found and given to
-another) needs its own measurement on the three clips before it replaces
-this one.
+The finer rule has two limits of its own. A subject that is a part of
+something found as a whole, with a box that overlaps the whole by less than
+the matching gate (a tracker shrunk onto somebody's head, a box on a
+guitar's body), is kept by faint boxes on that part: geometry does not tell
+it from a small thing in front of a bigger one, and it was found twice as a
+thing at a place of its own. And two subjects whose boxes overlap by the
+gate or more pass each other over while one of them is found. On the walk-on
+clip two guitar subjects are still lost with a faint box on them three and
+four passes in a row; whether they were passed over or found by one look
+only, the readers do not say yet. Its microphones are as before: one-look
+things.
 
 ## The newest ffmpeg and the Mac checks, 2026-12-30
 

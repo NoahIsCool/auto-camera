@@ -350,12 +350,11 @@ fn the_place_is_the_subjects_box_on_the_passs_frame() {
     assert_eq!(glimpsed(2.5, &new), [id]);
 }
 
-/// A faint box that lies mostly inside a box its own query found on the
-/// same pass is a part of that thing, and nobody's glimpse. Here it would
-/// be a twin's: a second subject whose tracker has drifted onto a person
-/// the pass found, which the missing detections are there to remove.
-#[test]
-fn a_part_of_what_its_query_found_glimpses_nobody() {
+/// A store with a person at 0.3 and a twin of theirs: a second subject
+/// whose tracker has drifted from 0.6 onto that person by 2 s. Both are
+/// confirmed and tracked, and the pass about the frame at 2 s has not
+/// been applied. Returns the store, the person's subject and the twin.
+fn drifted_twin() -> (SubjectStore, SubjectId, SubjectId) {
     let (here, there) = (person(0.3, 0.5), person(0.6, 0.5));
     let both = [person_det("person", here), person_det("person", there)];
     let mut s = store();
@@ -363,7 +362,6 @@ fn a_part_of_what_its_query_found_glimpses_nobody() {
     s.ingest_detections(t(1.0), &both);
     let (found_one, twin) = (made[0], made[1]);
     assert!((cx(&s, found_one) - 0.3).abs() < 1e-9);
-    // The twin's tracker drifts onto the first person.
     for step in 1..=10 {
         let at = 1.0 + 0.05 * f64::from(step);
         let x = 0.6 - 0.029 * f64::from(step);
@@ -372,60 +370,175 @@ fn a_part_of_what_its_query_found_glimpses_nobody() {
             &[track(found_one, here), track(twin, person(x, 0.5))],
         );
     }
-    // The pass at 2 s finds the one person there is, and boxes their head
-    // and shoulders faintly as a person too.
-    let found = [person_det("person", here)];
     s.ingest_tracks(
         t(2.0),
         &[track(found_one, here), track(twin, person(0.31, 0.5))],
     );
+    (s, found_one, twin)
+}
+
+/// A subject on whose own box the pass found a box of its prompt, which
+/// went to another, was *passed over*, and no faint box is its glimpse.
+/// Here it is a twin: a second subject whose tracker has drifted onto a
+/// person the pass found, which the missing detections are there to
+/// remove. Neither the faint box on that person's head and shoulders
+/// keeps it nor one that lies mostly beside what was found.
+#[test]
+fn a_subject_that_the_pass_passed_over_is_not_glimpsed() {
+    let (mut s, _, twin) = drifted_twin();
+    // The pass at 2 s finds the one person there is.
+    let found = [person_det("person", person(0.3, 0.5))];
     s.ingest_detections(t(2.0), &found);
+    let twin_now = s.record(twin).expect("still a subject");
+    assert!(twin_now.is_tracking() && twin_now.last_detected < t(2.0));
     let head = faint_person(
         "person",
         Rect::from_center(Point { x: 0.3, y: 0.41 }, 0.1, 0.12),
     );
-    let twin_now = s.record(twin).expect("still a subject");
-    assert!(twin_now.is_tracking() && twin_now.last_detected < t(2.0));
+    let aside = faint_person("person", person(0.36, 0.5));
+    let inside = aside
+        .bbox
+        .intersection(&found[0].bbox)
+        .map_or(0.0, |i| i.area());
+    assert!(inside / aside.bbox.area() < 0.5, "mostly beside the found");
 
-    // Without the word of what the pass found, the head would be the
-    // twin's glimpse.
-    let unnamed = s
-        .clone()
-        .ingest_glimpses(t(2.0), &[], std::slice::from_ref(&head));
-    assert_eq!(unnamed, [twin]);
-    let glimpsed = s.ingest_glimpses(t(2.0), &found, &[head]);
-    assert!(glimpsed.is_empty(), "{glimpsed:?}");
+    for faint in [head, aside] {
+        // Without the word of what the pass found, the box would be the
+        // twin's glimpse.
+        let unnamed = s
+            .clone()
+            .ingest_glimpses(t(2.0), &[], std::slice::from_ref(&faint));
+        assert_eq!(unnamed, [twin]);
+        let glimpsed = s.ingest_glimpses(t(2.0), &found, &[faint]);
+        assert!(glimpsed.is_empty(), "{glimpsed:?}");
+    }
     assert_eq!(glimpsed_at(&s, twin), None);
 }
 
-/// Only a box of the faint box's own query makes it a part: a faint
-/// guitar inside the box of the person who holds it is the guitar's
-/// glimpse, and so is one that lies mostly outside what its query found.
+/// Only a box of one of the subject's own prompts passes it over. The
+/// guitar is glimpsed inside the box of the person who holds it, and with
+/// a box of another prompt found right on it; the same box under its own
+/// prompt passes it over.
 #[test]
-fn a_faint_box_inside_another_querys_box_is_no_part() {
-    let (mut s, id) = seen_twice(&det("guitar", guitar(0.3, 0.55)));
+fn a_found_box_of_another_prompt_passes_nobody_over() {
+    let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.55)));
+    let there = faint("guitar", guitar(0.3, 0.55));
     let holder = person_det(
         "person",
         Rect::from_center(Point { x: 0.3, y: 0.5 }, 0.2, 0.6),
     );
-    let there = faint("guitar", guitar(0.3, 0.55));
-    assert_eq!(
+    let bass = det("bass", guitar(0.3, 0.55));
+    for other in [holder, bass] {
+        assert_eq!(
+            s.clone()
+                .ingest_glimpses(t(2.0), &[other], std::slice::from_ref(&there)),
+            [id]
+        );
+    }
+    let own = det("guitar", guitar(0.3, 0.55));
+    assert!(
         s.clone()
-            .ingest_glimpses(t(2.0), &[holder], std::slice::from_ref(&there)),
-        [id]
+            .ingest_glimpses(t(2.0), &[own], &[there])
+            .is_empty()
     );
+}
 
-    // Another guitar found beside it, which the faint box overlaps by a
-    // third of its own area.
-    let neighbour = det("guitar", guitar(0.38, 0.55));
-    assert_eq!(
-        s.clone()
-            .ingest_glimpses(t(2.0), &[neighbour], std::slice::from_ref(&there)),
-        [id]
+/// A subject is passed over from the overlap of the matching gate on. A
+/// found box of its prompt that overlaps its own box by less leaves the
+/// faint box on it its glimpse, and one that overlaps it by the gate does
+/// not, although it covers less than half of that faint box.
+#[test]
+fn a_subject_is_passed_over_from_the_overlap_of_the_matching_gate_on() {
+    let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
+    let gate = s.config().match_iou;
+    let on_it = faint("guitar", guitar(0.3, 0.5));
+    // Another guitar was found far away as well, and is named first.
+    let far = det("guitar", guitar(0.8, 0.5));
+    let run = |dx: f64| {
+        let beside = det("guitar", guitar(0.3 + dx, 0.5));
+        let overlap = guitar(0.3, 0.5).iou(&beside.bbox);
+        let found = [far.clone(), beside];
+        let glimpsed = s
+            .clone()
+            .ingest_glimpses(t(2.0), &found, std::slice::from_ref(&on_it));
+        (overlap, glimpsed)
+    };
+    let (under, glimpsed) = run(0.066);
+    assert!(under < gate && under > gate - 0.02, "{under}");
+    assert_eq!(glimpsed, [id]);
+    let (over, glimpsed) = run(0.063);
+    assert!(over >= gate && over < gate + 0.02, "{over}");
+    assert!(glimpsed.is_empty(), "{glimpsed:?}");
+}
+
+/// Overlap alone passes a subject over, not the nearness that makes one
+/// place of two narrow boxes: two microphones beside each other are two
+/// things. The one that the pass did not find is glimpsed by the faint
+/// box on it although the other was found a few thousandths aside.
+#[test]
+fn a_narrow_thing_is_not_passed_over_by_one_found_beside_it() {
+    let (s, id) = seen_twice(&det("microphone", mic(0.3, 0.5)));
+    let gate = s.config().match_iou;
+    let beside = det("microphone", mic(0.306, 0.5));
+    assert!(mic(0.3, 0.5).iou(&beside.bbox) < gate);
+    assert!(
+        same_place(&mic(0.3, 0.5), &beside.bbox, gate).is_some(),
+        "one place, for a detection"
     );
-    // One that covers half of it or more makes it a part.
-    let upon = det("guitar", guitar(0.36, 0.55));
-    assert!(s.ingest_glimpses(t(2.0), &[upon], &[there]).is_empty());
+    let on_it = faint("microphone", mic(0.3, 0.5));
+    let glimpsed = s.clone().ingest_glimpses(t(2.0), &[beside], &[on_it]);
+    assert_eq!(glimpsed, [id]);
+}
+
+/// Passed over is read where the subject's box was on the pass's frame,
+/// as its place is: the tracker has followed the guitar from 0.3 to 0.6
+/// since the frame at 2 s. A guitar found at 0.3 by the pass about that
+/// frame passes it over; by a pass about the frame at 2.5 s it does not.
+#[test]
+fn passed_over_is_read_on_the_passs_frame() {
+    let (mut s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
+    let steps = [
+        (1.5, 0.3),
+        (2.0, 0.3),
+        (2.1, 0.36),
+        (2.2, 0.42),
+        (2.3, 0.48),
+        (2.4, 0.54),
+        (2.5, 0.6),
+    ];
+    for (at, x) in steps {
+        s.ingest_tracks(t(at), &[track(id, guitar(x, 0.5))]);
+    }
+    let where_it_was = [det("guitar", guitar(0.3, 0.5))];
+    let glimpsed = |at: f64, x: f64| {
+        s.clone()
+            .ingest_glimpses(t(at), &where_it_was, &[faint("guitar", guitar(x, 0.5))])
+    };
+    assert!(glimpsed(2.0, 0.3).is_empty());
+    assert_eq!(glimpsed(2.5, 0.6), [id]);
+}
+
+/// A subject that answers two prompts is passed over by a found box of
+/// either, whichever prompt the faint box on it is of.
+#[test]
+fn a_subject_of_two_prompts_is_passed_over_by_a_found_box_of_either() {
+    let here = person(0.3, 0.5);
+    let found = [person_det("person", here), person_det("singer", here)];
+    let mut s = store();
+    s.ingest_detections(t(0.0), &found);
+    s.ingest_detections(t(1.0), &found);
+    assert_eq!(ids(&s).len(), 1, "one subject of two prompts");
+    let id = ids(&s)[0];
+    for (found_as, faint_as) in [("person", "singer"), ("singer", "person")] {
+        let faint = faint_person(faint_as, here);
+        let alone = s
+            .clone()
+            .ingest_glimpses(t(2.0), &[], std::slice::from_ref(&faint));
+        assert_eq!(alone, [id]);
+        let over = [person_det(found_as, here)];
+        let glimpsed = s.clone().ingest_glimpses(t(2.0), &over, &[faint]);
+        assert!(glimpsed.is_empty(), "found as {found_as}: {glimpsed:?}");
+    }
 }
 
 /// One faint box is one thing: it glimpses one subject, the closer of
@@ -581,13 +694,14 @@ impl Dice {
 /// move forwards; only subjects that are tracking, confirmed, no orphans
 /// and not found by that pass or a later one are glimpsed, each by a
 /// faint box of a query it answers and of its extent that lies where its
-/// box was; no more subjects than there are faint boxes; in id order.
+/// box was; nobody whom the pass passed over; no more subjects than there
+/// are faint boxes; in id order.
 #[test]
 fn whatever_comes_a_glimpse_changes_only_its_time() {
     let queries = ["person", "guitar", "microphone"];
     let extents = [Extent::Person, Extent::Object];
     let mut dice = Dice(0x051a_b1e5);
-    let mut glimpses = 0;
+    let (mut glimpses, mut passed) = (0, 0);
     for scene in 0..40 {
         let mut s = store();
         // A stage of up to eight things that stand where they are.
@@ -671,6 +785,19 @@ fn whatever_comes_a_glimpse_changes_only_its_time() {
                 });
                 assert!(spoke, "{told}: no faint box speaks for {was:?}");
             }
+            // Whoever a found box of their prompt lies on, and was not
+            // found, is passed over.
+            let gate = StoreConfig::default().match_iou;
+            for was in before.records() {
+                let over = was.last_detected < about
+                    && found
+                        .iter()
+                        .any(|f| was.answers(&f.query) && was.box_at(about).iou(&f.bbox) >= gate);
+                if over {
+                    assert!(!glimpsed.contains(&was.id()), "{told}: {was:?}");
+                    passed += usize::from(was.is_tracking() && was.confirmed);
+                }
+            }
             glimpses += glimpsed.len();
             for frame in 1..10 {
                 let now = at + ms(100 * frame);
@@ -688,6 +815,7 @@ fn whatever_comes_a_glimpse_changes_only_its_time() {
         glimpses > 100,
         "the scenes glimpsed {glimpses} times in all"
     );
+    assert!(passed > 10, "the scenes passed over {passed} times in all");
 }
 
 /// A subject that a faint box of one of its prompts has glimpsed leaves
@@ -763,69 +891,53 @@ fn a_box_found_under_the_stores_floor_speaks_as_a_faint_one() {
     assert_eq!(run(&[scored(0.32)], &[scored(0.29)]).0, [id]);
 }
 
-/// What was found is what the store took as found. A big box that the
-/// pass found under the store's floor is no whole: the faint box inside
-/// it, on the guitar, is the guitar's glimpse. Found at the floor or
-/// above, the same big box makes the faint one its part; and a box found
-/// under the floor is itself the part of a box found above it.
+/// What was found is what the store took as found. A box that the pass
+/// found on the twin's place under the store's floor went to nobody and
+/// passes nobody over: it speaks as a faint box itself, for the person,
+/// and the faint box on their head is the twin's glimpse. Found at the
+/// floor, the same box is the person's detection and passes the twin
+/// over.
 #[test]
-fn a_box_under_the_stores_floor_is_no_whole_and_may_be_a_part() {
-    let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
-    let around = |score: f32| Detection {
-        score,
-        ..det(
-            "guitar",
-            Rect::from_center(Point { x: 0.42, y: 0.5 }, 0.5, 0.6),
-        )
-    };
-    let on_it = |score: f32| Detection {
-        score,
-        ..det("guitar", guitar(0.3, 0.5))
-    };
-    assert!(
-        same_place(&guitar(0.3, 0.5), &around(0.9).bbox, s.config().match_iou).is_none(),
-        "the big box is not at the guitar's place"
+fn a_box_found_under_the_stores_floor_passes_nobody_over() {
+    let (s, found_one, twin) = drifted_twin();
+    let floor = s.config().min_score;
+    let head = faint_person(
+        "person",
+        Rect::from_center(Point { x: 0.3, y: 0.41 }, 0.1, 0.12),
     );
-    let run = |found: &[Detection], faint: &[Detection]| {
+    let run = |score: f32| {
+        let found = [Detection {
+            score,
+            ..person_det("person", person(0.3, 0.5))
+        }];
         let mut s = s.clone();
-        s.ingest_detections(t(2.0), found);
-        assert_eq!(s.record(id).expect("live").last_detected, t(1.0));
-        s.ingest_glimpses(t(2.0), found, faint)
+        s.ingest_detections(t(2.0), &found);
+        s.ingest_glimpses(t(2.0), &found, std::slice::from_ref(&head))
     };
-
-    assert_eq!(run(&[around(0.32)], &[on_it(0.2)]), [id]);
-    assert!(run(&[around(0.9)], &[on_it(0.2)]).is_empty());
-    assert!(
-        run(&[around(0.9), on_it(0.32)], &[]).is_empty(),
-        "found under the floor, and a part of what was found above it"
-    );
-    assert_eq!(run(&[around(0.32), on_it(0.32)], &[]), [id]);
+    let mut both = vec![found_one, twin];
+    both.sort();
+    assert_eq!(run(floor - 0.03), both);
+    assert!(run(floor).is_empty());
 }
 
-/// A found box without a usable score was no detection (phase 1) and is
-/// neither a whole nor a glimpse: the faint box inside it speaks, and the
-/// box itself does not.
+/// A found box without a usable score was no detection (phase 1): it
+/// passes nobody over and is no glimpse. Right on the guitar's own box,
+/// it leaves the faint box there the guitar's glimpse, and by itself it
+/// says nothing.
 #[test]
-fn a_found_box_without_a_score_is_neither_a_whole_nor_a_glimpse() {
+fn a_found_box_without_a_score_neither_passes_over_nor_glimpses() {
     let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
-    let around = |score: f32| Detection {
-        score,
-        ..det(
-            "guitar",
-            Rect::from_center(Point { x: 0.42, y: 0.5 }, 0.5, 0.6),
-        )
-    };
     let on_it = |score: f32| Detection {
         score,
         ..det("guitar", guitar(0.3, 0.5))
     };
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 1.5] {
-        let mut with_part = s.clone();
-        with_part.ingest_detections(t(2.0), &[around(bad)]);
+        let mut with_faint = s.clone();
+        with_faint.ingest_detections(t(2.0), &[on_it(bad)]);
         assert_eq!(
-            with_part.ingest_glimpses(t(2.0), &[around(bad)], &[on_it(0.2)]),
+            with_faint.ingest_glimpses(t(2.0), &[on_it(bad)], &[on_it(0.2)]),
             [id],
-            "a box scored {bad} is no whole"
+            "a box scored {bad} passes nobody over"
         );
         let mut alone = s.clone();
         alone.ingest_detections(t(2.0), &[on_it(bad)]);
@@ -937,4 +1049,65 @@ fn as_many_subjects_are_glimpsed_as_the_boxes_allow() {
         sorted(live.clone()),
         "the box between goes on to the third"
     );
+}
+
+/// A small thing inside a bigger one of its prompt, each a subject of its
+/// own: the pass at 2 s finds the big one and sees the small one only
+/// faintly. The faint box lies wholly inside the box that was found, and
+/// it is the small one's glimpse all the same, since what was found lies
+/// on another place than the small one's box.
+#[test]
+fn a_small_thing_inside_a_bigger_found_one_is_glimpsed() {
+    let big = Rect {
+        x: 0.46,
+        y: 0.30,
+        w: 0.12,
+        h: 0.47,
+    };
+    let small = Rect {
+        x: 0.49,
+        y: 0.52,
+        w: 0.05,
+        h: 0.19,
+    };
+    let both = [det("guitar", big), det("guitar", small)];
+    let mut s = store();
+    let made = created(&s.ingest_detections(t(0.0), &both));
+    s.ingest_detections(t(1.0), &both);
+    assert_eq!(made.len(), 2, "two places, two subjects");
+    let (the_big, the_small) = (made[0], made[1]);
+    assert!(s.record(the_small).expect("live").confirmed);
+    assert!(small.iou(&big) < s.config().match_iou);
+
+    let found = [det("guitar", big)];
+    s.ingest_detections(t(2.0), &found);
+    assert_eq!(s.record(the_big).expect("live").last_detected, t(2.0));
+    assert_eq!(s.record(the_small).expect("live").last_detected, t(1.0));
+    let glimpsed = s.ingest_glimpses(t(2.0), &found, &[faint("guitar", small)]);
+    assert_eq!(glimpsed, [the_small]);
+    assert_eq!(glimpsed_at(&s, the_small), Some(t(2.0)));
+}
+
+/// Someone who stands inside a box that the pass found around the whole
+/// group is glimpsed by the faint box on them: the group's box is many
+/// times their own and lies on nobody's place.
+#[test]
+fn someone_inside_a_found_box_around_the_group_is_glimpsed() {
+    let one = person(0.4, 0.5);
+    let (mut s, id) = seen_twice(&person_det("person", one));
+    let group = person_det(
+        "person",
+        Rect {
+            x: 0.1,
+            y: 0.15,
+            w: 0.8,
+            h: 0.8,
+        },
+    );
+    assert!(one.iou(&group.bbox) < s.config().match_iou);
+    let found = [group];
+    s.ingest_detections(t(2.0), &found);
+    assert_eq!(s.record(id).expect("live").last_detected, t(1.0));
+    let glimpsed = s.ingest_glimpses(t(2.0), &found, &[faint_person("person", one)]);
+    assert_eq!(glimpsed, [id]);
 }
