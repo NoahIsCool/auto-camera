@@ -20,6 +20,7 @@ coreaudio = ["ac-sources/coreaudio"]
 ac-core.workspace = true
 ac-eval.workspace = true
 ac-media.workspace = true
+ac-proc.workspace = true
 ac-sources.workspace = true
 ac-vision.workspace = true
 ac-subjects.workspace = true

@@ -16,6 +16,7 @@ use ac_engine::{
     DetectorSettings, EncoderSetting, Engine, EngineOptions, MonitorSettings, PresetSpec,
     QuerySettings, StudioConfig,
 };
+use ac_proc::Guarded;
 use ac_sources::{Clock, SourceConfig};
 
 /// Generous real-time bound for conditions in virtual-clock runs.
@@ -148,7 +149,7 @@ pub fn have(tool: &str) -> bool {
         .arg("-version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success());
     let required = std::env::var_os(REQUIRE_FFMPEG).is_some_and(|v| !v.is_empty() && v != "0");
     assert!(

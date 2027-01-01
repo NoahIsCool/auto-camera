@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 ac-core.workspace = true
 ac-media.workspace = true
+ac-proc.workspace = true
 ac-vision.workspace = true
 serde.workspace = true
 thiserror.workspace = true

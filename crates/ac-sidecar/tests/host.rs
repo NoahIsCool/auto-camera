@@ -11,6 +11,7 @@ mod common;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
 use ac_sidecar::{HostConfig, HostError, HostState, SamHost};
 
 use common::{
@@ -335,7 +336,7 @@ fn a_sidecar_that_dies_on_an_overdue_request_is_noticed_and_restarted() {
     // The process is really gone now, as after a crash or an OOM kill.
     let killed = std::process::Command::new("kill")
         .args(["-KILL", &pid.to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success());
     let mut err = None;

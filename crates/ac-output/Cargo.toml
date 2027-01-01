@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 ac-media.workspace = true
+ac-proc.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

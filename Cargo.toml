@@ -20,6 +20,7 @@ ac-subjects = { path = "crates/ac-subjects" }
 ac-director = { path = "crates/ac-director" }
 ac-compositor = { path = "crates/ac-compositor" }
 ac-output = { path = "crates/ac-output" }
+ac-proc = { path = "crates/ac-proc" }
 ac-engine = { path = "crates/ac-engine" }
 ac-sources = { path = "crates/ac-sources" }
 ac-sidecar = { path = "crates/ac-sidecar" }
@@ -30,6 +31,9 @@ thiserror = "2"
 # free of it (apps/auto-camera/tests/core_purity.rs checks). No spans or
 # attribute macros are used, so the default features are off.
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+# The system calls that `std` has no safe form of, for ac-proc alone: a
+# kill of a process group, and a wait that leaves the process unwaited.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 
 [workspace.lints.rust]
 missing_docs = "deny"

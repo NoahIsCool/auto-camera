@@ -32,7 +32,8 @@
 //!
 //! An output session the engine cannot hold awake (no `caffeinate` on this
 //! platform, or one that cannot start or ends early) is noted on stderr and
-//! in the log once, from the output view ([`crate::awake::SessionNotes`]).
+//! in the log each time the output view turns to it, and so is a hold that
+//! followed and has lasted ([`crate::awake::SessionNotes`]).
 //!
 //! An engine that hangs publishes nothing, so its last snapshot would be
 //! drawn as if live for good. The app therefore times the snapshots it
@@ -388,10 +389,10 @@ impl OperatorApp {
         if self.pending.is_empty() {
             self.console.answered(snap.tick + 1);
         }
-        if let Some(note) = self.awake.note(&snap.output.keep_awake) {
+        let now = (self.now)();
+        if let Some(note) = self.awake.note(&snap.output.keep_awake, now) {
             (self.log)(&note);
         }
-        let now = (self.now)();
         if let Some(change) = self.watchdog.observe(snap.tick, snap.running, now) {
             (self.log)(&change.note());
         }

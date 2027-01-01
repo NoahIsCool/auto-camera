@@ -34,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ac_output::{AudioFormat, Encoder, EncoderChoice, OutputConfig};
+use ac_proc::Guarded;
 
 /// What ffmpeg 9.1 prints when a queue length stands before an input.
 const REFUSAL: &str = "Option thread_queue_size (set the maximum number of queued packets \
@@ -63,7 +64,7 @@ fn wrapper(dir: &Path, name: &str, first: &str) -> PathBuf {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match Command::new(&script).arg("-version").output() {
+        match Command::new(&script).arg("-version").answer() {
             Ok(out) if out.status.success() => return script,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
             other => panic!("the wrapper does not run: {other:?}"),
@@ -152,7 +153,7 @@ fn test_run(before: &[&str]) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 

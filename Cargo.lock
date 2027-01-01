@@ -50,6 +50,7 @@ dependencies = [
  "ac-framing",
  "ac-media",
  "ac-output",
+ "ac-proc",
  "ac-sidecar",
  "ac-sources",
  "ac-subjects",
@@ -68,6 +69,7 @@ name = "ac-eval"
 version = "0.1.0"
 dependencies = [
  "ac-core",
+ "ac-proc",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -97,6 +99,16 @@ version = "0.1.0"
 dependencies = [
  "ac-core",
  "ac-media",
+ "ac-proc",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "ac-proc"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -107,6 +119,7 @@ version = "0.1.0"
 dependencies = [
  "ac-core",
  "ac-media",
+ "ac-proc",
  "ac-vision",
  "serde",
  "serde_json",
@@ -120,6 +133,7 @@ version = "0.1.0"
 dependencies = [
  "ac-core",
  "ac-media",
+ "ac-proc",
  "cpal",
  "libc",
  "serde",
@@ -355,6 +369,7 @@ dependencies = [
  "ac-eval",
  "ac-media",
  "ac-output",
+ "ac-proc",
  "ac-sidecar",
  "ac-sources",
  "ac-switcher",
@@ -1246,6 +1261,7 @@ dependencies = [
  "ac-engine",
  "ac-eval",
  "ac-media",
+ "ac-proc",
  "ac-sources",
  "ac-vision",
  "clap",

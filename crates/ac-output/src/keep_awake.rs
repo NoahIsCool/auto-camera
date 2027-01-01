@@ -53,12 +53,21 @@
 //! * A [`KeepAwake`] owns exactly one child, and once it is stopped or
 //!   dropped that child has been waited on: no zombie and no live process
 //!   remain.
-//! * A hold never blocks or fails what it keeps awake: starting one is one
-//!   spawn, ending one a kill and a reap, each about a millisecond.
+//! * A hold never fails what it keeps awake, and holds it up for no
+//!   longer than its wait for a turn ([`TURN`] unless
+//!   [`Caffeinate::waiting`] says otherwise): starting one is one spawn,
+//!   ending one a kill and a reap, each about a millisecond. The spawn
+//!   goes through [`ac_proc::spawn_within`], as every program of the app
+//!   goes through `ac_proc`, so it waits while another is being started,
+//!   and no program started in the same instant inherits a pipe of the
+//!   other's. A start that is still under way after that wait is not
+//!   waited for: the hold fails with [`NotHeld::Spawn`], which names
+//!   that start, and its caller tries again later.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -106,6 +115,10 @@ pub enum Caffeinate {
         program: PathBuf,
         /// Arguments before the mode's; none for `caffeinate` itself.
         prefix: Vec<String>,
+        /// How long the start of a hold waits for another program's
+        /// start that is under way: [`TURN`], unless
+        /// [`Caffeinate::waiting`] set another.
+        turn: Duration,
     },
     /// This platform has no `caffeinate`.
     Unsupported,
@@ -137,16 +150,41 @@ impl Caffeinate {
         Self::Command {
             program: program.into(),
             prefix: prefix.into_iter().map(Into::into).collect(),
+            turn: TURN,
         }
+    }
+
+    /// This, with holds whose start waits up to `turn` for another
+    /// program's start that is under way, in place of [`TURN`]: for a
+    /// caller that can wait (a run that takes one hold before anything
+    /// else of it runs) and for tests, whose machine may take far longer
+    /// over a start than a show's does.
+    #[must_use]
+    pub fn waiting(mut self, turn: Duration) -> Self {
+        if let Self::Command { turn: old, .. } = &mut self {
+            *old = turn;
+        }
+        self
+    }
+
+    /// [`Caffeinate::waiting`] for as long as any other start waits
+    /// ([`ac_proc::TURN`]).
+    #[must_use]
+    pub fn patient(self) -> Self {
+        self.waiting(ac_proc::TURN)
     }
 
     /// Keeps the machine awake in `mode` until the returned hold is stopped
     /// or dropped, or until this process exits (`-w`).
     pub fn hold(&self, mode: AwakeMode) -> Result<KeepAwake, NotHeld> {
         match self {
-            Self::Command { program, prefix } => {
+            Self::Command {
+                program,
+                prefix,
+                turn,
+            } => {
                 let args = caffeinate_args(mode, std::process::id());
-                KeepAwake::spawn(program, prefix, args).map_err(|source| NotHeld::Spawn {
+                KeepAwake::spawn(program, prefix, args, *turn).map_err(|source| NotHeld::Spawn {
                     program: program.clone(),
                     source,
                 })
@@ -157,6 +195,18 @@ impl Caffeinate {
     }
 }
 
+/// How long the start of a hold waits for another program's start that
+/// is under way, unless [`Caffeinate::waiting`] says otherwise. Holds are
+/// taken on the engine thread, which composes a frame every few tens of
+/// milliseconds and must not stand still for the ten seconds that other
+/// starts wait ([`ac_proc::TURN`]), nor for one. A start takes about a
+/// millisecond, so a twentieth of a second is over only when the machine
+/// is overloaded or the system does not finish a start (a program on a
+/// drive that stopped answering, a first launch that is checked at
+/// length). The hold is then not taken for now, which costs nothing but
+/// the time until its caller's next attempt.
+pub const TURN: Duration = Duration::from_millis(50);
+
 /// Why [`Caffeinate::hold`] started nothing.
 #[derive(Debug, Error)]
 pub enum NotHeld {
@@ -166,7 +216,9 @@ pub enum NotHeld {
     /// The hold is turned off.
     #[error("turned off, the caller keeps the system awake")]
     Off,
-    /// The program could not be started.
+    /// The program could not be started: the system refused, or another
+    /// program's start was still under way after the hold's wait
+    /// ([`NotHeld::waited_for_a_turn`] tells the two apart).
     #[error("cannot start {program:?}: {source}")]
     Spawn {
         /// The program.
@@ -174,6 +226,16 @@ pub enum NotHeld {
         /// Why.
         source: io::Error,
     },
+}
+
+impl NotHeld {
+    /// True when the hold was not taken because another program's start
+    /// was still under way when the hold's wait was over. Nothing is
+    /// wrong with the hold's own program then, and an attempt made right
+    /// away would only wait again.
+    pub fn waited_for_a_turn(&self) -> bool {
+        matches!(self, Self::Spawn { source, .. } if source.kind() == io::ErrorKind::ResourceBusy)
+    }
 }
 
 /// A running `caffeinate`: the machine stays awake while this lives. See
@@ -194,7 +256,12 @@ impl KeepAwake {
     /// only its own errors, an early exit shows in its status instead, and
     /// an inherited stderr would keep whoever reads the app's stderr
     /// waiting for it too.
-    fn spawn(program: &Path, prefix: &[String], args: Vec<String>) -> io::Result<Self> {
+    fn spawn(
+        program: &Path,
+        prefix: &[String],
+        args: Vec<String>,
+        turn: Duration,
+    ) -> io::Result<Self> {
         let mut cmd = Command::new(program);
         cmd.args(prefix)
             .args(&args)
@@ -206,7 +273,7 @@ impl KeepAwake {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let child = cmd.spawn()?;
+        let child = ac_proc::spawn_within(&mut cmd, turn)?;
         Ok(Self {
             pid: child.id(),
             child,
@@ -296,6 +363,7 @@ mod tests {
                 Caffeinate::Command {
                     program: SYSTEM_CAFFEINATE.into(),
                     prefix: Vec::new(),
+                    turn: TURN,
                 }
             );
         } else {
@@ -324,18 +392,46 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains(missing), "{err}");
+        assert!(!err.waited_for_a_turn(), "it had its turn: {err}");
+    }
+
+    #[test]
+    fn the_wait_for_a_turn_can_be_set_where_there_is_a_program() {
+        let long = Duration::from_secs(7);
+        assert_eq!(
+            Caffeinate::program("caffeinate").waiting(long),
+            Caffeinate::Command {
+                program: "caffeinate".into(),
+                prefix: Vec::new(),
+                turn: long,
+            }
+        );
+        assert!(TURN < Duration::from_millis(100), "a tick or two: {TURN:?}");
+        assert_eq!(
+            Caffeinate::program("caffeinate").patient(),
+            Caffeinate::program("caffeinate").waiting(ac_proc::TURN)
+        );
+        assert_eq!(Caffeinate::Off.waiting(long), Caffeinate::Off);
+        assert_eq!(
+            Caffeinate::Unsupported.waiting(long),
+            Caffeinate::Unsupported
+        );
     }
 
     /// The tests that run a stand-in process.
     #[cfg(unix)]
     mod process {
+        use ac_proc::Guarded;
+
         use super::*;
         use std::time::{Duration, Instant};
 
         /// A stand-in that runs `script` in `sh`, with the mode's arguments as
         /// `$1`... and `zero` as `$0`.
         fn stand_in(script: &str, zero: &str) -> Caffeinate {
-            Caffeinate::command("/bin/sh", ["-c", script, zero])
+            // Other tests of this program start programs too, and a busy
+            // machine takes its time over each.
+            Caffeinate::command("/bin/sh", ["-c", script, zero]).waiting(Duration::from_secs(20))
         }
 
         /// True while process `pid` exists, a zombie included.
@@ -343,7 +439,7 @@ mod tests {
             Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .stderr(Stdio::null())
-                .status()
+                .finish()
                 .is_ok_and(|s| s.success())
         }
 
@@ -419,7 +515,7 @@ mod tests {
                 .unwrap();
             let out = Command::new("ps")
                 .args(["-o", "pgid=", "-p", &hold.pid().to_string()])
-                .output()
+                .answer()
                 .expect("ps runs");
             let group = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             assert_eq!(group, hold.pid().to_string());

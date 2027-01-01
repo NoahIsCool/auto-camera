@@ -96,11 +96,14 @@ impl Children {
         command: &mut Command,
         tail: Option<Arc<StderrTail>>,
     ) -> io::Result<Option<Spawned>> {
-        let mut child = command
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        // One start at a time: a decoder's pipes are inherited by it
+        // alone, so its output ends when it does, whatever else was to be
+        // started in the same instant (see `ac_proc`).
+        let mut child = ac_proc::spawn(command)?;
         let Some(stdout) = child.stdout.take() else {
             reap(child);
             return Err(io::Error::other("child has no stdout pipe"));
@@ -312,6 +315,8 @@ pub(crate) fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<us
 
 #[cfg(test)]
 mod tests {
+    use ac_proc::Guarded;
+
     use super::*;
 
     /// Concurrent ownership transfers must finish before stdout closes.
@@ -374,7 +379,7 @@ mod tests {
         Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(Stdio::null())
-            .status()
+            .finish()
             .is_ok_and(|s| s.success())
     }
 
@@ -420,7 +425,7 @@ mod tests {
         let pid = children.pids()[0];
         let killed = Command::new("kill")
             .args(["-KILL", &pid.to_string()])
-            .status()
+            .finish()
             .unwrap();
         assert!(killed.success());
         let status = children.finish_within(victim.key, Duration::from_secs(10));

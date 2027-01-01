@@ -22,16 +22,28 @@
 //! and joined that thread: quitting the app hung. So ffprobe runs under the
 //! bounded-run helper the camera listings use
 //! ([`run_listing`](crate::capture::inventory::run_listing)): past the limit
-//! it is killed and reaped, and the probe fails with an error that says the
-//! file could not be read in time, which the supervisor reports and retries
+//! it is killed, and the probe fails with an error that says the file
+//! could not be read in time, which the supervisor reports and retries
 //! like any other failed open. The helper also keeps at most a megabyte of
 //! what ffprobe prints, hundreds of times a description's size.
 //!
 //! # Invariants
 //!
 //! * A probe returns within [`PROBE_TIMEOUT`] plus the time the system
-//!   takes to kill ffprobe, whatever the file or its disk does.
-//! * No ffprobe process outlives the probe that started it.
+//!   takes to start and to kill ffprobe, whatever the file or its disk
+//!   does. The start waits its turn behind another program's that is
+//!   under way, ten seconds at most ([`ac_proc::TURN`]); a probe that did
+//!   not get its turn fails with words that say so, not with words about
+//!   the file.
+//! * An ffprobe that ran into its limit has been sent a kill, with its
+//!   process group, when the probe returns. As a rule it is gone and
+//!   waited on by then. One that the system does not let die yet (it sits
+//!   in a read from the very disk that stopped answering) is given a
+//!   second ([`ac_proc::REAP`]) and then left to a thread that waits for
+//!   it, so it is no zombie once it goes.
+//! * A terminal's interrupt does not reach ffprobe, which runs in a
+//!   process group of its own: whoever waits for a probe waits to its
+//!   end or its limit.
 //!
 //! Parsing is separate from running the tool ([`parse_probe`]), so it is
 //! tested against canned ffprobe output without ffmpeg installed.
@@ -51,12 +63,13 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ac_media::MediaError;
+use ac_proc::RunError;
 use serde::Deserialize;
 
-use crate::capture::inventory::run_listing;
+use crate::capture::inventory::{not_run, run_listing};
 use crate::frame_rate::FrameRate;
 
 /// Environment variable overriding the `ffmpeg` executable.
@@ -124,16 +137,16 @@ impl FfmpegTools {
         }
     }
 
-    /// True when both tools run. Tests use this to skip cleanly.
+    /// True when both tools run: each exits successfully from `-version`
+    /// within [`PROBE_TIMEOUT`]. Tests use this to skip cleanly.
     pub fn is_available(&self) -> bool {
         [&self.ffmpeg, &self.ffprobe].iter().all(|tool| {
-            Command::new(tool)
-                .arg("-version")
+            let mut ask = Command::new(tool);
+            ask.arg("-version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+                .stderr(Stdio::null());
+            ac_proc::status(&mut ask, PROBE_TIMEOUT).is_ok_and(|exit| exit.success())
         })
     }
 }
@@ -224,30 +237,31 @@ fn in_file(path: &Path, e: MediaError) -> MediaError {
 }
 
 /// ffprobe's JSON description of `path`. An ffprobe that has not finished
-/// within `timeout` is killed and reaped, and the error says that the file
-/// could not be read in time; see the module docs.
+/// within `timeout` is killed, and the error says that the file could not
+/// be read in time; see the module docs.
 fn run_ffprobe(tools: &FfmpegTools, path: &Path, timeout: Duration) -> Result<String, MediaError> {
     let mut cmd = Command::new(&tools.ffprobe);
     cmd.args(["-v", "error", "-print_format", "json"])
         .args(["-show_streams", "-show_format"])
         .arg(file_url(path));
-    let started = Instant::now();
     let output = run_listing(cmd, timeout).map_err(|e| {
-        // The helper's error is text. It fails either before the limit
-        // (the tool could not be run) or at it (the tool was killed), so
-        // the time taken tells the two apart.
-        MediaError::Open(if started.elapsed() >= timeout {
-            format!(
+        MediaError::Open(match e {
+            // ffprobe ran and the file kept it: the words are about the
+            // file. (The reason is the run's own and not the time taken:
+            // a start that waited long for another program's is no file
+            // that cannot be read.)
+            RunError::Unfinished { .. } => format!(
                 "{} could not be read within {} s (ffprobe did not finish): check that the \
                  disk or network share it is on is still connected",
                 path.display(),
                 timeout.as_secs_f64()
-            )
-        } else {
-            format!(
-                "cannot run {} (install ffmpeg or set {FFPROBE_ENV}): {e}",
-                tools.ffprobe.display()
-            )
+            ),
+            e => not_run(
+                "cannot run",
+                &tools.ffprobe,
+                &format!("install ffmpeg or set {FFPROBE_ENV}"),
+                &e,
+            ),
         })
     })?;
     if !output.status.success() {

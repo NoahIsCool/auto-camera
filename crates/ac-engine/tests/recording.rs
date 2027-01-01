@@ -10,6 +10,7 @@ use std::net::TcpListener;
 use ac_core::ShotId;
 use ac_engine::{CommandError, CommandReply, EngineCommand, OutputState};
 use ac_output::StreamState;
+use ac_proc::Guarded;
 
 use common::{WAIT, have, start, studio, temp_path};
 
@@ -89,7 +90,7 @@ fn a_recording_session_writes_a_playable_file() {
                 "csv=p=0",
             ])
             .arg(&path)
-            .output()
+            .answer()
             .expect("ffprobe runs");
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.trim(), "h264,320,180", "ffprobe: {text}");
@@ -164,7 +165,7 @@ fn encoders_of(path: &std::path::Path) -> Vec<String> {
     let out = std::process::Command::new("pgrep")
         .arg("-f")
         .arg(path)
-        .output()
+        .answer()
         .expect("pgrep runs");
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -180,7 +181,7 @@ fn plays(path: &std::path::Path) -> bool {
         .args(["-show_entries", "stream=codec_name,width,height"])
         .args(["-of", "csv=p=0"])
         .arg(path)
-        .output()
+        .answer()
         .expect("ffprobe runs");
     String::from_utf8_lossy(&out.stdout).trim() == "h264,320,180"
 }
@@ -212,7 +213,7 @@ fn an_ffmpeg_killed_mid_show_is_started_again_and_records_on() {
     // As a crash or an out-of-memory kill would end it.
     let killed = std::process::Command::new("kill")
         .args(["-KILL", &pids[0]])
-        .status()
+        .finish()
         .expect("kill runs");
     assert!(killed.success());
     let planned = h

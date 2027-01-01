@@ -25,6 +25,10 @@ fn main() {
 }
 
 /// The trimmed output of `git args`, when git runs and succeeds.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a build script has one thread and starts nothing else, so no start of its own can fall between a pipe's making and its marking"
+)]
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
     let text = String::from_utf8(out.stdout).ok()?;

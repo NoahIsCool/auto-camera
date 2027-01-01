@@ -67,12 +67,14 @@ its end). A `caffeinate` that ends in the middle of an output session in
 the window is replaced at once, so the Mac does not fall asleep later in
 the show; one that does not last five seconds, or cannot start, is tried
 again after a second, then after twice as long each time up to thirty,
-until the session ends. A headless run's own `caffeinate` is not
-replaced. The engine's output view (`keep_awake`) says whether a live
-session is held, by the engine's own `caffeinate` or by the headless
-run's, and if not, why. This does not stop App Nap from throttling a
-minimized window: that takes `LSAppNapIsDisabled` in an app bundle's
-`Info.plist`, and the repository builds no bundle yet.
+until the session ends, and the window's log says when a session that
+was not held is held after all, once that hold has lasted five seconds.
+A headless run's own `caffeinate` is not replaced. The engine's output
+view (`keep_awake`) says whether a live session is held, by the engine's
+own `caffeinate` or by the headless run's, and if not, why. This does
+not stop App Nap from throttling a minimized window: that takes
+`LSAppNapIsDisabled` in an app bundle's `Info.plist`, and the repository
+builds no bundle yet.
 
 ## Program loudness
 

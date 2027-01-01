@@ -37,6 +37,7 @@ mod unix {
     use std::process::{Command, Stdio};
 
     use ac_engine::{DetectorSettings, EngineSnapshot, SidecarSettings};
+    use ac_proc::Guarded;
     use ac_sidecar::{HostState, HostStatus};
 
     use crate::common::one_test::{FAKE_FLAG, FAKE_MODEL};
@@ -47,7 +48,7 @@ mod unix {
         Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(Stdio::null())
-            .status()
+            .finish()
             .is_ok_and(|s| s.success())
     }
 
@@ -90,7 +91,7 @@ mod unix {
 
         let killed = Command::new("kill")
             .args(["-KILL", &first.to_string()])
-            .status()
+            .finish()
             .expect("kill runs");
         assert!(killed.success());
         let before = applied(&snap);

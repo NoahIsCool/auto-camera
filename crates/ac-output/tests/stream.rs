@@ -9,6 +9,9 @@
 //! kill it. The recording was closed before that, and the finish must
 //! say so: that test finishes at a moment its own run found an attempt
 //! to have just begun, so that the kill is certain whatever the machine.
+//! The tests that want ffmpeg to end by itself finish well into an
+//! attempt instead, where that is as certain ([`well_into_an_attempt`]
+//! says why the place matters).
 //!
 //! The receiver and the feed that pushes frames on time are the shared
 //! helpers' (`common`), and so is the claim that an outage costs the
@@ -31,6 +34,7 @@ use ac_output::{
     EncoderStats, OutputConfig, OutputError, RecordingEnd, StreamHealth, StreamState,
     mux_stats_supported,
 };
+use ac_proc::Guarded;
 use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
@@ -81,7 +85,7 @@ fn release_major(version: &str) -> Option<u32> {
 /// [`mux_stats_supported`], so a probe that misses the option fails these
 /// tests instead of skipping their bitrate checks.
 fn bitrate_expected() -> bool {
-    let out = Command::new("ffmpeg").arg("-version").output().unwrap();
+    let out = Command::new("ffmpeg").arg("-version").answer().unwrap();
     let version = String::from_utf8_lossy(&out.stdout);
     let expected = release_major(&version).is_none_or(|major| major >= 6);
     if expected {
@@ -373,6 +377,75 @@ impl Drop for SilentIngest {
     }
 }
 
+/// Frames that must have been pushed since an attempt on the silent
+/// ingest began before a finish counts as falling well into it: a quarter
+/// more than the packets the stream's fifo holds, at a packet a frame or
+/// more, so that the fifo has overflowed behind the attempt.
+const PILED_UP: u32 = ac_output::args::FIFO_QUEUE_PACKETS * 5 / 4;
+
+/// An attempt that began less than this ago holds ffmpeg for two seconds
+/// still: the I/O timeout is five.
+const STILL_HELD: Duration = Duration::from_secs(3);
+
+/// An attempt that the ingest accepted less than this ago counts as
+/// beginning now.
+const FRESH: Duration = Duration::from_millis(200);
+
+/// Pushes frames until a finish would fall well into an attempt on
+/// `ingest`: at least [`PILED_UP`] frames were pushed since the attempt
+/// began, and it began less than [`STILL_HELD`] ago. A feed that a busy
+/// machine kept from pushing that many in time goes on to the next
+/// attempt. Returns the connections the ingest has accepted by then.
+///
+/// Where in an attempt a finish falls decides how ffmpeg ends (read in
+/// its fifo muxer, `libavformat/fifo.c`, which is the same in this
+/// respect from 6.1 to 9.1). While an attempt holds the fifo's consumer,
+/// what the encoder writes for the stream piles up in the fifo, and once
+/// more has come than it holds, the consumer throws the pile away when
+/// the attempt has failed and, with nothing left to write, ends. A finish
+/// that comes earlier leaves it the pile to work off: one packet after
+/// each sleep of 10 ms for as long as the wait between two attempts
+/// lasts, and with whatever is left then it begins another attempt, five
+/// more seconds. On an exact timer sixty packets are gone in 0.6 s of
+/// that wait's two seconds. On a timer that ends every sleep 70 ms late
+/// (`scripts/coarse_timer.py 70`) every second such finish ran into a
+/// further attempt and was killed at the finish's limit, and a hosted
+/// macOS runner showed the same. That finish is the kill, which has a
+/// test of its own below; this place is the one where ffmpeg's end does
+/// not hang on the machine's timer.
+fn well_into_an_attempt(feed: &mut Feed<'_>, ingest: &SilentIngest) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut seen = ingest.accepted();
+    // Frames pushed when the attempt to count from began: the one under
+    // way only if it has just begun, since its pile is not known else.
+    let mut from = ingest
+        .newest_accepted()
+        .filter(|ago| *ago < FRESH)
+        .map(|_| feed.frames);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "no attempt that the feed kept up with: {:?}, {} connections",
+            feed.enc.stats(),
+            ingest.accepted()
+        );
+        feed.push()
+            .unwrap_or_else(|e| panic!("ffmpeg stopped: {e}: {:?}", feed.enc.stats()));
+        let now = ingest.accepted();
+        if now != seen {
+            (seen, from) = (now, Some(feed.frames));
+        }
+        if from.is_none_or(|from| feed.frames - from < PILED_UP) {
+            continue;
+        }
+        if ingest.newest_accepted().is_some_and(|ago| ago < STILL_HELD) {
+            return seen;
+        }
+        // Too late for this attempt: the next one.
+        from = None;
+    }
+}
+
 /// Records to a scratch directory named `name` and streams, over `scheme`
 /// (`rtmp` or `rtmps`), to an ingest that accepts and then says nothing:
 /// the stream must be given up after the I/O timeout and tried again,
@@ -428,15 +501,27 @@ fn stream_to_a_silent_ingest(scheme: &str, name: &str) {
         });
     assert!(again.ffmpeg_alive, "{again:?}");
     // The recording never noticed, and ffmpeg ends without having to be
-    // killed although its stream is waiting on the ingest.
+    // killed although its stream is waiting on the ingest: with the
+    // attempt it is in, and without beginning another.
+    let connections = well_into_an_attempt(&mut feed, &ingest);
     let (frames, late_since) = (feed.frames, feed.late - late_before);
     let finishing = Instant::now();
     let done = enc.finish();
     let finished_in = finishing.elapsed();
-    let done = done.unwrap_or_else(|e| panic!("finish after {finished_in:?}: {e}"));
+    let done = done.unwrap_or_else(|e| {
+        panic!(
+            "finish after {finished_in:?}: {e}; the ingest had accepted {connections} connections before it and {} after",
+            ingest.accepted()
+        )
+    });
     assert_kept_up(&begun, &done, frames, late_since);
     assert_eq!(done.exit_code, Some(0), "{done:?}");
     assert_eq!(recorded_frames(&path), frames, "the recording is whole");
+    assert_eq!(
+        ingest.accepted(),
+        connections,
+        "ffmpeg began another attempt while it finished ({finished_in:?})"
+    );
     assert!(
         finished_in < ac_output::DEFAULT_FINISH_TIMEOUT,
         "{finished_in:?}"

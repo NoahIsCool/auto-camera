@@ -209,7 +209,7 @@ fn send(out: &mut impl Write, message: Message) -> io::Result<()> {
 fn run(args: Args) -> io::Result<ExitCode> {
     eprintln!("fake: mode {:?}", args.mode);
     if args.grandchild {
-        let helper = Command::new("sleep").arg("3600").spawn()?;
+        let helper = ac_proc::spawn(Command::new("sleep").arg("3600"))?;
         eprintln!("fake: grandchild {}", helper.id());
     }
     let mode = match (args.mode, &args.marker) {

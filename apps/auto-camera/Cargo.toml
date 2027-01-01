@@ -62,6 +62,7 @@ winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
 ac-eval.workspace = true
+ac-proc.workspace = true
 ac-vision.workspace = true
 # Window tests drive the real UI through its AccessKit tree with egui's plain
 # test harness: no renderer (its wgpu feature stays off), so they need no GPU

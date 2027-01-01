@@ -29,6 +29,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
@@ -146,7 +148,7 @@ impl Studio {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .spawn()
+                .start()
                 .expect("the app starts")
         };
         let id = child.id();
@@ -154,7 +156,7 @@ impl Studio {
         let waiter = std::thread::spawn(move || child.wait_with_output().unwrap());
         while !waiter.is_finished() {
             if Instant::now() > deadline {
-                let _ = Command::new("kill").args(["-9", &id.to_string()]).status();
+                let _ = Command::new("kill").args(["-9", &id.to_string()]).finish();
             }
             std::thread::sleep(Duration::from_millis(20));
         }

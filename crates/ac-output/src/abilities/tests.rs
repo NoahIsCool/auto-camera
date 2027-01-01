@@ -4,6 +4,9 @@
 //! refuse it as 9.1 does, or hang. The real ffmpeg's answers are held
 //! against what it then does in `tests/versions.rs`.
 
+use std::thread;
+use std::time::Instant;
+
 use super::*;
 
 /// An ffmpeg that cannot exist.
@@ -64,6 +67,8 @@ mod stand_in {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
+    use ac_proc::Guarded;
+
     use super::*;
 
     /// A fresh folder for the stand-ins of the test `name`.
@@ -91,7 +96,7 @@ mod stand_in {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match Command::new(&script).arg("--ready").output() {
+            match Command::new(&script).arg("--ready").answer() {
                 Ok(out) if out.status.success() => return script,
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
                 other => panic!("the stand-in does not run: {other:?}"),
@@ -151,12 +156,80 @@ exit 0"#;
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The seconds of the `sleep` that stand-in `n` of this run of the
+    /// tests starts: thirty, and after the point this process's id and
+    /// `n`, so that no other test and no other run of these tests on the
+    /// machine starts the same.
+    fn nap(n: &str) -> String {
+        format!("30.{:07}{n}", std::process::id())
+    }
+
+    /// True while stand-in `n`'s `sleep` runs ([`nap`]): a line of the
+    /// system's list of processes that is that `sleep` and nothing else,
+    /// so a shell or a search that merely mentions the number is not
+    /// taken for it.
+    fn sleeps(n: &str) -> bool {
+        let seconds = nap(n);
+        let listed = Command::new("ps")
+            .args(["-ax", "-o", "args="])
+            .answer()
+            .expect("ps runs");
+        let stand_in = format!("sleep {seconds}");
+        listed.stdout_text().lines().any(|l| l.trim() == stand_in)
+    }
+
+    #[test]
+    fn a_listing_is_read_though_its_output_stays_open_after_ffmpeg_has_gone() {
+        let dir = folder("held");
+        // The stand-in answers and exits, and leaves a process behind
+        // that keeps its output open for half a minute: what a program
+        // does that inherited ffmpeg's pipe when it was started in the
+        // same instant, and what `Command::output` waits out in full.
+        let lingers = stand_in(
+            &dir,
+            "lingers",
+            &format!(
+                "sleep {} &\necho ' V....D libx264              libx264 H.264'",
+                nap("1")
+            ),
+        );
+        let asked = Instant::now();
+        let listing = listing_within(&lingers, &["-encoders"], Duration::from_secs(20)).unwrap();
+        assert!(listing.contains("libx264"), "{listing:?}");
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(15), "waited {took:?}");
+        // What the stand-in left behind was its own, and is ended.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sleeps("1") {
+            assert!(Instant::now() < deadline, "the stand-in's child runs on");
+            thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_listing_that_never_comes_is_given_up_at_its_limit() {
+        let dir = folder("silent");
+        let silent = stand_in(&dir, "silent", &format!("exec sleep {}", nap("2")));
+        let limit = Duration::from_millis(300);
+        let asked = Instant::now();
+        let e = listing_within(&silent, &["-encoders"], limit).unwrap_err();
+        assert!(
+            matches!(e, RunError::Unfinished { limit: l } if l == limit),
+            "{e:?}"
+        );
+        let took = asked.elapsed();
+        assert!(took >= limit && took < Duration::from_secs(15), "{took:?}");
+        assert!(!sleeps("2"), "the stand-in was stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// True while a process with this id exists.
     fn exists(pid: &str) -> bool {
         Command::new("kill")
             .args(["-0", pid])
             .stderr(Stdio::null())
-            .status()
+            .finish()
             .is_ok_and(|s| s.success())
     }
 

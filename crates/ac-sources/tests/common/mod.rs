@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
 use ac_sources::FfmpegTools;
 
 /// The tools, or `None` (and a note) when ffmpeg is not installed; panics
@@ -65,7 +66,7 @@ pub fn make_clip(
     }
     cmd.args(["-c:v", "mpeg4", "-q:v", "4"]).arg(&path);
     assert!(
-        cmd.status().unwrap().success(),
+        cmd.finish().unwrap().success(),
         "ffmpeg could not make a clip"
     );
     path

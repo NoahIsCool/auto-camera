@@ -38,13 +38,14 @@
 //! always assuming BT.601.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
 use ac_media::{MediaError, PROGRAM_CHANNELS};
 
 use crate::frame_rate::FrameRate;
-use crate::probe::{AudioStreamInfo, FfmpegTools, VideoStreamInfo, file_url};
+use crate::probe::{AudioStreamInfo, FFMPEG_ENV, FfmpegTools, VideoStreamInfo, file_url};
 use crate::segment::Cut;
 
 /// Checks a file's `max_width` on its own, before any file is probed: below
@@ -193,9 +194,64 @@ pub(crate) fn command(tools: &FfmpegTools, args: &[OsString]) -> Command {
     cmd
 }
 
+/// Why the ffmpeg of `tools` could not be started, as the words of an
+/// error; `what_for` follows the program's path (empty, or such as
+/// " to capture the camera"). The advice on how to come by ffmpeg is
+/// left out where the start had to give way to another program's for too
+/// long ([`ac_proc::Busy`]): nothing says that this ffmpeg is missing,
+/// and advice to install it would send the reader the wrong way. Every
+/// other failure keeps the advice, also the rare one that comes after
+/// the system has started the program (no thread for its log).
+pub(crate) fn not_started(tools: &FfmpegTools, what_for: &str, e: &io::Error) -> MediaError {
+    let ffmpeg = tools.ffmpeg.display();
+    MediaError::Open(if e.kind() == io::ErrorKind::ResourceBusy {
+        format!("cannot start {ffmpeg}{what_for}: {e}")
+    } else {
+        format!("cannot start {ffmpeg}{what_for} (install ffmpeg or set {FFMPEG_ENV}): {e}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_that_gave_way_to_another_gets_no_advice_to_install_ffmpeg() {
+        let tools = FfmpegTools {
+            ffmpeg: "/opt/ff/ffmpeg".into(),
+            ffprobe: "/opt/ff/ffprobe".into(),
+        };
+        let say = |what_for: &str, e: io::Error| not_started(&tools, what_for, &e).to_string();
+        // Not there, or not to be run: how to come by it.
+        let missing = say(" to capture the camera", io::ErrorKind::NotFound.into());
+        assert!(
+            missing.ends_with(
+                "cannot start /opt/ff/ffmpeg to capture the camera (install ffmpeg or set \
+                 AC_FFMPEG): entity not found"
+            ),
+            "{missing}"
+        );
+        let refused = say("", io::ErrorKind::PermissionDenied.into());
+        assert!(
+            refused.contains("cannot start /opt/ff/ffmpeg (install ffmpeg or set AC_FFMPEG): "),
+            "{refused}"
+        );
+        // There, but another program's start was in its way: no advice
+        // to install what is installed.
+        let busy = ac_proc::Busy {
+            program: "/usr/bin/caffeinate".into(),
+            under_way: std::time::Duration::from_secs(10),
+        };
+        let busy = say(" for the video", busy.into());
+        assert!(
+            busy.ends_with(
+                "cannot start /opt/ff/ffmpeg for the video: the start of another program \
+                 (\"/usr/bin/caffeinate\") has not finished after 10.0 s, and programs are \
+                 started one at a time"
+            ),
+            "{busy}"
+        );
+    }
 
     /// A video stream of the given size and colour tag.
     fn video(w: u32, h: u32, color_space: Option<&str>) -> VideoStreamInfo {

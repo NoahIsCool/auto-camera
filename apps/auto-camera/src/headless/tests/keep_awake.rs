@@ -6,6 +6,8 @@
 
 #![cfg(unix)]
 
+use ac_proc::Guarded;
+
 use super::*;
 use ac_output::{AwakeMode, Caffeinate, caffeinate_args};
 use ac_sources::{Clock, WallClock};
@@ -16,6 +18,7 @@ use std::sync::Mutex;
 fn stand_in_then(log: &Path, then: &str) -> Caffeinate {
     let script = format!(r#"echo "$$ $*" >> "$0"; {then}"#);
     Caffeinate::command("/bin/sh", ["-c", &script, log.to_str().unwrap()])
+        .waiting(std::time::Duration::from_secs(20))
 }
 
 /// A stand-in that records its start in `log`, then waits to be killed.
@@ -41,7 +44,7 @@ fn exists(pid: u32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 

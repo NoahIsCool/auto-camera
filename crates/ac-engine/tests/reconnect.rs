@@ -16,6 +16,7 @@ use ac_engine::{
     OutputView, PassOutcome, SourceEntry, SourceFeed, SourceView, TimingView,
 };
 use ac_media::{SourceInfo, SourceState, VideoFrame, VideoSource};
+use ac_proc::Guarded;
 use ac_sources::{
     Backoff, Clock, FlakySynthetic, OpenAttempt, Outage, SourceConfig, SourceOpener,
     SupervisedSource, SyntheticPattern, VirtualClock,
@@ -445,7 +446,7 @@ fn a_source_missing_at_start_goes_on_air_when_its_file_appears() {
         ])
         .args(["-c:v", "mpeg4", "-q:v", "4", "-c:a", "pcm_s16le"])
         .arg(&part)
-        .status()
+        .finish()
         .unwrap();
     assert!(made.success(), "ffmpeg could not make a clip");
     std::fs::rename(&part, &path).unwrap();
@@ -490,7 +491,7 @@ fn a_source_missing_at_start_goes_on_air_when_its_file_appears() {
         .args(["-v", "error", "-show_entries", "stream=codec_type"])
         .args(["-of", "csv=p=0"])
         .arg(&record)
-        .output()
+        .answer()
         .unwrap();
     let streams = String::from_utf8_lossy(&streams.stdout);
     assert!(streams.lines().any(|l| l.trim() == "audio"), "{streams}");

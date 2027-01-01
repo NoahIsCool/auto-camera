@@ -11,7 +11,7 @@ use ac_sources::FfmpegTools;
 
 use super::*;
 use crate::config::DetectorSettings;
-use crate::readiness::{self, Entry, Inspect, Level};
+use crate::readiness::{self, Entry, Inspect, Level, NoVersion};
 
 /// A fresh temp folder for one test, removed by the test at its end.
 /// The name holds the number of the call: the time alone does not
@@ -76,7 +76,7 @@ impl Inspect for AllThere {
         Ok(())
     }
 
-    fn version(&self, _tool: &Path) -> Result<String, String> {
+    fn version(&self, _tool: &Path) -> Result<String, NoVersion> {
         Ok("ffmpeg version test".into())
     }
 

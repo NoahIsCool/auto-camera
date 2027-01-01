@@ -46,6 +46,7 @@ use ac_engine::{
     EngineOptions, EngineSnapshot, OutputState, StudioConfig,
 };
 use ac_media::{ChannelPick, SourceState};
+use ac_proc::Guarded;
 use ac_sources::{
     AudioInputConfig, Clock, SourceConfig, WallClock, WavEncoding, fake_sample, write_fake_wav,
 };
@@ -90,7 +91,7 @@ fn capturing(dir: &Path, more: &str) -> (PathBuf, PathBuf) {
     // writing again, so from then on the engine can run it.
     let deadline = std::time::Instant::now() + WAIT;
     loop {
-        match Command::new(&wrapper).arg("-version").output() {
+        match Command::new(&wrapper).arg("-version").answer() {
             Ok(out) if out.status.success() => break,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
             other => panic!("the capturing ffmpeg does not run: {other:?}"),
@@ -273,7 +274,7 @@ fn recorded_channels(path: &Path) -> String {
             "csv=p=0",
         ])
         .arg(path)
-        .output()
+        .answer()
         .expect("ffprobe runs");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
@@ -353,7 +354,7 @@ fn mono_clip(dir: &Path) -> PathBuf {
         .args(["-ac", "1", "-c:a", "pcm_s16le"])
         .args(["-c:v", "mpeg4", "-q:v", "4"])
         .arg(&path)
-        .status()
+        .finish()
         .expect("ffmpeg runs");
     assert!(status.success(), "ffmpeg could not make the clip");
     path

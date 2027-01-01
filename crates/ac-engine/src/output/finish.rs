@@ -21,14 +21,16 @@
 //! that session already (then it is `Finished`, as their Stop always is).
 //!
 //! The wait is bounded all the same ([`SHUTDOWN_LIMIT`]), because a helper
-//! can be stuck where nothing reaches it: an ffmpeg blocked in a write to a
-//! drive that stopped answering cannot even be killed before the write
-//! returns, and the probe of an ffmpeg that hangs has no timeout of its
-//! own. Quitting the app must not hang on that, in front of an operator
-//! whose window will not close. A helper that has not ended by the limit
-//! is left behind: its thread is detached, the session is `Failed` with
-//! the reason, and the thread ends by itself when what it waits for
-//! returns, or with the process.
+//! can be stuck for longer than anyone should wait: an ffmpeg blocked in a
+//! write to a drive that stopped answering cannot even be killed before
+//! the write returns, and a start whose ffmpeg hangs at every question it
+//! is asked waits out each question's limit in turn (ten seconds each,
+//! `ac_output`), which together are more than this wait. Quitting the app
+//! must not hang on that, in front of an operator whose window will not
+//! close. A helper that has not ended by the limit is left behind: its
+//! thread is detached, the session is `Failed` with the reason, and the
+//! thread ends by itself when what it waits for returns, or with the
+//! process.
 //!
 //! The limit is the encoder's own finish timeout, after which the encoder
 //! kills ffmpeg, plus [`SHUTDOWN_MARGIN`] for a start that was under way,

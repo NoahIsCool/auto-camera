@@ -52,6 +52,36 @@ fn start_reports_missing_ffmpeg() {
 }
 
 #[test]
+fn a_question_without_an_answer_fails_the_start_in_words() {
+    let ffmpeg = Path::new("/opt/tools/ffmpeg");
+    let late = RunError::Unfinished {
+        limit: Duration::from_secs(10),
+    };
+    assert_eq!(
+        unanswered(ffmpeg, "-encoders", late).to_string(),
+        "ffmpeg did not answer (-encoders): it did not finish within 10 s and was stopped"
+    );
+    let lost = RunError::Watch(io::Error::other("no child processes"));
+    assert_eq!(
+        unanswered(ffmpeg, "-encoders", lost).to_string(),
+        "ffmpeg did not answer (-encoders): it could not be watched: no child processes"
+    );
+    // An ffmpeg that never started is not one that did not answer.
+    let missing = RunError::Start(io::ErrorKind::NotFound.into());
+    let e = unanswered(ffmpeg, "-encoders", missing);
+    assert!(
+        matches!(&e, OutputError::FfmpegNotFound(p) if p == ffmpeg),
+        "{e:?}"
+    );
+    let refused = RunError::Start(io::ErrorKind::PermissionDenied.into());
+    let e = unanswered(ffmpeg, "-encoders", refused);
+    assert!(
+        matches!(&e, OutputError::Io(io) if io.kind() == io::ErrorKind::PermissionDenied),
+        "{e:?}"
+    );
+}
+
+#[test]
 fn a_start_that_fails_before_ffmpeg_runs_touches_no_file_or_folder() {
     // ffmpeg is missing: the recording's folder is not made and an
     // existing file is neither touched nor given a sibling.

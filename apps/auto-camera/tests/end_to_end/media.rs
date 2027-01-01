@@ -21,6 +21,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// Seconds between flashes (and between beeps) in the sync clip.
 pub const PERIOD_S: f64 = 2.0;
 
@@ -37,7 +39,7 @@ pub fn have(tool: &str) -> bool {
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success());
     let required = std::env::var_os("AC_REQUIRE_FFMPEG").is_some_and(|v| !v.is_empty() && v != "0");
     assert!(
@@ -102,7 +104,7 @@ pub fn write_sync_clip(path: &Path, seconds: u32) {
         ])
         .args(["-c:a", "aac", "-shortest"])
         .arg(path)
-        .status()
+        .finish()
         .expect("ffmpeg runs");
     assert!(status.success(), "the sync clip was not written");
 }
@@ -129,7 +131,7 @@ pub fn streams(path: &Path) -> Vec<Stream> {
         .arg("stream=codec_type,codec_name,r_frame_rate,width,height,sample_rate")
         .args(["-of", "compact=p=0:nk=0"])
         .arg(path)
-        .output()
+        .answer()
         .expect("ffprobe runs");
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -163,7 +165,7 @@ pub fn frames(path: &Path) -> Vec<(f64, f64)> {
             "frame=pts_time:frame_tags=lavfi.signalstats.YAVG",
         ])
         .args(["-of", "csv=p=0"])
-        .output()
+        .answer()
         .expect("ffprobe runs");
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -208,7 +210,7 @@ pub fn beep_onsets(path: &Path) -> Vec<f64> {
         .arg(path)
         .args(["-map", "0:a:0", "-ac", "1", "-ar", &ONSET_RATE.to_string()])
         .args(["-f", "s16le", "-"])
-        .output()
+        .answer()
         .expect("ffmpeg runs");
     let samples: Vec<i16> = out
         .stdout
@@ -240,7 +242,7 @@ fn audio_start(path: &Path) -> f64 {
         .args(["-v", "error", "-select_streams", "a:0"])
         .args(["-show_entries", "stream=start_time", "-of", "csv=p=0"])
         .arg(path)
-        .output()
+        .answer()
         .expect("ffprobe runs");
     String::from_utf8_lossy(&out.stdout)
         .trim()
@@ -270,7 +272,7 @@ pub fn decode_errors(path: &Path) -> (usize, String) {
         .args(["-v", "error", "-i"])
         .arg(path)
         .args(["-f", "null", "-"])
-        .output()
+        .answer()
         .expect("ffmpeg runs");
     let text = String::from_utf8_lossy(&out.stderr).into_owned();
     let n = text.lines().filter(|l| !l.trim().is_empty()).count();
@@ -381,7 +383,7 @@ fn listen(url: &str, file: &Path) -> Child {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .start()
         .expect("ffmpeg starts")
 }
 

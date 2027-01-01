@@ -61,8 +61,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use ac_proc::RunError;
+
 use crate::OutputError;
-use crate::abilities::{Abilities, encoder_works, input_queues_supported, mux_stats_supported};
+use crate::abilities::{
+    Abilities, encoder_listing, encoder_works, input_queues_supported, mux_stats_supported,
+};
 use crate::args::{
     RTMP_IO_TIMEOUT_SECONDS, build_ffmpeg_args, isolated_recording_slave, rtmp_slave_index,
 };
@@ -249,19 +253,31 @@ fn spawn_error(ffmpeg: &Path, e: std::io::Error) -> OutputError {
     }
 }
 
+/// The start's error for a `question` that `ffmpeg` gave no answer to: an
+/// ffmpeg that could not be started is named when it is missing
+/// ([`spawn_error`]); one that was started says which question got no
+/// answer, and why.
+fn unanswered(ffmpeg: &Path, question: &'static str, e: RunError) -> OutputError {
+    match e {
+        RunError::Start(e) => spawn_error(ffmpeg, e),
+        e => OutputError::Unanswered {
+            question,
+            why: e.to_string(),
+        },
+    }
+}
+
 /// Resolves `requested` by asking `ffmpeg -encoders` what it has.
 ///
 /// [`Encoder::Auto`] picks VideoToolbox only on macOS, and only when a
 /// one-frame test encode with it succeeds ([`encoder_works`]); see
 /// [`choose_working_encoder`].
+///
+/// The listing has a time limit ([`encoder_listing`]): an ffmpeg that does
+/// not answer is an error of the start ([`OutputError::Unanswered`]),
+/// never a start that waits (see [`crate::abilities`]).
 pub fn detect_encoder(ffmpeg: &Path, requested: Encoder) -> Result<EncoderChoice, OutputError> {
-    let out = Command::new(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| spawn_error(ffmpeg, e))?;
-    let listing = String::from_utf8_lossy(&out.stdout);
+    let listing = encoder_listing(ffmpeg).map_err(|e| unanswered(ffmpeg, "-encoders", e))?;
     choose_working_encoder(requested, &listing, cfg!(target_os = "macos"), || {
         encoder_works(ffmpeg, EncoderChoice::VideoToolbox)
     })
@@ -317,7 +333,7 @@ impl ProgramEncoder {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let spawned = command.spawn();
+        let spawned = ac_proc::spawn(&mut command);
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {

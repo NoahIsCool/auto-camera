@@ -19,6 +19,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ac_proc::Guarded;
+
 /// The crates the runner may depend on (normal and build dependencies),
 /// sorted.
 const ALLOWED: [&str; 10] = [
@@ -130,7 +132,7 @@ fn library_dependencies() -> Vec<String> {
             "1",
         ])
         .args(["--manifest-path", manifest])
-        .output()
+        .answer()
         .expect("cargo runs");
     assert!(
         out.status.success(),

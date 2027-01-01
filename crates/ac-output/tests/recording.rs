@@ -82,6 +82,7 @@ use std::time::{Duration, Instant};
 
 use ac_output::recording_end::end_of;
 use ac_output::{Encoder, OutputConfig, OutputError, RecordingEnd, StreamState};
+use ac_proc::Guarded;
 use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
@@ -114,7 +115,7 @@ fn ulimit_block(dir: &Path) -> u64 {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .finish()
         .unwrap();
     let block = std::fs::metadata(&probe).unwrap().len();
     std::fs::remove_file(&probe).unwrap();

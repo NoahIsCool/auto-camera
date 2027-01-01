@@ -17,6 +17,8 @@
 
 use std::process::Command;
 
+use ac_proc::Guarded;
+
 /// The crates `ac-eval` may depend on, sorted.
 const ALLOWED: [&str; 6] = [
     "ac-core",
@@ -40,7 +42,7 @@ fn metadata() -> serde_json::Value {
             "1",
         ])
         .args(["--manifest-path", manifest])
-        .output()
+        .answer()
         .expect("cargo runs");
     assert!(
         out.status.success(),

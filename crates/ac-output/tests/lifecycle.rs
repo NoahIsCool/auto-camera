@@ -38,6 +38,7 @@ use ac_core::SourceId;
 use ac_media::{AudioBlock, VideoFrame};
 use ac_output::recording_end::END_CHECK_LIMIT;
 use ac_output::{AudioFormat, Encoder, OutputConfig, OutputError, Push, RecordingEnd};
+use ac_proc::Guarded;
 
 /// How the fake ffmpeg behaves once the start's questions are answered
 /// (it lists libx264, and takes a queue length before an input).
@@ -343,7 +344,7 @@ fn a_recording_whose_drive_does_not_answer_holds_a_finish_for_a_second_at_most()
     assert!(
         Command::new("mkfifo")
             .arg(&path)
-            .status()
+            .finish()
             .unwrap()
             .success()
     );
@@ -423,7 +424,7 @@ fn ffmpeg_leads_a_process_group_of_its_own() {
     let group_of = |pid: u32| {
         let out = Command::new("ps")
             .args(["-o", "pgid=", "-p", &pid.to_string()])
-            .output()
+            .answer()
             .expect("ps runs");
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
@@ -772,7 +773,7 @@ fn an_encoder_that_is_killed_is_not_reported_with_the_pipe_it_broke() {
     assert_eq!(enc.push_video(&frame).unwrap(), Push::Queued);
     let killed = std::process::Command::new("kill")
         .args(["-KILL", &enc.pid().to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success());
     // Its exit, and the writer's broken pipe, the only error there is.

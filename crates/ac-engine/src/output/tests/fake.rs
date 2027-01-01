@@ -4,7 +4,11 @@
 //!
 //! Asked for its encoders (or its help) it answers like an ffmpeg with
 //! libx264; while the `hold-probe` file exists it keeps that answer back,
-//! as an ffmpeg that hangs would. Asked whether it takes a queue length
+//! as an ffmpeg that hangs would. With a `linger` file it answers and
+//! exits, and leaves a process behind that keeps its output open for a
+//! minute (its id is in the `lingerer` file): what a program does that
+//! inherited the pipe of ffmpeg's answer when it was started in the same
+//! instant. Asked whether it takes a queue length
 //! before an input (a test run of a `lavfi` picture) it does, and that
 //! run is not counted. Run as an encoder it numbers the run (the
 //! `runs` file holds the newest number). If the test wrote a `crash`
@@ -52,6 +56,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 use crate::config::{EncoderSetting, OutputSettings};
 
 /// The script; `$dir` is its own folder.
@@ -60,6 +66,7 @@ dir=$(dirname "$0")
 case " $* " in
   *" -encoders "*)
     while [ -e "$dir/hold-probe" ]; do sleep 0.02; done
+    if [ -e "$dir/linger" ]; then sleep 60 & echo "$!" > "$dir/lingerer"; fi
     echo ' V....D libx264   libx264 H.264'; exit 0;;
   *" -h "*) exit 0;;
   *" -f lavfi "*) exit 0;;
@@ -134,7 +141,7 @@ impl FakeFfmpeg {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match Command::new(&script).arg("-encoders").output() {
+            match Command::new(&script).arg("-encoders").answer() {
                 Ok(out) if out.status.success() => break,
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
                 other => panic!("the stand-in ffmpeg does not run: {other:?}"),
@@ -223,6 +230,26 @@ impl FakeFfmpeg {
         }
     }
 
+    /// Makes the answer about the encoders leave a process behind that
+    /// keeps its output open for a minute.
+    pub(crate) fn linger(&self) {
+        std::fs::write(self.dir.join("linger"), b"").unwrap();
+    }
+
+    /// The id of the process that the answer about the encoders left
+    /// behind, once it has.
+    pub(crate) fn lingerer(&self) -> Option<u32> {
+        let pid = std::fs::read_to_string(self.dir.join("lingerer")).ok()?;
+        pid.trim().parse().ok()
+    }
+
+    /// Forgets the process that the answer about the encoders left
+    /// behind: for a test that has seen it gone. Its id may be another
+    /// program's from then on, which the clean-up must not signal.
+    pub(crate) fn lingerer_is_gone(&self) {
+        let _ = std::fs::remove_file(self.dir.join("lingerer"));
+    }
+
     /// Makes every later run take `seconds` to finish once its input has
     /// ended, as an ffmpeg flushing a long recording does.
     pub(crate) fn set_flush(&self, seconds: f32) {
@@ -256,7 +283,7 @@ impl FakeFfmpeg {
         Command::new("pgrep")
             .arg("-f")
             .arg(self.dir.join("ffmpeg"))
-            .output()
+            .answer()
             .is_ok_and(|out| out.status.success())
     }
 
@@ -310,7 +337,7 @@ impl FakeFfmpeg {
     pub(crate) fn release(&self) {
         let holder = self.dir.join("holder");
         if let Ok(pid) = std::fs::read_to_string(&holder) {
-            let _ = Command::new("kill").arg(pid.trim()).status();
+            let _ = Command::new("kill").arg(pid.trim()).finish();
             let _ = std::fs::remove_file(holder);
         }
     }
@@ -330,10 +357,14 @@ impl Drop for Released<'_> {
 }
 
 impl Drop for FakeFfmpeg {
-    /// Ends a process that still holds a run's stderr, and removes the
+    /// Ends a process that still holds a run's stderr, and one that an
+    /// answer left behind unless a test saw it gone, and removes the
     /// folder with everything the runs left in it.
     fn drop(&mut self) {
         self.release();
+        if let Some(pid) = self.lingerer() {
+            let _ = Command::new("kill").arg(pid.to_string()).finish();
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

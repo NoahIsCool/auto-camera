@@ -250,6 +250,8 @@ fn read_line(input: &mut impl BufRead, cap: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use ac_proc::Guarded;
+
     use super::*;
 
     /// The lines `drain` reports for `bytes`.
@@ -386,7 +388,7 @@ mod tests {
         cmd.args(["-c", "echo '[x @ 0x1] refused' >&2"])
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
+        let mut child = cmd.start().unwrap();
         let tail = Arc::new(StderrTail::new());
         forward(&mut child, &cmd, Some(tail.clone())).unwrap();
         assert!(child.wait().unwrap().success());
@@ -394,7 +396,7 @@ mod tests {
         assert_eq!(got.as_deref(), Some("refused"));
         // Without a stderr pipe the tail ends at once, empty.
         let mut quiet = Command::new("true");
-        let mut child = quiet.stderr(Stdio::null()).spawn().unwrap();
+        let mut child = quiet.stderr(Stdio::null()).start().unwrap();
         let tail = Arc::new(StderrTail::new());
         forward(&mut child, &quiet, Some(tail.clone())).unwrap();
         child.wait().unwrap();
@@ -409,13 +411,13 @@ mod tests {
         cmd.args(["-c", "echo oops >&2; echo again >&2"])
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
+        let mut child = cmd.start().unwrap();
         forward(&mut child, &cmd, None).unwrap();
         assert!(child.stderr.is_none(), "the drain owns the pipe");
         assert!(child.wait().unwrap().success());
         // Without a stderr pipe there is nothing to forward.
         let mut quiet = Command::new("true");
-        let mut child = quiet.stderr(Stdio::null()).spawn().unwrap();
+        let mut child = quiet.stderr(Stdio::null()).start().unwrap();
         forward(&mut child, &quiet, None).unwrap();
         child.wait().unwrap();
     }

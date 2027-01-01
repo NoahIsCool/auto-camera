@@ -37,9 +37,9 @@ use ac_core::SourceId;
 use ac_media::{MediaError, SourceInfo, VideoFrame};
 
 use crate::config::SourceConfig;
-use crate::ffmpeg::{command, output_size, video_args};
+use crate::ffmpeg::{command, not_started, output_size, video_args};
 use crate::frame_rate::FrameRate;
-use crate::probe::{FFMPEG_ENV, FfmpegTools, probe};
+use crate::probe::{FfmpegTools, probe};
 use crate::process::{Children, Spawned, read_full};
 use crate::segment::Segment;
 
@@ -216,12 +216,7 @@ impl ClipReader {
         let spawned = self
             .children
             .spawn(&mut command(&self.tools, &self.args))
-            .map_err(|e| {
-                MediaError::Open(format!(
-                    "cannot start {} (install ffmpeg or set {FFMPEG_ENV}): {e}",
-                    self.tools.ffmpeg.display()
-                ))
-            })?;
+            .map_err(|e| not_started(&self.tools, "", &e))?;
         // The registry is closed only when the reader is dropped.
         spawned.ok_or_else(|| MediaError::Open("the clip reader is closed".into()))
     }

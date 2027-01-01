@@ -65,6 +65,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
 use media::Receiver;
 
 /// The app built with these tests.
@@ -293,7 +294,7 @@ fn start_with(show: &Show, seconds: u32, ffmpeg: Option<&Path>) -> App {
     // From here on the machine's timer is watched for this show.
     timer::begin();
     let mut app = command(show, seconds, ffmpeg);
-    App(app.spawn().expect("the app starts"))
+    App(app.start().expect("the app starts"))
 }
 
 /// [`start`], the app leading a process group of its own, as a job that
@@ -304,7 +305,7 @@ fn start_as_a_job(show: &Show, seconds: u32) -> App {
     use std::os::unix::process::CommandExt;
     timer::begin();
     let mut app = command(show, seconds, None);
-    App(app.process_group(0).spawn().expect("the app starts"))
+    App(app.process_group(0).start().expect("the app starts"))
 }
 
 /// The command that runs the app headless on `show` for `seconds`, with
@@ -549,7 +550,7 @@ fn encoders_of(path: &Path) -> Vec<String> {
     // own command line names the path as well, so only ffmpeg counts.
     let out = Command::new("ps")
         .args(["-axo", "pid=,args="])
-        .output()
+        .answer()
         .expect("ps runs");
     let wanted = path.display().to_string();
     String::from_utf8_lossy(&out.stdout)
@@ -734,7 +735,7 @@ fn an_encoder_stops_mid_show(name: &str, signal: &str, first_end: (&str, &str), 
     assert_eq!(pids.len(), 1, "one ffmpeg records: {pids:?}");
     let sent = Command::new("kill")
         .args(["-s", signal, &pids[0]])
-        .status()
+        .finish()
         .expect("kill");
     assert!(sent.success());
     let (code, summary) = finish(app, Duration::from_secs(120));
@@ -833,7 +834,7 @@ fn a_signal_ends_the_show(name: &str, from_the_terminal: bool) {
     };
     let sent = Command::new("kill")
         .args(["-s", signal, "--", &to])
-        .status()
+        .finish()
         .unwrap();
     assert!(sent.success(), "kill -s {signal} -- {to}");
     let (code, summary) = finish(app, Duration::from_secs(60));

@@ -27,6 +27,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
+use ac_proc::Guarded;
+
 use super::*;
 
 /// Generous bound for something that is expected at once.
@@ -51,7 +53,7 @@ pub(super) fn stand_in(name: &str, encode: &str) -> (PathBuf, OutputConfig) {
     // A file just written can be "busy" for an instant (see `hung_drive`).
     let deadline = Instant::now() + SOON;
     loop {
-        match Command::new(&script).arg("-h").output() {
+        match Command::new(&script).arg("-h").answer() {
             Ok(out) if out.status.success() => break,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
             other => panic!("the stand-in ffmpeg does not run: {other:?}"),
@@ -82,7 +84,7 @@ struct Sleeper(String);
 
 impl Drop for Sleeper {
     fn drop(&mut self) {
-        let _ = Command::new("kill").arg(&self.0).status();
+        let _ = Command::new("kill").arg(&self.0).finish();
     }
 }
 

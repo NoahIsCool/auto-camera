@@ -11,6 +11,8 @@ use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
@@ -53,13 +55,13 @@ fn interrupted_by(signal: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .expect("the app starts");
     std::thread::sleep(Duration::from_millis(1500));
     let sent = Instant::now();
     let kill = Command::new("kill")
         .args([signal, &child.id().to_string()])
-        .status()
+        .finish()
         .expect("kill runs");
     assert!(kill.success(), "{signal}");
     let status = wait(&mut child, Duration::from_secs(20)).expect("the app exits");

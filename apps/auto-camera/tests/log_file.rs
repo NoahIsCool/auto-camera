@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ac_proc::Guarded;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
@@ -71,7 +73,7 @@ fn a_headless_run_leaves_a_log_that_says_what_ran() {
         ])
         .arg(&logs)
         .stdin(Stdio::null())
-        .output()
+        .answer()
         .expect("the app runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
@@ -153,7 +155,7 @@ fn what_the_app_prints_on_stderr_is_in_its_log_too() {
         ])
         .arg(&dir.0)
         .stdin(Stdio::null())
-        .output()
+        .answer()
         .expect("the app runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
@@ -199,7 +201,7 @@ fn two_apps_at_once_write_a_log_each() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .spawn()
+            .start()
             .expect("the app runs")
     };
     // Each holds its log from its start to its exit, a second or more.
@@ -250,7 +252,7 @@ fn a_show_logs_the_studio_file_it_lies_over() {
         .args(["--headless", "--seconds", "1", "--log-dir"])
         .arg(&logs)
         .stdin(Stdio::null())
-        .output()
+        .answer()
         .expect("the app runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");

@@ -15,6 +15,10 @@ use crate::config::OutputSettings;
 /// Ticks to the second in the tests that count them.
 const FPS: u32 = 30;
 
+/// Long enough for another test's start of a program on a busy machine.
+#[cfg(unix)]
+const AMPLE: Duration = Duration::from_secs(20);
+
 /// Settings whose ffmpeg does not exist, so a session fails to start.
 fn settings() -> OutputSettings {
     OutputSettings {
@@ -103,12 +107,16 @@ fn nothing_is_tried_again_where_there_is_nothing_to_start() {
 mod process {
     use std::path::{Path, PathBuf};
 
+    use ac_proc::Guarded;
+
     use super::*;
     use crate::output::tests::fake::FakeFfmpeg;
 
     /// A stand-in that runs `script` in `sh`.
     fn stand_in(script: &str) -> Caffeinate {
-        Caffeinate::command("/bin/sh", ["-c", script, "fake-caffeinate"])
+        // Other tests of this program start programs too, and a busy
+        // machine takes its time over each: these holds wait for them.
+        Caffeinate::command("/bin/sh", ["-c", script, "fake-caffeinate"]).waiting(AMPLE)
     }
 
     /// A stand-in that counts its runs in the file `runs`, exits with 7 in
@@ -165,7 +173,7 @@ mod process {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .finish()
             .is_ok_and(|s| s.success())
     }
 
@@ -173,7 +181,7 @@ mod process {
     fn kill(pid: u32) {
         let killed = std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])
-            .status()
+            .finish()
             .unwrap();
         assert!(killed.success(), "cannot kill {pid}");
     }
@@ -316,7 +324,7 @@ mod process {
         }
         // The waits stop at thirty seconds, and they end with the session.
         awake.failures = 40;
-        awake.lost("caffeinate exited again".into(), now);
+        awake.lost("caffeinate exited again".into(), now, false);
         assert_eq!(awake.due, Some(now + 30 * second));
         awake.check(false, now + 1);
         assert_eq!(awake.state(), KeepAwakeState::Idle);
@@ -374,12 +382,71 @@ mod process {
     }
 
     #[test]
+    fn a_hold_that_waited_for_another_start_is_not_tried_again_at_the_next_poll() {
+        // This stand-in waits a tenth of a second for its turn, as the
+        // system's `caffeinate` waits its twentieth.
+        let wait = Duration::from_millis(100);
+        let caffeinate = stand_in("exec sleep 60").waiting(wait);
+        let mut awake = SessionAwake::new(caffeinate, AwakeMode::System, FPS);
+        let second = u64::from(FPS);
+        // Another program's start is under way for as long as the closure
+        // runs: the hold waits its tenth of a second and is not taken.
+        // Every start of this test program waits as long. That is why
+        // each of its stand-ins waits twenty seconds for a turn
+        // (`stand_in`, `later`): one with the hold's own twentieth of a
+        // second would fail beside this test now and then.
+        let (busy, took) = ac_proc::alone("/opt/tools/slow starter", AMPLE, || {
+            let asked = Instant::now();
+            awake.hold(0);
+            (awake.state(), asked.elapsed())
+        })
+        .expect("the turn");
+        assert!(took >= wait, "it waited for its turn: {took:?}");
+        assert!(took < AMPLE / 2, "and no longer than it may: {took:?}");
+        let KeepAwakeState::NotHeld(why) = &busy else {
+            panic!("{busy:?}");
+        };
+        assert!(
+            why.contains(
+                "the start of another program (\"/opt/tools/slow starter\") has not finished"
+            ),
+            "{why}"
+        );
+        // No attempt at the next poll, which would only wait again: the
+        // next is due a second later. (The other start is over by now, so
+        // an attempt would take the hold and change the view.)
+        assert_eq!(awake.due, Some(second));
+        for now in [0, 1, second - 1] {
+            awake.check(true, now);
+            assert_eq!(awake.state(), busy, "at tick {now}");
+        }
+        // Then it is tried again, and taken once no start of another
+        // test's is in its way for a tenth of a second.
+        let mut now = second;
+        let deadline = Instant::now() + AMPLE;
+        loop {
+            awake.check(true, now);
+            assert_ne!(awake.state(), busy, "an attempt was made at tick {now}");
+            if matches!(awake.state(), KeepAwakeState::Held(_)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{:?}", awake.state());
+            // Past any wait between two attempts.
+            now += 60 * second;
+        }
+        let pid = holding(&awake);
+        awake.release();
+        assert!(!exists(pid), "{pid} is left behind");
+    }
+
+    #[test]
     fn a_caffeinate_that_cannot_start_is_tried_again_until_it_can() {
         // The program is a link that does not exist yet.
         let link =
             std::env::temp_dir().join(format!("ac-engine-awake-{}-later", std::process::id()));
         let _ = std::fs::remove_file(&link);
-        let later = Caffeinate::command(&link, ["-c", "exec sleep 60", "fake-caffeinate"]);
+        let later =
+            Caffeinate::command(&link, ["-c", "exec sleep 60", "fake-caffeinate"]).waiting(AMPLE);
         let mut awake = SessionAwake::new(later, AwakeMode::System, FPS);
         let cannot = |awake: &SessionAwake| matches!(awake.state(), KeepAwakeState::NotHeld(why) if why.contains("cannot start"));
         awake.hold(0);

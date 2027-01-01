@@ -15,6 +15,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Instant;
 
+use ac_proc::Guarded;
+
 use super::*;
 use crate::stream::StreamState;
 use crate::transport::SIZE_JOIN_LIMIT;
@@ -51,7 +53,7 @@ cat > /dev/null
 fn runnable(script: &Path) {
     let deadline = Instant::now() + SOON;
     loop {
-        match std::process::Command::new(script).arg("-h").output() {
+        match std::process::Command::new(script).arg("-h").answer() {
             Ok(out) if out.status.success() => return,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {}
             other => panic!("the stand-in ffmpeg does not run: {other:?}"),
