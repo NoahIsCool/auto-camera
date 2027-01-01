@@ -237,7 +237,7 @@ pub enum HostError {
         /// The limit it passed.
         max_age: Duration,
     },
-    /// The host was stopped ([`StopHandle::stop`]).
+    /// The host was stopped ([`StopHandle::stop`](super::StopHandle::stop)).
     #[error("the sidecar host was stopped")]
     Stopped,
 }
@@ -269,7 +269,7 @@ pub enum HostState {
         /// Earliest time a request may start a new process.
         retry_at: Option<Instant>,
     },
-    /// Stopped for good ([`StopHandle::stop`]).
+    /// Stopped for good ([`StopHandle::stop`](super::StopHandle::stop)).
     Stopped,
 }
 

@@ -117,6 +117,22 @@ one level down, and corrected before the merge:
 - Absurd numbers (a pace or a cap near the largest float) could leave a
   speed that is no number.
 
+**The rule as merged, on the stage clips** (the development Mac, replays of
+the three clips' detection logs). With both caps zero the traces are those
+of the camera before, byte for byte. With the defaults no crop picks up more
+than its cap between two ticks, on any axis of any clip: the most is
+1.000000000 of the cap over about 615,000 pairs of ticks, where without caps
+a pan picked up to 3.4 times as much and a zoom 4.2 times, and the first
+form 1.5 times. The program of every clip is the same as without caps, tick
+for tick. Boxes outside their crops: 36,706 shot-ticks without caps and
+36,778 with them (walk-on), 49,693 and 49,719 (sermon), 79,730 and 79,734
+(band). The pan's mean distance from its target: 0.0367 of the crop and
+0.0373, 0.0204 and 0.0205, 0.0230 and 0.0230. (`compare34.py` reads the
+walk-on clip's hardest slowing as 6.3 where it read 5.2. That is the reader:
+it counts slowing only when the next tick goes the same way or stands, and
+on a turn the capped camera stands for a tick where the other was already on
+its way back. The spring lost that speed in both.)
+
 Left out, and next:
 
 - **A cap on braking.** A camera that lets go of a pace brakes at the rate a
@@ -125,15 +141,31 @@ Left out, and next:
   change there is (99 % of the slowing under 2.9, 4.9 at most). Braking more
   gently needs room to stop in, which is the specification's look room
   (lead): the shot must be ahead of its subject first.
-- **A shortest hold at rest** (C.4: 0.5 to 1.0 s). On the stage clips many
-  rests between two moves are under a quarter of a second.
+- **A shortest hold at rest** (C.4: 0.5 to 1.0 s): measured, and not built.
+  On the three clips 192 of the 197 rests under a quarter of a second
+  between two moves of an axis are turn-rounds: a camera that follows a
+  small movement back the way it came, through a standstill of a tick or
+  two, with its target within a tenth of the crop nine times in ten. None is
+  at an edge of the picture, and five are pauses. A hold would act on the
+  pauses of a quarter of a second to a second, 47 in the fifteen minutes
+  over all shots, and it would hold back a camera whose subject walks off
+  (`rests36.py` in the handover folder).
+- **Easing to a wider framing when a subject is lost** (C.4: hold 1 to 2 s,
+  then widen): measured, and not built. Of the 216 times a shot lost its
+  subject on the three clips, 140 ended with the subject gone for good (in
+  the walk-on clip none of those within three seconds, and 70 of its 112
+  were microphones). A subject tracked again within three seconds was inside
+  the crop the shot had held, or inside one twice as wide, in 21 of 22
+  cases: holding is right for a short loss. One tracked again later was
+  further away than that in 28 of 49 cases in the walk-on clip: widening
+  would not have had them either. And no lost shot was on the program at any
+  tick, the director having left it. It is worth another look for an
+  operator who cuts by hand.
 - **Jerk.** An even start begins at its full rate.
 - `ac-eval`'s motion scorer holds both directions to 1,200 source pixels a
   second each second and needs a labelled clip. These cameras do not pass
   it: not their stops, and not their starts in a crop wider than an eighth
   of a 4K picture.
-- The replays of the three stage clips with the rule as merged (the numbers
-  above are the first form's).
 
 ## A window out of sight, 2027-01-01
 
@@ -395,6 +427,27 @@ clip two guitar subjects are still lost with a faint box on them three and
 four passes in a row; whether they were passed over or found by one look
 only, the readers do not say yet. Its microphones are as before: one-look
 things.
+
+**Subjects' lives, measured and left as they are** (`life37.py` in the
+handover folder, on replays of the three clips with the cameras of "How hard
+a camera starts"). The walk-on clip listed 60 subjects in its five minutes,
+36 of them microphones; the sermon clip 16 and the band clip 31. Two ideas
+were weighed, and neither is built. *Shots only for a subject that a second
+look has found* would spare the operator the tiles of one-look things, which
+are listed for about eight seconds each (three until their tracker is no
+longer believed, one more until they are lost, four until they are retired).
+But the person who walks on in the walk-on clip is found by few passes (a
+box in 160 of 1,197, above) and would have no shot until the second of them,
+and no subject that was listed for under five seconds had a shot on the
+program or the preview at any tick. *Taking what comes back at the place of
+a subject that ended for that subject* would join 14 of the 78 subjects that
+began after the first second of a clip (a first box that overlaps by 0.3 or
+more the last box of a subject of its prompt that ended in the minute
+before), none of them within five seconds of that end: most subjects begin
+where nothing of their prompt ended. The reader counts the time a subject is
+listed, lost time included, so it does not count the one-look things;
+`ends38.py` beside it sorts subjects by how they end, and has been tried on
+the demonstration stage only.
 
 ## The newest ffmpeg and the Mac checks, 2026-12-30
 
@@ -2818,6 +2871,9 @@ ORT_SKIP_DOWNLOAD=1 cargo clippy --locked --workspace --features auto-camera/onn
 cargo clippy --locked --target aarch64-apple-darwin --workspace --features auto-camera/coreaudio,ac-sources/coreaudio-hw --all-targets -- -D warnings
 AC_REQUIRE_FFMPEG=1 cargo test --locked --workspace
 cargo +1.92 check --locked --workspace --all-targets
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
+ORT_SKIP_DOWNLOAD=1 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items --features auto-camera/cuda
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items --target aarch64-apple-darwin --features auto-camera/coreaudio,ac-sources/coreaudio-hw,ac-sources/capture-hw
 python3 -B scripts/module_size.py
 python3 -B scripts/licence_manifest.py
 python3 -B -m unittest discover -s scripts -p "test_*.py"
@@ -2893,10 +2949,6 @@ decisions waiting on Noah remain listed below.
 
 - After a fresh source restart, pacer recovery can cut a late tick's audio,
   leaving it early by up to about 80 ms.
-- Strict rustdoc still fails on pre-existing links to private items in
-  ac-core prompt and ac-engine core/show; capture/inventory links were also
-  recorded in the original handoff. Public and private-item documentation
-  builds with warnings denied need cleanup.
 - Measure `-thread_type slice` throughput on the Mac's ffmpeg; the older
   ffmpeg 6.1 measurement showed a 4K throughput cost of about 20%.
 - Timestamp classification remains heuristic. Events inside the learned

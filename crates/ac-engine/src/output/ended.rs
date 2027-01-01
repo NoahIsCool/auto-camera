@@ -39,7 +39,7 @@
 //! around it are the engine's own and hold no secret, and the filter
 //! must not touch them: it hides a key wherever it occurs, and a key
 //! can be an everyday word. With `rtmp://host/live/status` a filter over
-//! the whole reason said that ffmpeg "exited with <redacted> 234".
+//! the whole reason said that ffmpeg "exited with `<redacted>` 234".
 //!
 //! # Invariants
 //!

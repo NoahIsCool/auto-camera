@@ -8,7 +8,7 @@ gates"); this page lists the layers beyond them.
 
 | Where | When | What |
 | --- | --- | --- |
-| GitHub Actions (`.github/workflows/ci.yml`) | every pull request and push to `main` | fmt, clippy (also for the Mac target), the workspace tests with ffmpeg and the window on an X server, the ONNX build, MSRV, module size, licences and advisories, Ruff, the release demo; the tests, the ONNX build and the demo on Linux and on macOS |
+| GitHub Actions (`.github/workflows/ci.yml`) | every pull request and push to `main` | fmt, clippy (also for the Mac target), the workspace tests with ffmpeg and the window on an X server, the ONNX build, MSRV, the documentation build with warnings denied, module size, licences and advisories, Ruff, the release demo; the tests, the ONNX build and the demo on Linux and on macOS |
 | The project's server (Linux, an NVIDIA GPU) | every new head of `main` and of each open pull request whose branch is in this repository, polled every 10 minutes | the manual gates of HANDOFF.md, plus the release demo, Ruff and cargo-deny |
 | The server, nightly at 02:00 its time | the head of `main` | the heavy tiers below: fuzzing, coverage, mutation runs, the soak, the detector on the GPU |
 | The development Mac | by hand | the window, CoreAudio, VideoToolbox, the footage measurements |
