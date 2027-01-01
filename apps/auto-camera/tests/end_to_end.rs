@@ -867,6 +867,49 @@ fn the_output_came_back(
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What the output's note quotes of ffmpeg's last errors, when `note` is
+/// the one for an ffmpeg that exited with 255 over a recording and a
+/// stream it had finished: nothing, or the errors after a colon. `None`
+/// for any other note.
+///
+/// What ffmpeg wrote is the machine's: nothing where the show went well,
+/// but on GitHub's virtual Macs every encode of the system's own encoder
+/// begins with a line about the machine's video driver, which a show of
+/// twenty seconds still has among its last errors when it ends.
+fn said_at_a_bad_exit(note: &str) -> Option<&str> {
+    let said = note
+        .strip_prefix(
+            "The recording is complete. As it finished, ffmpeg exited with exit status: 255",
+        )?
+        .strip_suffix(". The last moments of the stream may not have gone out.")?;
+    (said.is_empty() || said.starts_with(": ")).then_some(said)
+}
+
+#[test]
+fn a_bad_exits_note_is_read_with_and_without_words_of_ffmpegs() {
+    let note = |said: &str| {
+        format!(
+            "The recording is complete. As it finished, ffmpeg exited with exit status: \
+             255{said}. The last moments of the stream may not have gone out."
+        )
+    };
+    assert_eq!(said_at_a_bad_exit(&note("")), Some(""));
+    // As a virtual Mac of GitHub's had it.
+    let driver = ": IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver";
+    assert_eq!(said_at_a_bad_exit(&note(driver)), Some(driver));
+    // Another status, other words, a note cut short, no note.
+    assert_eq!(said_at_a_bad_exit(&note("").replace("255", "1")), None);
+    assert_eq!(said_at_a_bad_exit(&note(" and more")), None);
+    assert_eq!(said_at_a_bad_exit(&note("5")), None);
+    let whole = note("");
+    assert_eq!(said_at_a_bad_exit(&whole[..whole.len() - 1]), None);
+    assert_eq!(
+        said_at_a_bad_exit("The recording is complete. ffmpeg did not finish within 8 s."),
+        None
+    );
+    assert_eq!(said_at_a_bad_exit(""), None);
+}
+
 /// What `show` came to when its encoder took no notice of the signal,
 /// from the app's exit code and summary: a show like any other, whole
 /// and in sync in its one file and its one connection, but for what the
@@ -884,13 +927,14 @@ fn the_show_went_on(show: Show, (code, summary): (Option<i32>, serde_json::Value
     load.check_frames(output, "went on");
     assert_eq!(output["stream"]["outages"], 0, "{output}");
     // The signal was counted: ffmpeg's exit says so, and the output
-    // passes it on beside a recording that it read as complete.
+    // passes it on beside a recording that it read as complete. Most
+    // ffmpegs wrote no error on the way, and then none may be quoted.
     assert_eq!(output["exit_code"], 255, "{output}");
-    assert_eq!(
-        output["finish_note"],
-        "The recording is complete. As it finished, ffmpeg exited with exit status: 255. \
-         The last moments of the stream may not have gone out.",
-        "{output}"
+    let note = output["finish_note"].as_str().unwrap_or_default();
+    let said = said_at_a_bad_exit(note).unwrap_or_else(|| panic!("the note: {output}"));
+    assert!(
+        said.is_empty() || !output["last_error"].is_null(),
+        "{said:?} is quoted, and ffmpeg wrote no error: {output}"
     );
     let Show {
         dir,
