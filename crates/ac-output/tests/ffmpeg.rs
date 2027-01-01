@@ -508,10 +508,27 @@ fn a_missing_recording_folder_is_made_and_an_unusable_one_is_reported() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// How long the show goes on after ffmpeg was interrupted before it is
+/// ended: time enough for an ffmpeg that ends on the signal to have
+/// done so on a quiet machine, and all that one which takes no notice
+/// of it costs this test ([`interrupt_mid_recording`]).
+#[cfg(unix)]
+const HEARD: Duration = Duration::from_secs(3);
+
 /// Records noise to a scratch directory named `name`, also streaming to
 /// `rtmp_url` if there is one, interrupts ffmpeg once a megabyte is on
 /// the disk, and checks what the finish says of the recording. Returns
 /// the finish's error as the operator reads it.
+///
+/// Releases of ffmpeg differ in what the signal does. Most look for it
+/// between two frames: they finish their file and exit at once. Releases
+/// 7.0 to 7.1.1, and 8.0, look for it only where they read their
+/// terminal, which the app's ffmpeg is told not to (`-nostdin`): they go
+/// on for as long as the show does and finish their file when it ends.
+/// Both then exit with a failure's status, and the finish must say the
+/// same of both, so the show here goes on for [`HEARD`] at most and is
+/// ended whether ffmpeg is still there or not. An ffmpeg that went on
+/// must have recorded what it was given meanwhile.
 #[cfg(unix)]
 fn interrupt_mid_recording(name: &str, rtmp_url: Option<String>) -> String {
     let dir = common::scratch_dir(name);
@@ -535,14 +552,18 @@ fn interrupt_mid_recording(name: &str, rtmp_url: Option<String>) -> String {
         .finish()
         .unwrap();
     assert!(sent.success());
-    // ffmpeg looks for the signal between two frames, so the show goes
-    // on until it has exited; from then on it takes no more.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while enc.stats().ffmpeg_alive {
-        assert!(Instant::now() < deadline, "ffmpeg ignores the signal");
+    // The show goes on: until ffmpeg has exited, from when on it takes
+    // no more, or for as long as an ffmpeg that heard the signal needs.
+    let sent_at = (Instant::now(), feed.frames);
+    while enc.stats().ffmpeg_alive && sent_at.0.elapsed() < HEARD {
         if feed.push().is_err() {
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    let went_on = enc.stats().ffmpeg_alive;
+    let after = feed.frames - sent_at.1;
+    if went_on {
+        eprintln!("note: this ffmpeg took no notice of the signal; it ends with the show");
     }
     let err = enc.finish().unwrap_err();
     let text = err.to_string();
@@ -570,6 +591,16 @@ fn interrupt_mid_recording(name: &str, rtmp_url: Option<String>) -> String {
     assert_eq!(video["codec_name"], "h264");
     let frames = common::num(&video, "nb_read_frames");
     assert!(frames >= 30.0, "{frames} frames");
+    if went_on {
+        // Nothing of the show is missing, then: the frames from after
+        // the signal are in the file with those from before it.
+        assert!(after >= 30, "the show went on for {after} frames");
+        assert!(
+            frames >= stats.frames_written as f64 - 1.0,
+            "{frames} of the {} frames written, {after} pushed after the signal: {stats:?}",
+            stats.frames_written
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
     text
 }

@@ -1,6 +1,6 @@
 # Handoff (temporary)
 
-Updated 2026-12-31. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2027-01-01. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
@@ -380,14 +380,31 @@ run, on the code before this change as on it; once on GitHub's macOS
 runner). They stop well into an attempt now, when the fifo has overflowed
 and is thrown away as the attempt fails, and require that ffmpeg began no
 further attempt: 28 runs without a failure, on timers exact and coarse,
-beside busy loops, and with ffmpeg 6.1, 7.0 and 9.1. And
+beside busy loops, and with ffmpeg 6.1, 7.0 and 9.1.
+
+**An ffmpeg that takes no notice of a signal, 2027-01-01.** Run as the app
+runs it, without a keyboard, ffmpeg 7.0 to 7.1.1 and 8.0 act on a `SIGINT`
+or `SIGTERM` only once a second one has come (`fftools/ffmpeg.c`; 7.1.2 and
+8.0.1 put the look at the first back). The development Mac has such a one
+(7.1.1). The app sends ffmpeg no such signal, so nothing of the app's hangs
+on it, and someone's `killall ffmpeg` costs a show nothing there: it goes on
+in its one file, and at its end the output says that the recording is
+complete and that ffmpeg exited with 255. Two tests failed with such an
+ffmpeg, because they waited for it to end by itself:
 `an_interrupted_ffmpeg_exits_badly_over_a_recording_it_finished`
-(`ac-output/tests/ffmpeg.rs`) cannot pass with ffmpeg 7.0 to 8.0, which the
-development Mac has (7.1.1): run as the app runs it, without a keyboard,
-those releases act on a signal only once a second one has come
-(`fftools/ffmpeg.c`; 8.0.1 put the look at the first back). The app sends
-ffmpeg no such signal, so nothing of the app's hangs on it. The test is not
-changed here and is next, with a run of the suite against a 7.0.
+(`ac-output/tests/ffmpeg.rs`) and the show whose encoder is told to end
+(`apps/auto-camera/tests/end_to_end.rs`). Both take what the ffmpeg at hand
+does now and hold the app to the whole of either outcome, and a new one
+gives the app a stand-in that takes no notice (a shell around the real
+ffmpeg), so that this outcome is run on every machine. The other kind has no
+stand-in: an ffmpeg that takes no notice finishes its file only at the end
+of every input, and its sound comes on a connection of its own. An ffmpeg
+that ends when told to is therefore shown end to end only where the real one
+does (GitHub's machines today, with 6.1 and 9.1). The whole suite passes
+with a 7.0.2. That one was a statically linked build, which crashes as it
+opens an MPEG-TS file unless `GCONV_PATH=/nonexistent` is set
+(`docs/testing.md`): two tests of `ac-sources/tests/segment.rs` fail without
+it. What Homebrew or a Linux distribution installs is not of that kind.
 
 Left out, and next: an Apply in Sources or Settings starts the engine anew,
 and the output's last state, note and list are gone from the window with the

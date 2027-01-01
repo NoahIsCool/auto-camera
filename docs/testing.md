@@ -50,6 +50,17 @@ recording fail, 6.1 and 7.1 exit well without a word and 9.1 says so.
 its first fragment does not, and holds the app to one answer with either:
 that recording is not reported whole.
 
+They differ in what a signal does as well. Run as the app runs it
+(`-nostdin`), 7.0 to 7.1.1 and 8.0 take no notice of a first `SIGINT` or
+`SIGTERM` and record to the show's end; every other release finishes its
+file and exits. The tests that signal ffmpeg take what the one at hand
+does, and `apps/auto-camera/tests/end_to_end.rs` runs the first case on
+every machine with a stand-in.
+
+A statically linked ffmpeg on Linux can crash as it opens an MPEG-TS
+file, where its character-set conversion loads the system's modules. Put
+`GCONV_PATH=/nonexistent` before the command for such a build.
+
 GitHub's macOS machines end a sleep late: by about 18 ms going by the
 counts of an engine test there, by over 50 ms when they are busy (a loop
 that sleeps 20 ms came round four times in 300 ms), and at moments by
