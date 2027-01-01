@@ -117,6 +117,14 @@ fn a_wall_that_gives_way_is_followed_and_one_that_closes_in_is_waited_for() {
     assert!((s.value - (0.85 - 0.5 * left * left / 2.0)).abs() < 1e-12);
     assert!(s.value > 0.7);
     assert_eq!(s.velocity, 0.0);
+    // A wall that gave way within a step too short to tell its speed by
+    // (0.02 in 5e-324 s is past the largest number): the approach is the
+    // one to a wall that stands where it stands now.
+    let time = (2.0f64 * 0.1 / 0.5).sqrt();
+    let mut s = Spring::new(0.9, 0.45, f64::INFINITY);
+    room.ease((0.12, 0.88), &mut s, 0.78, 0.5, 5e-324);
+    assert!((s.value - 0.8).abs() < 1e-12, "{s:?}");
+    assert!((s.velocity - 0.5 * time).abs() < 1e-12, "{s:?}");
 }
 
 #[test]
@@ -325,6 +333,131 @@ fn the_goal_of_a_subject_not_seen_stays_with_a_spring_that_was_on_it() {
     axis.step(None, 0.02, 0.4, None, dt, &room);
     assert!(axis.spring.value > 0.5);
     assert_eq!(axis.goal, 0.5);
+}
+
+#[test]
+fn the_goal_of_a_subject_not_seen_stays_a_number_over_a_step_without_end() {
+    let room = Room::of_centre(0.1, 0.0);
+    let carry = Carry {
+        most: 1.0,
+        leap: 2.0,
+        slew: 4.0,
+        brake: 2.0,
+    };
+    for dt in [1e300, f64::MAX, f64::INFINITY] {
+        // On its way to where the subject was last seen, at their pace:
+        // over such a step nothing is carried any more, the goal stays
+        // where it was and the spring arrives on it.
+        let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
+        (axis.goal, axis.moving) = (0.6, true);
+        (axis.carried, axis.spring.velocity) = (0.5, 0.5);
+        axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+        assert_eq!(axis.carried, 0.0, "{dt:e}");
+        assert_eq!((axis.goal, axis.moving), (0.6, false), "{dt:e}");
+        assert_eq!(
+            (axis.spring.value, axis.spring.velocity),
+            (0.6, 0.0),
+            "{dt:e}"
+        );
+        // At rest, the same step moves nothing and leaves the goal.
+        let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
+        axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+        assert_eq!((axis.goal, axis.spring.value), (0.5, 0.5), "{dt:e}");
+    }
+    // A target that is no number is none: the step is the one of a
+    // subject not seen, to the last bit.
+    for none in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for moving in [true, false] {
+            let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
+            (axis.goal, axis.moving) = (0.6, moving);
+            (axis.carried, axis.spring.velocity) = (0.5, 0.5);
+            axis.pace.observe(0.5, 0.01, carry.leap);
+            axis.pace.observe(0.505, 0.01, carry.leap);
+            let mut unseen = axis;
+            axis.step(Some(none), 0.02, 0.4, Some(carry), 0.01, &room);
+            unseen.step(None, 0.02, 0.4, Some(carry), 0.01, &room);
+            assert_eq!(format!("{axis:?}"), format!("{unseen:?}"), "{none}");
+            assert!(axis.goal > 0.6 && axis.goal.is_finite(), "{none}");
+        }
+    }
+    // A step that is no time at all changes nothing, seen or not.
+    for dt in [0.0, -1.0, f64::NAN] {
+        for seen in [None, Some(0.7)] {
+            let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
+            (axis.goal, axis.moving) = (0.6, true);
+            (axis.carried, axis.spring.velocity) = (0.5, 0.5);
+            axis.step(seen, 0.02, 0.4, Some(carry), dt, &room);
+            assert_eq!((axis.spring.value, axis.spring.velocity), (0.5, 0.5));
+            assert_eq!(axis.carried, 0.5, "{dt} {seen:?}");
+            assert_eq!(axis.goal, seen.unwrap_or(0.6), "{dt} {seen:?}");
+        }
+    }
+}
+
+#[test]
+fn no_step_leaves_an_axis_a_number_that_is_none() {
+    // Steps no clock gives among ordinary ones, targets that walk, leap,
+    // go missing and are no number, springs that snap, walls that jump.
+    let odd = [
+        5e-324,
+        1e-300,
+        1e-12,
+        1e6,
+        1e300,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+        0.0,
+        -1.0,
+    ];
+    let none = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    let mut state = 71u64;
+    let (mut odd_steps, mut moved) = (0, 0);
+    for carries in [true, false] {
+        for _ in 0..60 {
+            let half_life = if next(&mut state) < 0.3 {
+                0.0
+            } else {
+                0.05 + next(&mut state)
+            };
+            let mut axis = Axis::new(0.5, half_life, 0.4, &Room::of_centre(0.25, 0.0));
+            let mut target = 0.5;
+            for i in 0..400 {
+                let dt = if next(&mut state) < 0.15 {
+                    odd_steps += 1;
+                    odd[(next(&mut state) * odd.len() as f64) as usize]
+                } else {
+                    0.005 + 0.05 * next(&mut state)
+                };
+                if next(&mut state) < 0.1 {
+                    target = next(&mut state);
+                }
+                let seen = match (next(&mut state) * 10.0) as u32 {
+                    0 | 1 => None,
+                    2 => Some(none[i % 3]),
+                    _ => Some(target),
+                };
+                let width = 0.1 + next(&mut state);
+                let carry = carries.then_some(Carry {
+                    most: width,
+                    leap: 2.0 * width,
+                    slew: 4.0 * width,
+                    brake: 2.0 * width,
+                });
+                let room = Room::of_centre(0.1 + 0.3 * next(&mut state), next(&mut state) - 0.5);
+                let was = axis.spring.value;
+                axis.step(seen, 0.1 * next(&mut state), 0.4 * width, carry, dt, &room);
+                let s = axis.spring;
+                let said = format!("{axis:?} after {dt:e} toward {seen:?}");
+                assert!(s.value.is_finite() && s.velocity.is_finite(), "{said}");
+                assert!(axis.carried.is_finite(), "{said}");
+                assert!(s.value >= room.lo && s.value <= room.hi, "{said}");
+                assert!(axis.goal.is_finite(), "{said}");
+                moved += usize::from(s.value != was);
+            }
+        }
+    }
+    assert!(odd_steps > 5000 && moved > 20_000, "{odd_steps} {moved}");
 }
 
 #[test]

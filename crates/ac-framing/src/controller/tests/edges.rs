@@ -225,6 +225,15 @@ fn a_new_framer_starts_inside_the_picture() {
     assert!((tall.center.y - 0.5).abs() < ROUNDING, "{tall:?}");
     assert!(overhang(tall, A, portrait) < ROUNDING, "{tall:?}");
     assert!((tall.rect(A, portrait).h - 1.0).abs() < ROUNDING);
+    // A crop that is none is given a place all the same: the widest crop
+    // for a width that is no positive number, an edge for a centre that
+    // is no number.
+    for width in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+        let wide = ShotFramer::new(config, at(0.3, 0.8, width), A, A).current();
+        assert_eq!(wide, at(0.5, 0.5, 1.0), "{width}");
+    }
+    let placed = ShotFramer::new(config, at(f64::NAN, f64::INFINITY, 0.5), A, A).current();
+    assert_eq!(placed, at(0.25, 0.75, 0.5));
 }
 
 #[test]
@@ -322,6 +331,112 @@ fn no_run_of_targets_takes_the_crop_outside_the_picture() {
                 assert!(out_by < ROUNDING, "{out_by} outside; {said}");
                 assert!(c.width > 0.0 && c.width <= widest + ROUNDING, "{said}");
                 assert_eq!(c, f.current(), "{said}");
+            }
+        }
+    }
+}
+
+/// Whether `c` is where a framer comes to rest on the target `t`: each
+/// centre within its dead zone, and half the zoom's for what a wall may
+/// keep it off, and the width within the zoom's.
+fn rests_on(c: Composition, t: Composition, config: &FramerConfig, ratio: f64) -> bool {
+    let zoom = config.dead_zone_zoom;
+    let across = (config.dead_zone_x + zoom / 2.0) * c.width;
+    let down = (config.dead_zone_y + zoom / 2.0) * c.width * ratio;
+    (c.center.x - t.center.x).abs() <= across + ROUNDING
+        && (c.center.y - t.center.y).abs() <= down + ROUNDING
+        && (c.width / t.width).ln().abs() <= (1.0 + zoom).ln() + ROUNDING
+}
+
+/// Crops that are none: a centre or a width that is no finite number,
+/// a width that is not positive.
+fn no_crops() -> [Composition; 6] {
+    [
+        at(f64::NAN, 0.5, 0.5),
+        at(0.5, f64::INFINITY, 0.5),
+        at(0.5, 0.5, 0.0),
+        at(0.5, 0.5, -0.5),
+        at(f64::NEG_INFINITY, f64::NAN, f64::INFINITY),
+        at(0.2, 0.8, f64::NAN),
+    ]
+}
+
+#[test]
+fn no_time_step_takes_the_crop_outside_the_picture_or_holds_the_camera_for_good() {
+    // Steps a float holds and no clock gives, and some that are no time.
+    let odd = [
+        5e-324,
+        1e-300,
+        1e-12,
+        1e6,
+        1e150,
+        1e300,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+        -1.0,
+        f64::NEG_INFINITY,
+    ];
+    let tunings = [
+        FramerConfig::default(),
+        // A camera that carries nothing of its subject's pace.
+        FramerConfig {
+            max_follow_speed: 0.0,
+            ..FramerConfig::default()
+        },
+    ];
+    let mut state = 2027;
+    for config in tunings {
+        for (src, out) in [(A, A), (4.0 / 3.0, A)] {
+            let widest = max_width(src, out);
+            let ratio = height_per_width(src, out);
+            let inside = |c: Composition, said: &str| {
+                let sound = c.center.x.is_finite() && c.center.y.is_finite();
+                assert!(sound && c.width > 0.0, "{said}: {c:?}");
+                assert!(c.width <= widest + ROUNDING, "{said}: {c:?}");
+                let out_by = overhang(c, src, out);
+                assert!(out_by < ROUNDING, "{said}: {out_by} outside, {c:?}");
+            };
+            for (i, (step, kind)) in odd
+                .iter()
+                .flat_map(|s| (0..3).map(move |kind| (*s, kind)))
+                .enumerate()
+            {
+                let said = format!("{src}:{out}, a step of {step:e}, kind {kind}");
+                // From a crop inside the picture, or from one that is none.
+                let start = match kind {
+                    2 => no_crops()[(i + 3) % 6],
+                    _ => any_crop_inside(&mut state, widest, ratio),
+                };
+                let mut f = ShotFramer::new(config, start, src, out);
+                inside(f.current(), &said);
+                // On its way somewhere, a third of a second in.
+                let first = any_crop_inside(&mut state, widest, ratio);
+                for _ in 0..20 {
+                    inside(f.step(Some(first), DT), &said);
+                }
+                // The odd step: toward a new target, with none in view,
+                // or toward one that is no crop, which an ordinary step is
+                // then shown as well.
+                let second = match kind {
+                    0 => Some(any_crop_inside(&mut state, widest, ratio)),
+                    1 => None,
+                    _ => Some(no_crops()[i % 6]),
+                };
+                inside(f.step(second, step), &said);
+                if kind == 2 {
+                    inside(f.step(second, DT), &said);
+                }
+                // Two ordinary minutes later the camera is where its
+                // target is, as after any other step.
+                let last = any_crop_inside(&mut state, widest, ratio);
+                for _ in 0..7200 {
+                    inside(f.step(Some(last), DT), &said);
+                }
+                let c = f.current();
+                assert!(rests_on(c, last, &config, ratio), "{said}: {c:?} {last:?}");
+                let still = f.step(Some(last), DT);
+                assert_eq!(still, c, "{said}");
             }
         }
     }

@@ -48,6 +48,25 @@
 //! The cap never pulls the value along (a pace that leaps does not make
 //! the value leap: only the spring's damping brings its speed to the
 //! goal's).
+//!
+//! # Steps and goals that are none
+//!
+//! The formulas above hold for every step, but a float does not hold
+//! every term of them: over a step of `1e308` seconds `j1 dt` is past the
+//! largest number while the decay has long been nothing, and nothing
+//! times that is no number at all. A spring that took such a result would
+//! keep it for good, since every later step starts from it. So a step
+//! whose result is no finite number is taken for what the formulas tend
+//! to as the step grows: the spring is at its goal, at the goal's pace.
+//! A step that is no time (nothing, less, or no number) and a goal or a
+//! pace that is no finite number move nothing: there is nowhere to go.
+//! A cap that is no speed (less than nothing, or no number) is no cap,
+//! and under a cap of nothing a value that is told no pace stays, however
+//! long the step.
+//!
+//! **Invariant.** A spring whose value and velocity are finite has a
+//! finite value and velocity after every step, whatever the step, the
+//! goal, the pace, its half-life and its cap are.
 
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +104,8 @@ impl Spring {
     /// goal that travels" in the module docs. With a `pace` of zero this
     /// is [`step`](Self::step), bit for bit.
     pub fn follow(&mut self, goal: f64, pace: f64, dt: f64) {
-        if dt <= 0.0 {
+        // No time, or nowhere to go; see "Steps and goals that are none".
+        if dt.is_nan() || dt <= 0.0 || !goal.is_finite() || !pace.is_finite() {
             return;
         }
         if self.half_life <= 0.0 {
@@ -97,11 +117,23 @@ impl Spring {
         let j0 = self.value - (goal - pace * dt);
         let j1 = (self.velocity - pace) + j0 * y;
         let decay = (-y * dt).exp();
-        let next = goal + decay * (j0 + j1 * dt);
-        let next_velocity = pace + decay * ((self.velocity - pace) - j1 * y * dt);
+        let mut next = goal + decay * (j0 + j1 * dt);
+        let mut next_velocity = pace + decay * ((self.velocity - pace) - j1 * y * dt);
+        if !(next.is_finite() && next_velocity.is_finite()) {
+            // A step that a float cannot hold the terms of: the spring is
+            // where such steps tend to.
+            (next, next_velocity) = (goal, pace);
+        }
 
-        let most = self.max_speed + pace.abs();
-        let max_step = most * dt;
+        // A cap that is no speed is none, and under one of nothing the
+        // value stays, also over a step without end.
+        let cap = if self.max_speed >= 0.0 {
+            self.max_speed
+        } else {
+            f64::INFINITY
+        };
+        let most = cap + pace.abs();
+        let max_step = if most > 0.0 { most * dt } else { 0.0 };
         let step = next - self.value;
         if step.abs() > max_step {
             self.value += max_step.copysign(step);
@@ -332,5 +364,140 @@ mod tests {
         assert!((s.value - 1.0).abs() < 0.5 * pull * dt * dt);
         assert!((s.value - 1.0).abs() < 0.1 * 5.0 * dt);
         assert!(s.velocity > 0.0 && s.velocity < pull * dt);
+    }
+
+    /// What a step, a goal, a pace, a half-life or a cap may be handed as:
+    /// ordinary numbers, the ends of what a float holds, and none.
+    const ANY: [f64; 14] = [
+        0.0,
+        5e-324,
+        1e-12,
+        1.0 / 30.0,
+        0.45,
+        1.0,
+        -1.0,
+        1e6,
+        1e150,
+        f64::MAX,
+        -f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+
+    #[test]
+    fn a_finite_spring_is_finite_after_any_step_whatsoever() {
+        let mut steps = 0;
+        for value in [0.0, 0.5, -1e6, 1e150, f64::MAX, -f64::MAX] {
+            for velocity in [0.0, -0.3, 1e6, f64::MAX, -f64::MAX] {
+                for (goal, pace) in ANY.iter().flat_map(|g| ANY.iter().map(move |p| (*g, *p))) {
+                    for (half_life, cap) in
+                        ANY.iter().flat_map(|h| ANY.iter().map(move |c| (*h, *c)))
+                    {
+                        for dt in ANY {
+                            let mut s = Spring {
+                                value,
+                                velocity,
+                                half_life,
+                                max_speed: cap,
+                            };
+                            s.follow(goal, pace, dt);
+                            assert!(
+                                s.value.is_finite() && s.velocity.is_finite(),
+                                "{s:?} from {value:e} at {velocity:e}, to {goal:e} at {pace:e}, in {dt:e}"
+                            );
+                            steps += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(steps, 6 * 5 * 14usize.pow(5));
+    }
+
+    #[test]
+    fn a_step_too_long_for_a_float_ends_on_the_goal_at_the_goals_pace() {
+        // 1e300 s is still computed; past it a term is no number.
+        for dt in [1e300, f64::MAX, f64::INFINITY] {
+            for cap in [f64::INFINITY, 0.4] {
+                for (velocity, pace) in [(0.0, 0.0), (-0.3, 0.0), (0.2, 0.5), (1e10, -0.5)] {
+                    let mut s = Spring::new(0.25, 0.45, cap);
+                    s.velocity = velocity;
+                    s.follow(0.75, pace, dt);
+                    assert_eq!(
+                        (s.value, s.velocity),
+                        (0.75, pace),
+                        "{dt:e}, cap {cap}, from {velocity}"
+                    );
+                }
+            }
+        }
+        // And a spring it took there goes on as any other.
+        let mut s = Spring::new(0.25, 0.45, 0.4);
+        s.step(0.75, f64::MAX);
+        let mut fresh = Spring::new(0.75, 0.45, 0.4);
+        for _ in 0..30 {
+            s.step(0.5, 1.0 / 30.0);
+            fresh.step(0.5, 1.0 / 30.0);
+        }
+        assert_eq!(s, fresh);
+        assert!(s.value < 0.7 && s.value > 0.5);
+    }
+
+    #[test]
+    fn no_time_and_no_place_to_go_move_nothing() {
+        let at = Spring {
+            value: 0.25,
+            velocity: -0.1,
+            half_life: 0.45,
+            max_speed: 0.4,
+        };
+        let snaps = Spring {
+            half_life: 0.0,
+            ..at
+        };
+        for spring in [at, snaps] {
+            for dt in [0.0, -0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
+                let mut s = spring;
+                s.follow(0.75, 0.2, dt);
+                assert_eq!(s, spring, "{dt}");
+            }
+            for none in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for dt in [1.0 / 30.0, f64::MAX, f64::INFINITY] {
+                    let mut s = spring;
+                    s.follow(none, 0.2, dt);
+                    assert_eq!(s, spring, "to {none} in {dt:e}");
+                    s.follow(0.75, none, dt);
+                    assert_eq!(s, spring, "at {none} in {dt:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cap_of_nothing_holds_the_value_and_one_that_is_no_speed_is_none() {
+        for dt in [1.0 / 30.0, 1.0, 1e300, f64::MAX, f64::INFINITY] {
+            let mut held = Spring::new(0.25, 0.45, 0.0);
+            held.velocity = 0.3;
+            held.step(0.75, dt);
+            assert_eq!((held.value, held.velocity), (0.25, 0.0), "{dt:e}");
+            let mut free = Spring::new(0.25, 0.45, f64::INFINITY);
+            free.step(0.75, dt);
+            assert!(free.value > 0.25, "{dt:e}");
+            for cap in [-0.4, f64::NEG_INFINITY, f64::NAN] {
+                let mut s = Spring::new(0.25, 0.45, cap);
+                s.step(0.75, dt);
+                assert_eq!(
+                    (s.value, s.velocity),
+                    (free.value, free.velocity),
+                    "{cap} {dt:e}"
+                );
+            }
+        }
+        // A pace carried is speed allowed on top of any cap, also on top
+        // of a cap of nothing.
+        let mut s = Spring::new(0.25, 0.45, 0.0);
+        s.follow(10.0, 0.5, 0.1);
+        assert!((s.value - 0.3).abs() < 1e-15 && s.velocity == 0.5, "{s:?}");
     }
 }

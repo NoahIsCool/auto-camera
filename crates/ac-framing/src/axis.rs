@@ -122,9 +122,10 @@
 //! * The goal of a moving axis that is shown a target is that target, and
 //!   the goal of an axis at rest that is shown one stays where it is. The
 //!   goal of an axis that is shown none and has a carry goes on by
-//!   `carried * dt` a step, and from the step on which the spring is on
-//!   it or has passed it, is where the spring is; with no carry it does
-//!   not move.
+//!   `carried * dt` a step (by nothing where that is no finite number: a
+//!   step without end, over which nothing is carried any more), and from
+//!   the step on which the spring is on it or has passed it, is where the
+//!   spring is; with no carry it does not move.
 //! * A step that an axis with a carry takes toward a wall, from `room`
 //!   short of where that wall stood, ends at least `brake * (T - dt)^2 /
 //!   2` short of where the wall stands now, `T = sqrt(2 * room / brake)`
@@ -133,6 +134,13 @@
 //!   that the axis stays where it was. Easing only holds a step back,
 //!   never turns it round, and does nothing to a step away from a wall.
 //! * After every step the spring is inside the room it was given.
+//! * No step leaves the axis a number that is none: in a room that holds
+//!   a finite number and closes at a finite speed, the spring's value and
+//!   speed, the goal and what is carried are finite after every step,
+//!   whatever the time step is (nothing, less, longer or shorter than a
+//!   float can work with, no number at all; [`crate::spring`], "Steps and
+//!   goals that are none"). A target that is no finite number is taken
+//!   for none: its frame is one on which the subject was not seen.
 
 use crate::pace::Pace;
 use crate::spring::Spring;
@@ -250,7 +258,12 @@ impl Room {
             spring.value = from;
             spring.velocity = 0.0;
         } else {
-            let wall_speed = (wall - wall_was) / dt;
+            // Over a step too short to tell a wall's speed by (what it
+            // moved, over that step, is past the largest number), the
+            // wall counts as one that stands.
+            let wall_speed = Some((wall - wall_was) / dt)
+                .filter(|speed| speed.is_finite())
+                .unwrap_or(0.0);
             spring.value = nearest;
             spring.velocity = toward * (brake * left + toward * wall_speed).max(0.0);
         }
@@ -322,8 +335,9 @@ impl Axis {
     /// keeps it in `room`. A moving axis comes to rest near its goal, or
     /// near the wall of `room` that keeps it from its goal. With a `carry`
     /// the moving axis also carries its target's pace, and comes to rest
-    /// only once that pace reads slow, and without a target it glides to
-    /// a stop and takes its goal along. See "Following" in the module docs.
+    /// only once that pace reads slow, and without a target (or with one
+    /// that is no finite number) it glides to a stop and takes its goal
+    /// along. See "Following" in the module docs.
     pub(crate) fn step(
         &mut self,
         target: Option<f64>,
@@ -333,6 +347,9 @@ impl Axis {
         dt: f64,
         room: &Room,
     ) {
+        // A target that is no number is none: the frame is one on which
+        // the subject was not seen.
+        let target = target.filter(|target| target.is_finite());
         // What the target's pace reads now, and how much of it is wanted.
         let (mut reading, mut wanted) = (0.0, 0.0);
         match target {
@@ -370,7 +387,12 @@ impl Axis {
         let before = from - self.goal;
         let unseen = carry.is_some() && target.is_none();
         if unseen && dt > 0.0 {
-            self.goal += self.carried * dt;
+            // Over a step without end the slew has left nothing to carry,
+            // and nothing times no end is no number: the goal then stays.
+            let travel = self.carried * dt;
+            if travel.is_finite() {
+                self.goal += travel;
+            }
         }
         self.spring.max_speed = max_speed;
         self.spring.follow(self.goal, self.carried, dt);
