@@ -9,7 +9,8 @@
 //! holds changes in [`unsaved`], the notice a frame ahead of the
 //! shutdown of a window that closes in [`closing`], the card such a
 //! window stays up on when its show's end needs a look in [`farewell`],
-//! and a muted program across a restart in [`muted`].
+//! a close request that reaches a window which is not drawn in
+//! [`unseen`], and a muted program across a restart in [`muted`].
 
 mod busy;
 mod closing;
@@ -22,6 +23,7 @@ mod stopped;
 mod trouble;
 mod unanswered;
 mod unsaved;
+mod unseen;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

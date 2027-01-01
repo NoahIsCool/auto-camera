@@ -71,10 +71,24 @@ until the session ends, and the window's log says when a session that
 was not held is held after all, once that hold has lasted five seconds.
 A headless run's own `caffeinate` is not replaced. The engine's output
 view (`keep_awake`) says whether a live session is held, by the engine's
-own `caffeinate` or by the headless run's, and if not, why. This does
-not stop App Nap from throttling a minimized window: that takes
-`LSAppNapIsDisabled` in an app bundle's `Info.plist`, and the repository
-builds no bundle yet.
+own `caffeinate` or by the headless run's, and if not, why. Keeping the
+Mac awake does not keep the app at its pace once its window is out of
+sight: that is the next section.
+
+## Keeping time out of sight
+
+macOS naps an app that shows nothing (App Nap): with its window
+minimized, covered by other windows, on another desktop or behind the
+lock screen, its timers fire late and it runs behind everything else.
+Measured on the development Mac with the window behind the lock screen,
+the app fell from its normal priority to the lowest within a minute and
+began 72 % of its ticks late; the same run without a window was late on
+none. So from its start to its end the app tells the system that it is
+doing what its user asked for and that its timers matter (an
+`NSProcessInfo` activity, `apps/auto-camera/src/nap.rs`), in the window
+and headless. With it the priority stayed normal for four minutes behind
+the lock screen. The activity does not keep the Mac awake: that stays
+with the section above, tied to program going out.
 
 ## Program loudness
 

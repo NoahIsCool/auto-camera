@@ -57,6 +57,25 @@
 //! window that loses the keyboard, which is where a release goes
 //! missing, has egui forget every key, so even that takes more.)
 //!
+//! # A window that is not seen
+//!
+//! eframe draws no frame for a window that is minimized or wholly covered
+//! by other windows: it runs the app's `logic` and leaves its `ui` out.
+//! A close request can still reach such a window: its quit key when
+//! something that floats above every window covers it, a taskbar's Close
+//! on systems that have one, a script. The console that would ask about
+//! it is not drawn, and a request that nobody holds back closes the
+//! window in that very pass: a show on air would end unasked. So the
+//! shell answers in `logic` what no frame will ([`Shell::unseen`]): a
+//! request that the close guard would ask about is held back, the window
+//! is brought up from where it was and to the front, and the guard's
+//! question is open in the first frame that is drawn. A request that the
+//! guard lets through (nothing on air, closing confirmed before, or a
+//! termination signal) closes the window as before, without a notice
+//! that nobody could see; the engine is shut down in order all the same,
+//! as for the ways out below. On an X server this is tried with a real
+//! window (`tests/x11_window.rs`).
+//!
 //! A termination signal takes the card away whenever it comes, and keeps
 //! it from coming up at all: whoever sent it expects the app to be gone.
 //! What the system ends without asking the window (the Dock's Quit on the
@@ -67,6 +86,9 @@
 //! # Invariants
 //!
 //! * The engine is shut down once.
+//! * A close request is never let through for want of a frame: what a
+//!   drawn window would be asked about, a window that is not seen is
+//!   asked about once it is.
 //! * A close request is held back in the one frame that paints the
 //!   closing notice, and after it only by a farewell card that has not
 //!   settled or that held another back less than [`BURST`] before;
@@ -188,6 +210,33 @@ impl Parting {
 }
 
 impl Shell {
+    /// Answers a close request that reached a window of which no frame
+    /// is drawn; see the module docs. Called in every pass, before the
+    /// frame when there is one: a window that is seen, or that nobody
+    /// asked to close, is left to its frame. One without a studio has
+    /// nothing to lose, and one that is leaving already has a close
+    /// guard that lets this request through as it let the one before.
+    pub(super) fn unseen(&mut self, ctx: &egui::Context) {
+        let (seen, asked) = ctx.input(|i| {
+            let window = i.viewport();
+            // As eframe reads it: a window that does not say is seen.
+            (window.visible().unwrap_or(true), window.close_requested())
+        });
+        if seen || !asked {
+            return;
+        }
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        if studio.app.holds_unseen_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // To where its question can be answered.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+    }
+
     /// Arranges the way out once the console has let a close request
     /// through in this frame (`passed`); see the module docs. The first
     /// such request is held back for this one frame, which paints the

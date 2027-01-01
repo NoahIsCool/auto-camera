@@ -700,6 +700,26 @@ fn without_live_output_or_after_a_signal_the_window_closes_at_once() {
 }
 
 #[test]
+fn a_close_request_that_no_frame_sees_is_decided_as_a_frame_decides_it() {
+    let new = || Console::new(&fixtures::config(), &snapshot());
+    // On air: held back, with the question open for the next frame.
+    let mut console = new();
+    assert_eq!(console.unseen_close(&on_air(), false), Verdict::KeepOpen);
+    assert_eq!(console.guard.question(), Some(Question::Close));
+    // With nothing on air it goes through, and so it does past the
+    // output of an engine that is down, which has nothing left to lose.
+    let mut console = new();
+    assert_eq!(console.unseen_close(&snapshot(), false), Verdict::Close);
+    let mut down = on_air();
+    down.running = false;
+    assert_eq!(console.unseen_close(&down, false), Verdict::Close);
+    assert_eq!(console.guard.question(), None);
+    // And after a termination signal, whatever is on air.
+    assert_eq!(console.unseen_close(&on_air(), true), Verdict::Close);
+    assert_eq!(console.guard.question(), None);
+}
+
+#[test]
 fn stop_asks_before_stopping_a_live_output() {
     let mut h = window(on_air());
     h.get_by_label("Stop").click();

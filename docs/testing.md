@@ -175,8 +175,13 @@ built app on a display: the demo studio in an X server of the test's own
 winit, the X11 event loop and the GL renderer are in the path. Digits
 stage tiles, Enter takes, Space cuts, a digit with Ctrl does nothing and
 Ctrl-Q quits; what the switcher did is read from `--trace`, never from the
-picture. Linux only. It skips itself without the tools unless
-`AC_REQUIRE_X11=1` is set, as CI sets it:
+picture. It is also the one in which eframe itself decides whether a
+frame is drawn: with the window moved off the screen, a close request as
+a window manager sends it (written to the X server by hand, since the
+releases' xdotool cannot) must not end a recording that a click on Start
+began, and must close a window with no show running. Linux only. It
+skips itself without the tools unless `AC_REQUIRE_X11=1` is set, as CI
+sets it:
 
 ```sh
 sudo apt-get install -y xvfb xdotool libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0

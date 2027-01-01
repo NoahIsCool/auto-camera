@@ -337,6 +337,17 @@ impl Console {
         pressed.inner.command
     }
 
+    /// Decides on a close request that reached a window of which no
+    /// frame is drawn (see the shell's way out): what [`Self::frame`]
+    /// decides from the same facts. A request that is held back leaves
+    /// the close guard's question open for the next frame that is drawn;
+    /// one that may go through is left to the window, which closes
+    /// without another frame.
+    pub fn unseen_close(&mut self, snap: &EngineSnapshot, quitting: bool) -> Verdict {
+        self.guard
+            .close_requested(close_guard::output_live(snap), quitting)
+    }
+
     /// Draws one frame of `snap` into `ui` and returns the commands the
     /// operator asked for. `raised` are the notices of the replies that
     /// arrived since the last frame, oldest first. `quitting` says a

@@ -12,13 +12,26 @@
 //! * with Ctrl held, a digit does nothing;
 //! * Ctrl-Q with no show running quits at once, with status 0.
 //!
+//! And they are the only ones in which eframe itself decides whether a
+//! frame is drawn. It draws none for a window that the server reports as
+//! wholly obscured, and a close request that reaches such a window is
+//! answered outside the frame (`ui/shell/leaving.rs`, "A window that is
+//! not seen"). So, with the window moved off the screen and the close
+//! request of a window manager sent to it ([`wire`]):
+//!
+//! * a recording that the Output card's Start began goes on, and the app
+//!   with it; back in sight, another request is held back as well;
+//! * with no show running the window closes, with status 0.
+//!
 //! What the switcher did is read from the app's `--trace` (one JSON line
-//! per tick), never from the picture.
+//! per tick), never from the picture; whether a recording goes on, from
+//! its file.
 //!
 //! Linux only, and skipped unless Xvfb and xdotool are found: on the
 //! `PATH`, or under `AC_XVFB_ROOT` (an unpacked `usr` folder with `bin/`
 //! and `lib/x86_64-linux-gnu/`, as on the server). `AC_REQUIRE_X11=1`
-//! makes their absence a failure.
+//! makes their absence a failure. The recording also needs ffmpeg, and
+//! `AC_REQUIRE_FFMPEG=1` makes its absence one.
 
 #![cfg(target_os = "linux")]
 
@@ -29,21 +42,41 @@ use std::time::{Duration, Instant};
 
 use ac_proc::Guarded;
 
+#[path = "x11_window/wire.rs"]
+mod wire;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
 /// The demo studio, from the repository root.
 const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/demo.toml");
 
+/// The recording's file, in a test's folder.
+const SHOW: &str = "show.mp4";
+
+/// The demo studio's line that names a recording, as it stands there:
+/// commented out.
+const NO_RECORDING: &str = "# record_path = \"recordings/demo.mp4\"";
+
 /// Writes the demo studio with the director off into `dir`: in Suggest
 /// mode it stages its own picks on preview, which would race the keys.
-fn studio(dir: &Path) -> PathBuf {
+/// With `record` the studio names a recording in `dir` ([`SHOW`]), which
+/// is what the Output card's Start then starts.
+fn studio(dir: &Path, record: bool) -> PathBuf {
     let text = std::fs::read_to_string(DEMO).expect("the demo studio");
     let text = text.replace("mode = \"suggest\"", "mode = \"off\"");
     assert!(
         text.contains("mode = \"off\""),
         "the demo's director mode moved"
     );
+    assert!(
+        text.contains(NO_RECORDING),
+        "the demo's recording line moved"
+    );
+    let text = match record {
+        true => text.replace(NO_RECORDING, &format!("record_path = {:?}", dir.join(SHOW))),
+        false => text,
+    };
     let path = dir.join("studio.toml");
     std::fs::write(&path, text).unwrap();
     path
@@ -208,6 +241,12 @@ impl Window {
     /// Opens the demo studio's window and waits until it is mapped and
     /// the engine has traced its first tick.
     fn open(tools: Tools, name: &str) -> Self {
+        Self::open_with(tools, name, false)
+    }
+
+    /// [`Self::open`], on a studio that names a recording when `record`
+    /// is set.
+    fn open_with(tools: Tools, name: &str, record: bool) -> Self {
         let display = Display::start(&tools);
         let dir = std::env::temp_dir().join(format!(
             "auto-camera-x11-{}-{name}-{}",
@@ -219,7 +258,7 @@ impl Window {
         let trace = dir.join("trace.jsonl");
         let app = Command::new(APP)
             .arg("--config")
-            .arg(studio(&dir))
+            .arg(studio(&dir, record))
             .arg("--trace")
             .arg(&trace)
             .arg("--log-dir")
@@ -347,6 +386,56 @@ impl Window {
         }
     }
 
+    /// Starts the recording that the studio names, as an operator does:
+    /// with a click on the Output card's Start. Returns its file once
+    /// that holds something.
+    ///
+    /// The card ends the side panel, so Start is the first thing that a
+    /// click meets on its way up the panel from the window's bottom;
+    /// where exactly is the layout's to say. The clicks therefore go up
+    /// in steps smaller than the button, and only until the file is
+    /// there; a sweep that a window not yet ready swallowed is made
+    /// again.
+    fn start_recording(&self) -> PathBuf {
+        let show = self.dir.join(SHOW);
+        for _sweep in 0..3 {
+            for y in (START_ABOVE..=START_BELOW).rev().step_by(START_STEP) {
+                let (x, y) = (START_X.to_string(), y.to_string());
+                self.xdotool(&["mousemove", "--window", &self.id, &x, &y, "click", "1"]);
+                let clicked = Instant::now();
+                while clicked.elapsed() < Duration::from_millis(1500) {
+                    if std::fs::metadata(&show).is_ok_and(|m| m.len() > 0) {
+                        return show;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        panic!(
+            "no click up the side panel started a recording{}",
+            self.said()
+        );
+    }
+
+    /// Asks the window to close as a window manager does for the close
+    /// button or a taskbar's Close ([`wire`]).
+    fn ask_to_close(&self) {
+        let id: u32 = self.id.parse().expect("a window id");
+        wire::Wire::connect(&self.display.name)
+            .and_then(|mut wire| wire.delete_window(id))
+            .unwrap_or_else(|e| panic!("no close request could be sent: {e}{}", self.said()));
+    }
+
+    /// Moves the window off the screen (`hidden`) or back onto it, and
+    /// waits for the window to have heard of it ([`SIGHT`]). Off the
+    /// screen the server reports it as wholly obscured, and eframe then
+    /// draws no frame of it.
+    fn out_of_sight(&self, hidden: bool) {
+        let at = if hidden { "3000" } else { "0" };
+        self.xdotool(&["windowmove", &self.id, at, at]);
+        std::thread::sleep(SIGHT);
+    }
+
     /// Waits up to `limit` for the app to exit.
     fn exit_within(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
         let deadline = Instant::now() + limit;
@@ -401,6 +490,108 @@ fn the_keyboard_shortcuts_switch_shots_on_a_real_display() {
     w.key("ctrl+2");
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(w.switcher().unwrap(), before, "Ctrl-2 changed the switcher");
+}
+
+/// Where the clicks that look for the Output card's Start go, in points
+/// from the window's left edge: inside the button, which begins at the
+/// card's left edge in a side panel that takes the window's last 360
+/// points of 1440.
+const START_X: u32 = 1144;
+
+/// The lowest of those clicks, from the window's top, in a window 900
+/// high.
+const START_BELOW: usize = 888;
+
+/// The highest of them: the card's fields are above.
+const START_ABOVE: usize = 660;
+
+/// The step between two of them, smaller than the button is high.
+const START_STEP: usize = 12;
+
+/// How long a window is given to hear that it went out of sight or came
+/// back, and to draw its last or first frame.
+const SIGHT: Duration = Duration::from_secs(2);
+
+/// True when ffmpeg runs. When it does not and `AC_REQUIRE_FFMPEG` is
+/// set, panics instead of letting the caller skip.
+fn ffmpeg() -> bool {
+    let found = Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .finish()
+        .is_ok_and(|s| s.success());
+    let required = std::env::var_os("AC_REQUIRE_FFMPEG").is_some_and(|v| !v.is_empty() && v != "0");
+    assert!(
+        found || !required,
+        "ffmpeg is not installed, and AC_REQUIRE_FFMPEG says it must be"
+    );
+    if !found {
+        eprintln!("skipped: ffmpeg is not installed");
+    }
+    found
+}
+
+/// The size of the recording `show`.
+fn size(show: &Path) -> u64 {
+    std::fs::metadata(show).map_or(0, |m| m.len())
+}
+
+#[test]
+fn a_close_request_out_of_sight_does_not_end_a_recording() {
+    let Some(tools) = tools() else { return };
+    if !ffmpeg() {
+        return;
+    }
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut w = Window::open_with(tools, "unseen", true);
+    let show = w.start_recording();
+    w.out_of_sight(true);
+    w.ask_to_close();
+    // An app that let the request through is gone within this wait: it
+    // ends in order, which takes a recording of seconds a second or two.
+    let gone = w.exit_within(Duration::from_secs(6));
+    assert!(
+        gone.is_none(),
+        "a close request out of sight ended the show: {gone:?}{}",
+        w.said()
+    );
+    // Back in sight the question is the console's own, and open: another
+    // request is held back too.
+    w.out_of_sight(false);
+    let before = size(&show);
+    w.ask_to_close();
+    let gone = w.exit_within(Duration::from_secs(4));
+    assert!(
+        gone.is_none(),
+        "the window closed on a second request, in sight: {gone:?}{}",
+        w.said()
+    );
+    // And the show went on all the while: the recording still grows.
+    let deadline = Instant::now() + WAIT;
+    while size(&show) <= before {
+        assert!(
+            Instant::now() < deadline,
+            "the recording stopped at {before} bytes{}",
+            w.said()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_close_request_out_of_sight_closes_a_window_with_no_show_running() {
+    let Some(tools) = tools() else { return };
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut w = Window::open(tools, "unseen-idle");
+    w.out_of_sight(true);
+    w.ask_to_close();
+    let status = w.exit_within(WAIT);
+    assert!(
+        status.is_some_and(|s| s.success()),
+        "the window did not close cleanly: {status:?}{}",
+        w.said()
+    );
 }
 
 #[test]

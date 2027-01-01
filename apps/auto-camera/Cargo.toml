@@ -59,6 +59,11 @@ rfd = { version = "0.18", default-features = false }
 # Already in the tree as eframe's windowing, in the same version; no
 # feature of its own is asked for.
 winit = { version = "0.30", default-features = false }
+# The app tells macOS that it runs a live program, so that it is not napped
+# while its window is covered or the screen is locked (src/nap.rs):
+# `NSProcessInfo`'s activity, a safe call in this crate. Already in the tree
+# as rfd's, in the same version; only the class is asked for on top.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
 [dev-dependencies]
 ac-eval.workspace = true

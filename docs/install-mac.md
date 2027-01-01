@@ -148,8 +148,9 @@ grant it in System Settings, Privacy & Security:
 - Keep the Mac from sleeping during a show: Auto Camera holds it awake
   while program goes out (see
   [Staying awake while live](operations.md#staying-awake-while-live)).
-  Do not minimize the window during a show: App Nap can throttle a
-  minimized window, and there is no app bundle yet to turn that off.
+  The window may be minimized or covered during a show, and the screen
+  locked: Auto Camera asks macOS not to slow it down out of sight (see
+  [Keeping time out of sight](operations.md#keeping-time-out-of-sight)).
 
 ## Updating
 

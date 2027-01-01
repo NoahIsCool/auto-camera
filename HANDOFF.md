@@ -5,6 +5,99 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## A window out of sight, 2027-01-01
+
+**The fault.** macOS naps an app that shows nothing (App Nap): once its
+window is minimized, covered by other windows, on another desktop or behind
+the lock screen, its timers fire late and its threads run behind everything
+else. Measured on the development Mac with the demo studio at 30 ticks a
+second for four minutes: without a window (`--headless`) 7,202 ticks, none
+late and none skipped; with its window behind the lock screen the process
+fell from priority 46 to 4 between 30 and 60 s and stayed there until the
+screen was unlocked, and 5,216 of 7,209 ticks began late (72 %; late is more
+than half a frame after a tick was due), 4 were skipped, and the longest row
+of late ticks was 64. A show whose operator locks the screen, or puts a
+browser over the window, stopped keeping time. The guides said not to
+minimize the window and named an app bundle's `LSAppNapIsDisabled` as the
+cure, which the repository does not build.
+
+**What is built.** The app tells the system what it is doing, which is the
+system's own way out of App Nap and needs no bundle: an `NSProcessInfo`
+activity (`apps/auto-camera/src/nap.rs`), begun in `main` before the engine
+starts, in the window and headless, and kept until the process ends. It asks
+for what a user's own request is given (no App Nap, no sudden or automatic
+termination) with timers as precise as the system has them, and it allows
+idle system sleep: keeping the Mac awake stays with the output
+(`ac-output/src/keep_awake.rs`), so a window left open overnight with
+nothing on air lets the Mac sleep as before. The call is a safe one of
+`objc2-foundation`, which is in the tree already as the file dialog's, in
+the same version; elsewhere than on macOS the hold is nothing.
+
+Looking at what eframe does with a window that is not seen showed a second
+fault. It draws no frame for a window that is minimized or wholly covered:
+it runs the app's `logic` and leaves its `ui` out. A close request that
+reached such a window (a taskbar's Close on systems that have one, a script,
+the quit key under something that floats above every window) closed it in
+that very pass, since the console that asks about a live output is part of
+the frame: a show on air ended unasked. The shell now answers in `logic`
+what no frame will (`Shell::unseen`, `ui/shell/leaving.rs`): a request that
+the close guard would ask about is held back, the window is brought up and
+to the front, and the question is open in the first frame that is drawn. A
+request that the guard lets through (nothing on air, closing confirmed
+before, a termination signal) closes the window as before.
+
+**Measured with it.** On the development Mac, behind the lock screen for
+four minutes (locked at each of nine readings), the process kept priority 46
+throughout. How many ticks are late with it is not known: during that run
+the machine's load was 22 to 60 from other work, and the app without the
+change was late on 80 % of its ticks in its first half minute at priority 46
+under the same load, so the run's own count (45 % late) says nothing about
+App Nap. A run on a quiet machine is still owed.
+
+**Tried in a real window.** On an X server (Xvfb, no window manager), with a
+recording running that a click on Start began, the window was moved off the
+screen and sent the close request of a window manager. The app as it was
+ended with status 0, and the show with it; with the change it kept
+recording, and in sight both ask. That is now two tests
+(`apps/auto-camera/tests/x11_window.rs`; the request is written to the
+server by hand, `x11_window/wire.rs`, since the xdotool of the Linux
+releases has no command for it).
+
+**Tests.** `nap`: one everywhere, five on a Mac, which the hosted Mac job
+runs: the system lists an activity of the kind that keeps it awake as this
+process's, under the reason given (so the call reaches the system); the
+app's kind, and the app's own hold, are on no list of what keeps the system
+awake; and the options asked for are the ones above, bit for bit. The
+window: eight (`ui/shell/tests/unseen.rs`), each a pass as eframe makes it
+for a window that it does not draw, and one of the console's: held back
+while the output is live, minimized or covered, and the question is there in
+the next frame drawn; nothing is asked of a window in sight or of one that
+does not say whether it is; a request goes through with nothing on air, past
+the output of an engine that is down, after a termination signal, once
+closing was confirmed, and in a window without a studio. And the two with a
+real window. 18 faults planted by hand in the window's part each fail a
+test; four of them, planted again, fail the tests with a real window.
+
+**Limits.**
+
+- That `main` keeps the hold for the whole run is read, not tested: an
+  activity that allows idle sleep is on no list a program can read, and its
+  effect shows only in how the system schedules the process, which is what
+  was measured by hand.
+
+- The real window of the tests is one on X11. On a Mac the same rule stands
+  on a reading of eframe 0.35 and winit (a window that is minimized or that
+  the system reports as wholly covered is not drawn); no close request was
+  sent to a hidden window there.
+
+- A close request that goes through out of sight closes the window without
+  the closing notice and without the card that says how the output ended:
+  that is in the log. What the system ends without asking the window (the
+  Dock's Quit, logging out) is as before.
+
+- While the window is not drawn the app writes no notes of the watchdog or
+  of keeping awake to the log: both are written from the frame.
+
 ## Faint boxes keep a found subject, 2027-01-01
 
 **Why.** Read tick by tick (`stand16.py` on the replays of the stage
@@ -612,40 +705,39 @@ flashes where 8 were wanted. As before, a quiet run is asked for all but the
 flashes at a file's two ends: a fault that cost a show one flash would pass.
 
 Left out, and next: a show that could not be saved as the window closed is
-in the log only. A close request that reaches a window which draws
-no frame (minimized, or hidden on some systems) is not asked about and gets
-no card: eframe then runs only `App::logic`, where the close guard could
-hold it back. The window's process exits with status 0 whatever the farewell
-says. A Stop that finds its ffmpeg gone already reads "finished" with a note
-that begins "As it finished", as if the Stop had ended it; the list beside
-it says the file stops where the output stopped. A file listed as one that
-could not be checked is gone when it later proves empty, and while a session
-runs whose recording was given up, its file reads "stopped during the show"
-although it may hold nothing. A file whose end is read less than a poll of
-the log's watcher (250 ms) before the operator's next Start has no line in
-the log. A part that left no file and of which no loss was told while it ran
-has its log line without the name that the line of its start gave. A restart
-without its recording that is given no frame stays on the list all the same.
-A stream alone whose ffmpeg is killed during an outage still fails its
-session. The finish's limit of 8 s is short for a stop in the first seconds
-of an outage (ffmpeg follows its first failed attempt with a second at once,
-ten seconds in all): that kill costs only the note, since the recording is
-finished first. After a second Ctrl-C nobody finishes or kills ffmpeg: it
-ends by itself when its inputs close (1.5 s as measured, recording
-complete); one stuck on a drive stays. And on a drive that reports a failed
-write only when the file is closed (some network shares) a recording can end
-with its index and still have lost data: neither ffmpeg nor the check waits
-for that. The keep-awake hold is still a start on the engine thread: its
-wait for a turn is a twentieth of a second at most, but the start itself and
-the kill that ends a hold have no limit of their own there; a thread of its
-own for the hold would take both away. A headless run whose own hold could
-not be taken says so at its start and never takes it back, though the engine
-goes on trying for each session: only the window has the notes that say when
-a session is held after all. That a tool left a program running is concluded
-from when its pipe ended; a look at the pipe itself, whether anyone still
-holds it, would make it a fact. A quit while a file on a disk that stopped
-answering is probed waits for the probe's limit, since nothing ends a probe
-early. And the test of a source whose frames stop
+in the log only. (A close request that reaches a window which draws no frame
+was not asked about when this was written; it is now, see "A window out of
+sight" above.) The window's process exits with status 0 whatever the
+farewell says. A Stop that finds its ffmpeg gone already reads "finished"
+with a note that begins "As it finished", as if the Stop had ended it; the
+list beside it says the file stops where the output stopped. A file listed
+as one that could not be checked is gone when it later proves empty, and
+while a session runs whose recording was given up, its file reads "stopped
+during the show" although it may hold nothing. A file whose end is read less
+than a poll of the log's watcher (250 ms) before the operator's next Start
+has no line in the log. A part that left no file and of which no loss was
+told while it ran has its log line without the name that the line of its
+start gave. A restart without its recording that is given no frame stays on
+the list all the same. A stream alone whose ffmpeg is killed during an
+outage still fails its session. The finish's limit of 8 s is short for a
+stop in the first seconds of an outage (ffmpeg follows its first failed
+attempt with a second at once, ten seconds in all): that kill costs only the
+note, since the recording is finished first. After a second Ctrl-C nobody
+finishes or kills ffmpeg: it ends by itself when its inputs close (1.5 s as
+measured, recording complete); one stuck on a drive stays. And on a drive
+that reports a failed write only when the file is closed (some network
+shares) a recording can end with its index and still have lost data: neither
+ffmpeg nor the check waits for that. The keep-awake hold is still a start on
+the engine thread: its wait for a turn is a twentieth of a second at most,
+but the start itself and the kill that ends a hold have no limit of their
+own there; a thread of its own for the hold would take both away. A headless
+run whose own hold could not be taken says so at its start and never takes
+it back, though the engine goes on trying for each session: only the window
+has the notes that say when a session is held after all. That a tool left a
+program running is concluded from when its pipe ended; a look at the pipe
+itself, whether anyone still holds it, would make it a fact. A quit while a
+file on a disk that stopped answering is probed waits for the probe's limit,
+since nothing ends a probe early. And the test of a source whose frames stop
 (`ac-engine/tests/alignment.rs`) waits for five of its clip's sixty frames
 to be shown, which a machine with six times as many busy loops as processors
 did not manage in 1 run of 30; it says what the source showed when that
