@@ -495,3 +495,40 @@ fn a_wall_stops_only_what_crosses_it_and_at_its_own_speed() {
     assert_eq!(confined(zoom, spring(0.0, 1.0)), (0.5f64.ln(), 0.0));
     assert_eq!(confined(zoom, spring(-40.0, -1.0)), (-40.0, -1.0));
 }
+
+#[test]
+fn a_crop_that_grows_against_the_top_moves_down_at_the_speed_its_edge_needs() {
+    // An upright output from a wide source: the crop is 3.16 times as high
+    // as it is wide in source units, so its top and bottom walls close in
+    // that much faster than its sides as it widens.
+    let out = 9.0 / 16.0;
+    let ratio = height_per_width(A, out);
+    assert!(ratio > 3.0, "{ratio}");
+    // It starts on the top wall and is asked to widen, still aimed at the
+    // top: the wall pushes its centre down.
+    let start = at(0.5, 0.05 * ratio, 0.1);
+    let mut f = ShotFramer::new(FramerConfig::default(), start, A, out);
+    let target = at(0.5, 0.0, 0.2);
+    for frame in 0..30 {
+        let c = f.step(Some(target), DT);
+        assert!(overhang(c, A, out) <= ROUNDING, "frame {frame}: {c:?}");
+        let widening = f.log_w.spring.velocity;
+        if widening <= 0.0 {
+            continue;
+        }
+        // The centre is on the wall, travelling as fast as half the crop's
+        // height grows: no slower (the crop would leave the picture on the
+        // next frame) and no faster (nothing else moves it down).
+        let half_height_grows = c.width / 2.0 * widening * ratio;
+        assert!(
+            (c.center.y - c.width * ratio / 2.0).abs() <= ROUNDING,
+            "frame {frame}: {c:?}"
+        );
+        assert!(
+            (f.y.spring.velocity - half_height_grows).abs() <= 1e-9,
+            "frame {frame}: {} against {half_height_grows}",
+            f.y.spring.velocity
+        );
+    }
+    assert!(f.log_w.spring.velocity > 0.0, "the crop never widened");
+}

@@ -500,4 +500,19 @@ mod tests {
         s.follow(10.0, 0.5, 0.1);
         assert!((s.value - 0.3).abs() < 1e-15 && s.velocity == 0.5, "{s:?}");
     }
+
+    #[test]
+    fn reset_puts_a_moving_spring_at_rest_where_it_is_told() {
+        let mut s = Spring::new(0.0, 0.4, 2.0);
+        for _ in 0..10 {
+            s.step(1.0, 1.0 / 60.0);
+        }
+        assert!(s.value > 0.0 && s.velocity > 0.0, "{s:?}");
+        s.reset(0.7);
+        // At rest there, and the same spring otherwise.
+        assert_eq!(s, Spring::new(0.7, 0.4, 2.0));
+        // At rest on its goal it stays.
+        s.step(0.7, 1.0 / 60.0);
+        assert_eq!((s.value, s.velocity), (0.7, 0.0));
+    }
 }

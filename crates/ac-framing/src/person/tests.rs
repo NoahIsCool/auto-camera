@@ -403,3 +403,40 @@ fn the_memory_seeds_smooths_and_only_rises_on_truncated_boxes() {
     let average = (0.1 * head + 100.0 * 0.6 / HEADS_PER_BODY) / 100.1;
     assert!((all - average).abs() < 1e-12, "{all} vs {average}");
 }
+
+#[test]
+fn a_box_with_no_width_looks_truncated_however_tall() {
+    // Clear of the top and the bottom, and as far from squat as a box can
+    // be: still nobody, so nothing to measure a head on.
+    let line = Rect::new(0.5, 0.3, 0.0, 0.4);
+    assert!(looks_truncated(&line, HD));
+    assert_eq!(head_height(&line, HD), None);
+    assert!(looks_truncated(&Rect::new(0.5, 0.3, -0.1, 0.4), HD));
+    // The same box with a width is a whole person.
+    assert!(!looks_truncated(&Rect::new(0.5, 0.3, 0.1, 0.4), HD));
+}
+
+#[test]
+fn a_head_or_a_box_that_is_no_number_falls_back_to_the_fill_rule_exactly() {
+    let p = preset(ShotSize::Close);
+    let whole = half_frame_person();
+    let fill = compose(&whole, &p, HD, HD);
+    // A usable box with a head that is none: the fill rule's crop, not a
+    // crop sized on no number.
+    for head in [f64::NAN, f64::INFINITY, 0.0, -0.1] {
+        assert_eq!(
+            compose_person(&whole, head, &p, HD, HD),
+            fill,
+            "head {head}"
+        );
+    }
+    // The person rule itself gives another crop here, so the above tells
+    // the two apart.
+    assert_ne!(compose_person(&whole, 0.06, &p, HD, HD), fill);
+    // A usable head with a box that is none: the fill rule again.
+    let none = Rect::new(0.4, f64::NAN, 0.1, 0.5);
+    assert_eq!(
+        compose_person(&none, 0.06, &p, HD, HD),
+        compose(&none, &p, HD, HD)
+    );
+}
