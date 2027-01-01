@@ -16,6 +16,7 @@ mod closing;
 mod farewell;
 mod live;
 mod muted;
+mod recalled;
 mod saved_show;
 mod stopped;
 mod trouble;

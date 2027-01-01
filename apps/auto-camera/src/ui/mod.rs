@@ -45,11 +45,12 @@
 //! restarts the engine on what either changed, with what the operator had
 //! built in the window carried over (and with a notice painted a frame
 //! ahead, since the window does not answer while the engines change
-//! over). So nothing an operator has to choose
-//! needs the studio file opened in an editor. A studio that does not load
-//! or does not start opens the window all the same, on a card that says
-//! why and offers those two forms, a fresh studio, or another try, so a
-//! broken studio is repaired where a working one is changed.
+//! over). How the output ended before such a restart is carried over as
+//! well, until the next Start ([`recall`]). So nothing an operator has to
+//! choose needs the studio file opened in an editor. A studio that does
+//! not load or does not start opens the window all the same, on a card
+//! that says why and offers those two forms, a fresh studio, or another
+//! try, so a broken studio is repaired where a working one is changed.
 //!
 //! eframe runs with the OpenGL (glow) renderer and, on Linux, X11 (Wayland
 //! sessions use XWayland); both load their system libraries at run time.
@@ -97,6 +98,7 @@ mod output_form;
 mod panels;
 mod picker;
 mod query_form;
+mod recall;
 mod recordings;
 mod save;
 mod settings;

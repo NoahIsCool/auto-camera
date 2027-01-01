@@ -45,7 +45,9 @@ given with `--config`), changing only what they are about and keeping the
 rest of it, comments included. Applying restarts the studio, so both are
 off while the output is live; the prompts you added, the director's mode,
 the transition and what you typed in the Output panel are carried over the
-restart. The window says "Restarting the studio…" and does not answer for
+restart. So is what the Output panel says of a show that has ended (how it
+ended, its recording files and its numbers), until you press Start again.
+The window says "Restarting the studio…" and does not answer for
 the few seconds that takes (cameras and the detector are opened again). If
 the changed studio does not start, the file is put back and the
 studio runs on as it was. The demo studio (`--demo`) is not changed from

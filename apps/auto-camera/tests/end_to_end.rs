@@ -56,6 +56,15 @@
 //! can cost ([`Load::slop`]): a few milliseconds on a quiet machine,
 //! whose worst sleep of a show ends 0.4 to 3 ms late.
 //!
+//! The same two measures say how many of the clip's flashes a file must
+//! hold ([`Load::flashes`]). A flash is three frames long. A machine that
+//! keeps time shows every one of them; one whose sleeps end a frame and a
+//! half late can hand out all three pictures of a flash between two looks
+//! of the engine, and then the flash was never on program: GitHub's Mac
+//! runner did that to three flashes of ten in one show, and sleeps 100 ms
+//! late (`scripts/coarse_timer.py 100`) to one or two in four shows of
+//! nine.
+//!
 //! Never a real ingest: the receiver is an ffmpeg on a loopback port this
 //! test chose. The tests need ffmpeg and ffprobe and skip without them
 //! unless `AC_REQUIRE_FFMPEG` is set. They run one at a time (each is a
@@ -190,6 +199,34 @@ impl Load {
     fn drift_limit(&self) -> Option<f64> {
         let kept_time = !self.starved() && self.slips() == 0.0;
         kept_time.then(|| 1000.0 / FPS + ONSET_ERROR_MS + 2.0 * self.timer_late_ms)
+    }
+
+    /// How many of the `whole` flashes that fall within a file it must
+    /// hold: all of them on a machine that kept time, and fewer only by
+    /// what this run measured.
+    ///
+    /// A flash is on view from when the source hands out its first
+    /// picture until it hands out the first one after it: its three
+    /// frames, less how late the first came. The engine takes the
+    /// source's newest picture in every tick (and between ticks as often
+    /// as its own sleeps let it), and ticks that start on time, at most
+    /// half a frame late, are at most a frame and a half apart. So while
+    /// this machine's sleeps end less than a frame and a half late, a
+    /// flash is on view for longer than two looks can be apart, and one
+    /// that no look saw fell in a gap that a tick started late, or
+    /// skipped, made: no more flashes are missing than ticks were late.
+    /// With sleeps a frame and a half late or more, a flash can pass
+    /// between two looks that were both on time, as often as the machine
+    /// likes: the file must then hold one, so that the sound is still
+    /// measured against a picture.
+    fn flashes(&self, whole: usize) -> usize {
+        let frame = 1000.0 / FPS;
+        let on_view = f64::from(media::FLASH_FRAMES) * frame - self.timer_late_ms;
+        if on_view <= 1.5 * frame {
+            return 1;
+        }
+        let late = usize::try_from(self.late_ticks).unwrap_or(usize::MAX);
+        whole.saturating_sub(late).max(1)
     }
 
     /// Checks the encoder's frame counts in the summary's `output`: no
@@ -442,13 +479,15 @@ fn check_file_at(path: &Path, min_s: f64, delay_ms: f64, load: &Load) -> Measure
         .filter(|&t| t >= first)
         .collect();
     let offsets = media::av_offsets_ms(&flashes, &beeps);
-    // A flash every two seconds: all but the partial ones at the ends.
-    let wanted = ((span / media::PERIOD_S).floor() as usize)
+    // A flash every two seconds: all but the partial ones at the ends,
+    // as far as this machine could show them.
+    let whole = ((span / media::PERIOD_S).floor() as usize)
         .saturating_sub(1)
         .max(1);
+    let wanted = load.flashes(whole);
     assert!(
         offsets.len() >= wanted,
-        "{name}: {} beeps matched to flashes, wanted {wanted} (flashes {flashes:?}, beeps {beeps:?})",
+        "{name}: {} beeps matched to flashes, wanted {wanted} ({load:?}; flashes {flashes:?}, beeps {beeps:?})",
         offsets.len()
     );
     let (early, late) = load.window();
@@ -570,6 +609,33 @@ fn encoders_of(path: &Path) -> Vec<String> {
             (program.ends_with("ffmpeg") && args.contains(&wanted)).then(|| pid.to_owned())
         })
         .collect()
+}
+
+/// The flashes a file must hold: every whole one from a machine that
+/// kept time, one fewer for each tick run late or skipped but never none,
+/// and one alone once sleeps end so late that a flash can pass between
+/// two looks that were on time. (No show runs here.)
+#[test]
+fn the_flashes_a_file_must_hold_follow_what_the_run_measured() {
+    let load = |late_ticks, timer_late_ms| Load {
+        late_ticks,
+        frames_dropped: 0,
+        timer_late_ms,
+    };
+    for quiet in [0.0, 1.5, 16.0, 49.0] {
+        assert_eq!(load(0, quiet).flashes(9), 9, "sleeps {quiet} ms late");
+    }
+    assert_eq!(load(1, 1.5).flashes(9), 8);
+    assert_eq!(load(3, 20.0).flashes(9), 6);
+    for many in [8, 9, 10, 474, u64::MAX] {
+        assert_eq!(load(many, 1.5).flashes(9), 1, "{many} ticks late");
+    }
+    for coarse in [51.0, 70.2, 100.3, 133.5, f64::INFINITY] {
+        assert_eq!(load(0, coarse).flashes(9), 1, "sleeps {coarse} ms late");
+    }
+    // Never none: the sound is measured against a picture.
+    assert_eq!(load(0, 1.5).flashes(1), 1);
+    assert_eq!(load(0, 1.5).flashes(0), 1);
 }
 
 #[test]

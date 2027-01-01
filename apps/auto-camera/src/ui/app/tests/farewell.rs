@@ -13,14 +13,14 @@ use crate::ui::farewell::witness::READ_AFTER;
 use crate::ui::farewell::{OPEN, UNKNOWN};
 
 /// [`small_studio`], recording with the software encoder.
-fn recording_studio() -> StudioConfig {
+pub(super) fn recording_studio() -> StudioConfig {
     let mut config = small_studio();
     config.output.encoder = ac_engine::EncoderSetting::Libx264;
     config
 }
 
 /// Whether the tests that record can run: they take ffmpeg.
-fn can_record() -> bool {
+pub(super) fn can_record() -> bool {
     let can = have("ffmpeg") && have("ffprobe");
     if !can {
         eprintln!("skipped: ffmpeg is not installed");
@@ -29,7 +29,7 @@ fn can_record() -> bool {
 }
 
 /// Starts a recording to `path` and waits until it runs.
-fn record(handle: &EngineHandle, path: &Path) {
+pub(super) fn record(handle: &EngineHandle, path: &Path) {
     let start = EngineCommand::StartOutput {
         rtmp_url: None,
         record_path: Some(path.to_owned()),
@@ -43,7 +43,7 @@ fn record(handle: &EngineHandle, path: &Path) {
 }
 
 /// Draws one frame of `app`.
-fn draw(app: &mut OperatorApp, ctx: &egui::Context) {
+pub(super) fn draw(app: &mut OperatorApp, ctx: &egui::Context) {
     let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.frame(ui));
 }
 
@@ -73,7 +73,7 @@ fn collected(app: &mut OperatorApp) -> Rc<RefCell<Vec<String>>> {
 }
 
 /// Makes `app` put what it says on stderr alone into the list returned.
-fn heard(app: &mut OperatorApp) -> Rc<RefCell<Vec<String>>> {
+pub(super) fn heard(app: &mut OperatorApp) -> Rc<RefCell<Vec<String>>> {
     let lines = Rc::new(RefCell::new(Vec::<String>::new()));
     let sink = lines.clone();
     app.stderr = Box::new(move |line| sink.borrow_mut().push(line.to_owned()));

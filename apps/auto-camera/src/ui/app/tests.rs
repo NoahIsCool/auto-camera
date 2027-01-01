@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 mod farewell;
+mod recall;
 
 /// Runs frames until every posted command was answered, then fails with
 /// the notice if the last answer was an error (a refused command fails

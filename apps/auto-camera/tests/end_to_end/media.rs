@@ -30,7 +30,7 @@ pub const PERIOD_S: f64 = 2.0;
 const CLIP_FPS: u32 = 30;
 
 /// Frames a flash lasts.
-const FLASH_FRAMES: u32 = 3;
+pub const FLASH_FRAMES: u32 = 3;
 
 /// True when `tool -version` runs. When it does not and `AC_REQUIRE_FFMPEG`
 /// is set (CI), panics instead of letting the caller skip.
