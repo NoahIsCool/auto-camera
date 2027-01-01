@@ -649,6 +649,43 @@ the sermon and the band, and within a fortieth on the clip of people
 walking on, whose subjects sit on the picture's edges (a trace does not
 hold the zoom's speed, which a camera on an edge is given).
 
+**A time step that is no time, 2027-01-01.** The framer promises that its
+crop lies inside the picture after every step, and said so "for every finite
+time step". That was not true of all of them. Over a step of more than about
+1e300 seconds one term of the spring's closed form is past the largest
+number while its decay has long been nothing, nothing times that is no
+number, and a spring that took the result kept it: a crop without a
+position, for good, since every later step starts from it. A step of
+infinity, or one that is itself no number, did the same, and under a speed
+cap below nothing the value moved by the cap's size on every step, past a
+goal that was nearer. No show could meet this: the engine's clock is a
+`Duration`, the longest step it can make is 1.8e19 seconds, and the spring
+is sound far beyond that. It was a fault of the crate's promise, found by
+asking the promise for what it says.
+
+Now (`spring.rs`, "Steps and goals that are none"; `axis.rs`;
+`controller.rs`) a step whose result is no finite number ends on the goal at
+the goal's pace, which is what the formulas tend to as the step grows; a
+step that is no time and a goal or pace that is no number move nothing; a
+cap that is no speed is no cap; the goal of a subject not seen stays a
+number over a step without end; a wall that moved within a step too short to
+tell its speed by counts as one that stands; a target that is no number is a
+frame without a target; and a new framer is given a place by any crop (the
+widest for a width that is none). The promise now reads: for every time step
+and every crop. Ordinary steps are the ones they were: ten million random
+steps of the spring, with and without a pace, a cap and a half-life, gave
+the same bits as the code before.
+
+Tests: every combination of fourteen kinds of number (ordinary, the ends of
+what a float holds, infinities, none) for the goal, the pace, the step, the
+half-life and the cap, from thirty finite springs, 16 million steps that
+must each leave a finite spring; the named cases; an axis walked through
+48,000 steps of which one in seven is odd, with targets that are no number,
+springs that snap and walls that jump; and the whole framer through eleven
+odd steps, seen, unseen and shown a crop that is none, each followed by two
+ordinary minutes that must end at rest on the target. Twenty-six faults
+planted by hand in the change each fail a test.
+
 ## The director's choice of shots, 2026-12-25
 
 On stage footage the director on Auto showed things that stand still (a

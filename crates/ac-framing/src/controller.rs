@@ -26,8 +26,8 @@
 //!   and stops once the error is below a quarter of that band. Small sway gives
 //!   a static shot, and the camera does not twitch at the band's edge.
 //! * **Springs.** Centre x, centre y and log-width each follow their goal with
-//!   a [`Spring`]. Zoom works in log space so zooming in and out by the same
-//!   ratio feels equally fast.
+//!   a [`Spring`](crate::spring::Spring). Zoom works in log space so zooming
+//!   in and out by the same ratio feels equally fast.
 //! * **Following.** A spring alone trails whoever walks, by two thirds of
 //!   a second of their walk, and loses whoever walks faster than it may
 //!   pan. So a centre that moves also carries its subject's pace, read
@@ -110,10 +110,17 @@
 //! **Invariant.** After [`ShotFramer::new`] and after every
 //! [`ShotFramer::step`], the rectangle of [`ShotFramer::current`] for the
 //! framer's own aspect ratios lies inside the source picture (to within
-//! rounding in the last bit). This holds for every finite time step and
-//! every crop with a finite centre and a positive, finite width given to
-//! `new` or `step`, inside the picture or not; [`mod@crate::compose`] makes
-//! no other kind.
+//! rounding in the last bit). This holds for every time step, also one
+//! that no clock gives (nothing, less than nothing, longer than a float
+//! can work with, no number at all: [`crate::spring`], "Steps and goals
+//! that are none"), and for every crop given to `new` or `step`, inside
+//! the picture or not. [`mod@crate::compose`] makes only crops with a
+//! finite centre and a positive, finite width; of any other, `new` takes
+//! what it can place, and `step` takes each centre that is no finite
+//! number, and a width that is no positive and finite one, for a frame on
+//! which that axis was shown no target. Nor does any of these hold the
+//! camera for good: after it the shot goes to its targets as after any
+//! other step.
 //!
 //! The walls act on the springs, not on a copy of the crop handed out. A
 //! crop clamped only on its way out would leave its springs outside the
@@ -258,7 +265,10 @@ pub struct ShotFramer {
 impl ShotFramer {
     /// A framer resting at `initial`, moved inside the source picture if it
     /// is not (narrowed to the widest crop the picture holds, then shifted);
-    /// see "Picture edges" in the module docs.
+    /// see "Picture edges" in the module docs. A crop that is none is given
+    /// a place all the same: the widest crop for a width that is no
+    /// positive number, an edge of the picture for a centre that is no
+    /// number.
     pub fn new(
         config: FramerConfig,
         initial: Composition,
@@ -266,7 +276,13 @@ impl ShotFramer {
         output_aspect: f64,
     ) -> Self {
         let widest = max_width(source_aspect, output_aspect);
-        let width = initial.width.min(widest);
+        // A crop with no width (nothing, less, or no number) has no place
+        // in the picture: the framer then starts on the widest crop.
+        let width = if initial.width > 0.0 {
+            initial.width.min(widest)
+        } else {
+            widest
+        };
         let half_w = width / 2.0;
         let half_h = half_w * height_per_width(source_aspect, output_aspect);
         let across = Room::of_centre(half_w, 0.0);
