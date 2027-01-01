@@ -81,6 +81,68 @@ fn steps(seconds: f64, hz: f64) -> Vec<f64> {
     out
 }
 
+/// An even start by itself, which every hold is measured against: how far
+/// it gets and how fast it travels then, on both sides of the place where
+/// it reaches its most. (A hold asks for the end speed again against the
+/// speed the axis had, so only a step longer than a second shows a wrong
+/// one there; here it is read where it is made.)
+#[test]
+fn an_even_start_gets_as_far_and_as_fast_as_its_arithmetic_says() {
+    let same = |got: (f64, f64), far: f64, speed: f64| {
+        assert!((got.0 - far).abs() < 1e-12, "{got:?}, not {far} far");
+        assert!((got.1 - speed).abs() < 1e-12, "{got:?}, not {speed} fast");
+    };
+    // From rest, a tenth of a second at half a unit a second, each second:
+    // a speed of 0.05, and half of that on average over the tenth.
+    same(reach(0.0, 0.5, 10.0, 0.1), 0.0025, 0.05);
+    // From a speed of its own.
+    same(reach(1.0, 0.5, 10.0, 0.1), 0.1025, 1.05);
+    // Over a step of four seconds, and of a quarter of one.
+    same(reach(0.0, 2.5, 100.0, 4.0), 20.0, 10.0);
+    same(reach(0.0, 2.5, 100.0, 0.25), 0.078_125, 0.625);
+    // From a speed the other way it stands until that is lost (0.04 s
+    // here), and sets off over what is left of the step.
+    same(reach(-0.02, 0.5, 10.0, 0.1), 0.0009, 0.03);
+    // One that is not lost within the step leaves it standing.
+    same(reach(-1.0, 0.5, 10.0, 0.1), 0.0, 0.0);
+    // Getting to its most within the step (after 0.04 s here), it travels
+    // at that from there on.
+    same(reach(0.0, 0.5, 0.02, 0.1), 0.0004 + 0.0012, 0.02);
+    // And after standing first: 0.04 s lost, 0.04 s to its most, 0.12 s
+    // at it.
+    same(reach(-0.02, 0.5, 0.02, 0.2), 0.0004 + 0.0024, 0.02);
+    // Where it gets there as the step ends, both accounts say the same.
+    same(reach(0.0, 0.5, 0.05, 0.1), 0.0025, 0.05);
+    // A most without end is never reached.
+    same(reach(0.25, 2.0, f64::INFINITY, 0.5), 0.375, 1.25);
+    // Numbers at which the start does not count as there within the step
+    // and the speed it picked up rounds to a hair past its most: the
+    // speed is the most, to the last bit.
+    for (pickup, most, dt) in [
+        (
+            0.841_362_077_270_363_2,
+            0.028_045_402_575_678_77,
+            1.0 / 30.0,
+        ),
+        (
+            4.557_907_974_003_442_5,
+            0.075_965_132_900_057_37,
+            1.0 / 60.0,
+        ),
+        (
+            1.383_286_930_224_750_8,
+            0.057_636_955_426_031_276,
+            1.0 / 24.0,
+        ),
+    ] {
+        assert!(
+            (most - 0.0) / pickup >= dt && pickup * dt > most,
+            "{pickup}"
+        );
+        assert_eq!(reach(0.0, pickup, most, dt).1, most);
+    }
+}
+
 #[test]
 fn a_hard_pull_from_rest_is_an_even_start_at_any_frame_rate() {
     // The spring would go a whole unit every step; the axis picks up 1.5 a

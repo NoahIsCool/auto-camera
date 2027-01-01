@@ -44,6 +44,7 @@ path = "../media/rehearsal.mp4"
 loop_playback = true
 max_width = 1280
 audio = true
+# ignore = [{ x = 0.0, y = 0.8, w = 1.0, h = 0.2 }]  # see "Areas to ignore"
 
 [[queries]]
 name = "Speaker"
@@ -133,6 +134,32 @@ ffmpeg killed or crashed) is reopened the same way. If it is the
 Only a source setting no retry can fix (a synthetic pattern that cannot be
 made, a `max_width` below 2, a capture request no camera could deliver)
 stops the start.
+
+### Areas to ignore
+
+A camera that looks at a stage also sees the audience, a screen that
+repeats the speaker, a photo on the backdrop. A source leaves such things
+out with `ignore`: up to 8 rectangles of its picture, each with `x` and
+`y` (its top left corner), `w` and `h` as fractions of the picture.
+
+```toml
+[[sources]]
+id = "cam-1"
+kind = "capture"
+unique_id = "0x14200000046d085e"
+ignore = [
+  { x = 0.0, y = 0.8, w = 1.0, h = 0.2 },    # the audience: the lower fifth
+  { x = 0.62, y = 0.05, w = 0.3, h = 0.3 },  # the screen
+]
+```
+
+A box that the detector returns with four fifths or more of its area
+inside the rectangles makes no subject and speaks for none. A face on the
+screen goes; a speaker who stands in front of the screen stays, being
+taller than it. Under each prompt the window says how many boxes of the
+newest pass lay there ("no matches · 2 in an ignored area"), and the
+headless summary has the same count (`ignored`) and the source's list.
+The rectangles are the camera's, so a show file does not carry them.
 
 ### Program audio
 

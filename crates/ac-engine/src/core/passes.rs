@@ -14,7 +14,14 @@
 //! source (a later pass that found nothing reads "no matches", it does not
 //! add to the earlier count), and it is counted before the subject store
 //! sees the boxes, so aliasing, admission and the store's capacity cannot
-//! change what the operator is told the detector found. Stale and failed
+//! change what the operator is told the detector found. Before either,
+//! the boxes that lie in an area the source ignores are taken out
+//! ([`ac_core::IgnoredAreas`], spec M6), the found ones and the faint:
+//! the feedback counts them apart
+//! ([`MatchView::ignored`](crate::snapshot::MatchView::ignored)) and the
+//! store never sees them, so nothing is admitted, matched, glimpsed or
+//! vouched for there. The areas are the source's as they are when the
+//! pass is applied, not as they were when it was asked for. Stale and failed
 //! answers change no feedback; they only become the source's newest
 //! [`PassOutcome`].
 //!
@@ -109,6 +116,17 @@ impl EngineCore {
         // came back) starts when this tick's scheduling finds passes
         // wanted.
         d.stats.waiting_since = d.stats.waiting_since.map(|_| now);
+        // What lies in an area the source ignores is none of what the
+        // pass found: it is counted for the operator, and goes no further.
+        let ignored = &s.ignored;
+        let (detections, left_out): (Vec<_>, Vec<_>) = detections
+            .into_iter()
+            .partition(|det| !ignored.ignores(&det.bbox));
+        let faint: Vec<_> = r
+            .faint
+            .into_iter()
+            .filter(|det| !ignored.ignores(&det.bbox))
+            .collect();
         let floor = s.vision.store().config().min_score;
         for id in r.queries.iter().filter(|id| live.contains(id)) {
             let mut feedback = MatchView {
@@ -119,6 +137,7 @@ impl EngineCore {
                 best: None,
                 kept: 0,
                 floor,
+                ignored: left_out.iter().filter(|det| &det.query == id).count(),
             };
             for det in detections.iter().filter(|det| &det.query == id) {
                 feedback.count += 1;
@@ -128,7 +147,7 @@ impl EngineCore {
             d.matches.insert(id.clone(), feedback);
         }
         s.vision
-            .on_seen(&r.frame, s.frame.as_ref(), &detections, &r.faint, &live);
+            .on_seen(&r.frame, s.frame.as_ref(), &detections, &faint, &live);
     }
 
     /// Issues discovery requests for sources that are due and not

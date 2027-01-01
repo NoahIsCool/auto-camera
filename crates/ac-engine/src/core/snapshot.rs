@@ -129,6 +129,7 @@ impl EngineCore {
                 presentation: s.presentation,
                 available: s.available(now),
                 subjects: s.vision.store().len(),
+                ignore: s.ignored.rects().to_vec(),
                 discovery_enabled: s.discovery.enabled,
                 discovery: s.discovery.stats.clone(),
                 vision: s.vision.stats(),

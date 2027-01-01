@@ -264,6 +264,7 @@ impl StudioConfig {
         Self {
             schema: SCHEMA_VERSION,
             sources: vec![SourceEntry {
+                ignore: Vec::new(),
                 id: id.into(),
                 name: None,
                 input,
@@ -396,6 +397,9 @@ impl StudioConfig {
             // a mistake no retry can mend is caught here instead.
             for p in sources::input_problems(&s.input) {
                 out.push(format!("source {:?}: {p}", s.id));
+            }
+            if let Err(e) = s.ignored_areas() {
+                out.push(format!("source {:?}: ignore: {e}", s.id));
             }
             if matches!(self.detector, DetectorSettings::Synthetic { .. })
                 && !matches!(s.input, SourceConfig::Synthetic { .. })

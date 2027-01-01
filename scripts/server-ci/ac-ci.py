@@ -72,6 +72,13 @@ GATES: list[tuple[str, list[str], dict[str, str], int]] = [
     ("test", ["cargo", "+1.97.0", "test", "--locked", "--workspace", "--no-fail-fast"],
      {"AC_REQUIRE_FFMPEG": "1", "AC_REQUIRE_X11": "1", "AC_XVFB_ROOT": str(HOME / ".local/opt/xvfb/usr")}, 3600),
     ("msrv", ["cargo", "+1.92", "check", "--locked", "--workspace", "--all-targets"], {}, 2400),
+    # The documentation, private items too, with warnings denied: on this
+    # machine's own build, on the CUDA build and for the Mac.
+    ("docs", ["cargo", "+1.97.0", "doc", "--locked", "--workspace", "--no-deps", "--document-private-items"], {"RUSTDOCFLAGS": "-D warnings"}, 1800),
+    ("docs-cuda", ["cargo", "+1.97.0", "doc", "--locked", "--workspace", "--no-deps", "--document-private-items", "--features", "auto-camera/cuda"],
+     {"RUSTDOCFLAGS": "-D warnings", "ORT_SKIP_DOWNLOAD": "1"}, 1800),
+    ("docs-mac", ["cargo", "+1.97.0", "doc", "--locked", "--workspace", "--no-deps", "--document-private-items", "--target", "aarch64-apple-darwin",
+      "--features", "auto-camera/coreaudio,ac-sources/coreaudio-hw,ac-sources/capture-hw"], {"RUSTDOCFLAGS": "-D warnings"}, 1800),
     ("module-size", ["python3", "-B", "scripts/module_size.py"], {}, 120),
     ("licence-manifest", ["python3", "-B", "scripts/licence_manifest.py"], {}, 120),
     ("script-tests", ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], {}, 300),

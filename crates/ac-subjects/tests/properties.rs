@@ -38,7 +38,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
-use ac_core::{Extent, Point, QueryId, Rect, SourceId, SubjectId};
+use ac_core::{Extent, IgnoredAreas, Point, QueryId, Rect, SourceId, SubjectId};
 use ac_subjects::{
     Detection, RetireReason, StoreConfig, StoreEvent, SubjectStore, TrackObservation,
 };
@@ -93,6 +93,21 @@ enum Op {
         /// How far back the tracker takes its boxes.
         back_ms: u64,
     },
+    /// The operator marks an area to ignore: the lower part of the picture
+    /// (`true`) or its right part.
+    Ignore(bool),
+}
+
+/// The area that [`Op::Ignore`] marks. The lower one holds the whole lower
+/// row of [`cell`]'s grid and nothing of the upper; the right one cuts
+/// through a column, so that a box's jitter decides whether it lies in it.
+fn marked(lower: bool) -> IgnoredAreas {
+    let area = if lower {
+        Rect::new(0.0, 0.45, 1.0, 0.55)
+    } else {
+        Rect::new(0.46, 0.0, 0.54, 1.0)
+    };
+    IgnoredAreas::new(vec![area]).expect("valid areas")
 }
 
 /// A box on a coarse grid so that random boxes often overlap.
@@ -222,6 +237,7 @@ fn apply(store: &mut SubjectStore, model: &mut Model, op: &Op) -> Vec<StoreEvent
             };
             store.ingest_tracks(ms(model.now), &[ob])
         }
+        Op::Ignore(lower) => store.ignore(&marked(*lower)),
     }
 }
 
@@ -237,6 +253,13 @@ fn op_or_take_back() -> impl Strategy<Value = Op> {
             back_ms,
         });
     prop_oneof![6 => op(), 1 => take_back]
+}
+
+/// Strategy for one operation of a stage whose operator also marks areas
+/// to ignore: [`op`], and now and then such a marking. (A strategy of its
+/// own, for the reason [`op_or_take_back`] is one.)
+fn op_or_ignore() -> impl Strategy<Value = Op> {
+    prop_oneof![8 => op(), 1 => any::<bool>().prop_map(Op::Ignore)]
 }
 
 /// The PTS of the frame a detection batch `op` is about, at the model's
@@ -315,6 +338,17 @@ fn check(
                         );
                     }
                     RetireReason::QueryRemoved => {}
+                    RetireReason::Ignored => {
+                        let Op::Ignore(lower) = op else {
+                            return Err(TestCaseError::fail(format!("{id:?} ignored by {op:?}")));
+                        };
+                        prop_assert!(!rec.subject.pinned, "pinned {id:?} ignored");
+                        let area = marked(*lower);
+                        prop_assert!(
+                            area.ignores(&rec.subject.bbox) || area.ignores(&rec.anchor()),
+                            "{id:?} was not in the area"
+                        );
+                    }
                 }
                 prop_assert!(!model.running.contains(&id), "tracker left running");
                 prop_assert!(model.live.remove(&id));
@@ -438,6 +472,46 @@ proptest! {
                     s.records().map(|r| (r.subject.clone(), r.last_seen)).collect()
                 };
                 prop_assert_eq!(boxes(&store), boxes(&before));
+            }
+            check(&store, &mut model, &before, op, &events)?;
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// The same invariants on a stage whose operator marks areas to
+    /// ignore. A marking retires for that reason alone, takes nothing
+    /// that is on air or pinned, and leaves nothing else in the area:
+    /// neither a subject whose own box lies in it nor one whose anchor
+    /// does (the box the detector last gave it).
+    #[test]
+    fn identity_invariants_hold_when_areas_are_marked(
+        ops in prop::collection::vec(op_or_ignore(), 1..80),
+    ) {
+        let mut store = fresh();
+        let mut model = Model::default();
+        for op in &ops {
+            let before = store.clone();
+            let protected = model.protected.clone();
+            let events = apply(&mut store, &mut model, op);
+            if let Op::Ignore(lower) = op {
+                let area = marked(*lower);
+                for event in &events {
+                    let told = matches!(
+                        event,
+                        StoreEvent::NeedsTrackerStop { .. }
+                            | StoreEvent::Retired { reason: RetireReason::Ignored, .. }
+                    );
+                    prop_assert!(told, "{event:?}");
+                }
+                for rec in before.records() {
+                    let stays = protected.contains(&rec.id()) || rec.subject.pinned;
+                    let there = area.ignores(&rec.subject.bbox) || area.ignores(&rec.anchor());
+                    let goes = there && !stays;
+                    prop_assert_eq!(store.record(rec.id()).is_none(), goes, "{:?}", rec.id());
+                }
             }
             check(&store, &mut model, &before, op, &events)?;
         }

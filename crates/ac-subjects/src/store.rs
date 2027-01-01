@@ -100,6 +100,14 @@
 //! subject, to be hidden again; that is the price of the bound, and it is
 //! paid only after the operator has hidden more than a full store.
 //!
+//! # Ignored areas
+//!
+//! The areas of the picture that the operator marks to ignore are kept
+//! outside the store: a box in them is never handed to it. When they are
+//! marked, the store gives up what it holds there at once, but for what
+//! is on air or pinned ([`SubjectStore::ignore`], the `ignored`
+//! submodule, [`RetireReason::Ignored`]).
+//!
 //! # Invariants
 //!
 //! * Ids come from a counter that only moves forward: they are unique for the
@@ -569,6 +577,8 @@ impl SubjectStore {
         events.push(StoreEvent::Retired { id, reason });
     }
 }
+
+mod ignored;
 
 #[cfg(test)]
 mod tests;

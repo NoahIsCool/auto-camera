@@ -121,6 +121,18 @@ pub enum EngineCommand {
         /// Its box in normalized source coordinates.
         bbox: Rect,
     },
+    /// Replace the areas of a source's picture that the studio ignores
+    /// (spec M6; [`ac_core::IgnoredAreas`]). From the next detector pass
+    /// applied, a box that lies in them makes no subject, and the subjects
+    /// that lie in them now are retired at once, but for those on air and
+    /// those pinned. An empty list ignores nothing again. A list that is
+    /// no list of areas is refused ([`CommandError::Invalid`]).
+    SetIgnored {
+        /// The source.
+        source: SourceId,
+        /// The rectangles, as fractions of the picture.
+        areas: Vec<Rect>,
+    },
     /// Change the auto-director's mode.
     SetDirectorMode {
         /// The mode.
@@ -191,6 +203,7 @@ impl EngineCommand {
             EngineCommand::Pin { .. } => "pin",
             EngineCommand::Hide { .. } => "hide",
             EngineCommand::Reacquire { .. } => "reacquire",
+            EngineCommand::SetIgnored { .. } => "set_ignored",
             EngineCommand::SetDirectorMode { .. } => "set_director_mode",
             EngineCommand::SetDirectorProfile { .. } => "set_director_profile",
             EngineCommand::AcceptSuggestion { .. } => "accept_suggestion",
@@ -340,6 +353,10 @@ mod tests {
                 source: SourceId("s".into()),
                 subject: SubjectId(1),
                 bbox: Rect::FULL,
+            },
+            EngineCommand::SetIgnored {
+                source: SourceId("s".into()),
+                areas: vec![Rect::FULL],
             },
             EngineCommand::SetDirectorMode {
                 mode: DirectorMode::Auto,

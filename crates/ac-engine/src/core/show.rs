@@ -11,6 +11,16 @@
 //! is never exported: it carries the stream key, which stays in the studio
 //! file ([`crate::show`]).
 //!
+//! One thing of a source a command does change while the engine runs: the
+//! areas of its picture that are ignored
+//! ([`EngineCommand::SetIgnored`](crate::EngineCommand::SetIgnored)). The
+//! export names them as the config gave them all the same. Where a
+//! camera's audience and screens are belongs to the camera and not to
+//! what the operator built on it, so it is kept where the camera is, in
+//! the studio file, by whoever sends the command; a show that carried the
+//! areas would carry the whole source list with them, and a studio whose
+//! cameras were then changed would be opened with the old ones.
+//!
 //! # Queries
 //!
 //! Each query is written so that laying the show over its studio file

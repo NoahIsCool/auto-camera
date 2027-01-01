@@ -128,6 +128,31 @@ fn a_run_without_a_director_puts_the_wide_on_program() {
 }
 
 #[test]
+fn a_run_whose_source_ignores_the_whole_picture_makes_no_subject() {
+    let mut c = studio();
+    c.sources[0].ignore = vec![ac_core::Rect::FULL];
+    let s = run(
+        c,
+        Path::new("studio.toml"),
+        &options(0.6, None),
+        &QuitSignal::new(),
+    );
+    assert!(s.ok, "{:?}", s.error);
+    assert!(s.sources[0].discovery_applied > 0);
+    assert_eq!(s.sources[0].ignore, [[0.0, 0.0, 1.0, 1.0]]);
+    assert_eq!((s.max_subjects, s.subjects.len()), (0, 0));
+    assert_eq!(s.sources[0].subjects_created, 0);
+    let ids: Vec<&str> = s.shots.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["stage/wide"]);
+    // The detector found both subjects, and the report says where they
+    // went.
+    let m = &s.queries[0].matches;
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert_eq!((m[0].count, m[0].kept, m[0].ignored), (0, 0, 2));
+    assert_eq!(m[0].best, None);
+}
+
+#[test]
 fn a_run_with_the_auto_director_switches_by_itself() {
     let mut c = studio();
     c.director.mode = DirectorMode::Auto;
@@ -656,6 +681,7 @@ fn a_run_with_a_source_that_never_delivers_fails_and_says_why() {
     // The synthetic detector needs every source synthetic.
     config.detector = DetectorSettings::None;
     config.sources.push(ac_engine::SourceEntry {
+        ignore: Vec::new(),
         id: "later".into(),
         name: None,
         input: SourceConfig::File {

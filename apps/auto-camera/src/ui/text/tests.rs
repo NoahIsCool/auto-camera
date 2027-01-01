@@ -356,6 +356,7 @@ fn found(source: &str, count: usize, best: Option<f32>) -> MatchView {
         best,
         kept: count,
         floor: 0.35,
+        ignored: 0,
     }
 }
 
@@ -372,6 +373,53 @@ fn prompt_feedback_counts_matches_and_rounds_the_best_score() {
     assert_eq!(match_text(&found("s", 0, None)), NO_MATCHES);
     // A count without a score cannot happen; it reads as nothing found.
     assert_eq!(match_text(&found("s", 2, None)), NO_MATCHES);
+}
+
+#[test]
+fn prompt_feedback_says_how_many_boxes_lay_in_an_ignored_area() {
+    let some = MatchView {
+        ignored: 2,
+        ..found("s", 3, Some(0.71))
+    };
+    assert_eq!(
+        match_text(&some),
+        "3 matches · best 0.71 · 2 in an ignored area"
+    );
+    // Nothing else was found: the line says why, and is drawn as a
+    // prompt that found nobody.
+    let only = MatchView {
+        ignored: 1,
+        ..found("s", 0, None)
+    };
+    assert_eq!(match_text(&only), "no matches · 1 in an ignored area");
+    assert_eq!(match_tone(&only), Tone::Warning);
+    assert_eq!(match_tone(&some), Tone::Plain);
+    // With boxes under the floor too, the area comes last.
+    let mixed = MatchView {
+        kept: 2,
+        floor: 0.5,
+        ignored: 4,
+        ..found("s", 3, Some(0.71))
+    };
+    assert_eq!(
+        match_text(&mixed),
+        "2 matches · best 0.71 · 1 below the 0.50 floor · 4 in an ignored area"
+    );
+    let below = MatchView {
+        kept: 0,
+        floor: 0.5,
+        ignored: 1,
+        ..found("s", 1, Some(0.4))
+    };
+    assert_eq!(
+        match_text(&below),
+        "1 match below the 0.50 floor · best 0.40 · 1 in an ignored area"
+    );
+    // The hover text of a failing detector repeats the last pass whole.
+    assert_eq!(
+        last_pass(Some(&only)),
+        "the last applied pass found no matches · 1 in an ignored area on frame 41 at 1:15"
+    );
 }
 
 #[test]

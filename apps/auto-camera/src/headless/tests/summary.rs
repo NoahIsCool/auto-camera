@@ -31,14 +31,15 @@ fn summary_of(snap: &EngineSnapshot, error: Option<&str>) -> serde_json::Value {
 fn a_source_says_why_its_subjects_were_retired() {
     let mut snap = (*preparing_snapshot()).clone();
     let vision = &mut snap.sources[0].vision;
-    (vision.created, vision.retired) = (9, 6);
+    (vision.created, vision.retired) = (12, 10);
     vision.retired_by.evicted = 3;
     vision.retired_by.displaced = 2;
     vision.retired_by.unconfirmed = 1;
+    vision.retired_by.ignored = 4;
     let v = summary_of(&snap, None);
     let source = &v["sources"][0];
-    assert_eq!(source["subjects_created"], 9);
-    assert_eq!(source["subjects_retired"], 6);
+    assert_eq!(source["subjects_created"], 12);
+    assert_eq!(source["subjects_retired"], 10);
     let reasons = serde_json::json!({
         "expired": 0,
         "evicted": 3,
@@ -46,8 +47,47 @@ fn a_source_says_why_its_subjects_were_retired() {
         "unconfirmed": 1,
         "hidden_overflow": 0,
         "query_removed": 0,
+        "ignored": 4,
     });
     assert_eq!(source["subjects_retired_by"], reasons);
+}
+
+#[test]
+fn a_source_lists_the_areas_it_ignores_and_a_query_what_lay_in_them() {
+    let mut snap = (*preparing_snapshot()).clone();
+    let v = summary_of(&snap, None);
+    assert_eq!(v["sources"][0]["ignore"], serde_json::json!([]));
+    snap.sources[0].ignore = vec![
+        ac_core::Rect::new(0.0, 0.7, 1.0, 0.3),
+        ac_core::Rect::new(1.0 / 3.0, 0.0, 0.123_456, 0.25),
+    ];
+    snap.queries[0].matches = vec![ac_engine::MatchView {
+        source: snap.sources[0].id.clone(),
+        seq: 41,
+        pts: Duration::from_millis(1_367),
+        count: 3,
+        best: Some(0.874),
+        kept: 2,
+        floor: 0.35,
+        ignored: 5,
+    }];
+    let v = summary_of(&snap, None);
+    // Four decimals, as every box in the summary.
+    assert_eq!(
+        v["sources"][0]["ignore"],
+        serde_json::json!([[0.0, 0.7, 1.0, 0.3], [0.3333, 0.0, 0.1235, 0.25]])
+    );
+    let found = serde_json::json!({
+        "source": "stage",
+        "count": 3,
+        "kept": 2,
+        "ignored": 5,
+        "floor": 0.35,
+        "best": 0.87,
+        "seq": 41,
+        "pts_seconds": 1.367,
+    });
+    assert_eq!(v["queries"][0]["matches"], serde_json::json!([found]));
 }
 
 #[test]

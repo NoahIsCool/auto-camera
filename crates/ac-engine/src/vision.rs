@@ -78,7 +78,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ac_core::{QueryId, Rect, SourceId, SubjectId};
+use ac_core::{IgnoredAreas, QueryId, Rect, SourceId, SubjectId};
 use ac_media::VideoFrame;
 use ac_subjects::{RetireReason, StoreConfig, StoreError, StoreEvent, SubjectStore};
 use ac_vision::{TemplateTracker, TemplateTrackerConfig, Tracker};
@@ -109,6 +109,8 @@ pub struct RetiredBy {
     pub hidden_overflow: u64,
     /// Their query was removed.
     pub query_removed: u64,
+    /// They stood in an area that the operator marked to ignore.
+    pub ignored: u64,
 }
 
 impl RetiredBy {
@@ -121,6 +123,7 @@ impl RetiredBy {
             RetireReason::Unconfirmed => &mut self.unconfirmed,
             RetireReason::HiddenOverflow => &mut self.hidden_overflow,
             RetireReason::QueryRemoved => &mut self.query_removed,
+            RetireReason::Ignored => &mut self.ignored,
         };
         *counter += 1;
     }
@@ -377,6 +380,17 @@ impl SourceVision {
     /// Removes `query` from every subject.
     pub fn remove_query(&mut self, query: &QueryId) -> Vec<StoreEvent> {
         let events = self.store.remove_query(query);
+        self.execute(&events, &[]);
+        events
+    }
+
+    /// Gives up the subjects that lie in `areas`, which the operator has
+    /// just marked to ignore, but for those on air and those pinned
+    /// ([`SubjectStore::ignore`]), and stops their trackers. Keeping the
+    /// detector's boxes in those areas from this vision afterwards is its
+    /// owner's part: it takes what it is handed.
+    pub fn ignore(&mut self, areas: &IgnoredAreas) -> Vec<StoreEvent> {
+        let events = self.store.ignore(areas);
         self.execute(&events, &[]);
         events
     }

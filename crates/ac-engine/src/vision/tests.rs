@@ -136,6 +136,47 @@ fn subjects_without_observations_are_lost_then_reacquired() {
 }
 
 #[test]
+fn marking_an_area_retires_what_is_in_it_and_stops_its_tracker() {
+    let p = SyntheticPattern::new(320, 180, 30.0, 2).unwrap();
+    let mut v = vision();
+    let f0 = p.frame(&source(), 0);
+    v.on_frame(&f0);
+    v.on_detections(&f0, Some(&f0), &truth(&p, &f0), &[QueryId("person".into())]);
+    let mut tracked = v.tracker.tracked();
+    tracked.sort();
+    assert_eq!(tracked, vec![SubjectId(1), SubjectId(2)]);
+    let first = v.store().get(SubjectId(1)).unwrap().bbox;
+    let marked = IgnoredAreas::new(vec![first]).unwrap();
+    assert_eq!(
+        v.ignore(&marked),
+        vec![
+            StoreEvent::NeedsTrackerStop { id: SubjectId(1) },
+            StoreEvent::Retired {
+                id: SubjectId(1),
+                reason: RetireReason::Ignored,
+            },
+        ]
+    );
+    assert_eq!(v.tracker.tracked(), vec![SubjectId(2)]);
+    assert!(v.store().get(SubjectId(1)).is_none());
+    assert_eq!(v.confidence(SubjectId(1)), 0.0, "nothing is kept of it");
+    let by_reason = RetiredBy {
+        ignored: 1,
+        ..RetiredBy::default()
+    };
+    assert_eq!((v.stats().retired, v.stats().retired_by), (1, by_reason));
+    // Said again, and with no areas: nothing more goes or is counted.
+    assert!(v.ignore(&marked).is_empty());
+    assert!(v.ignore(&IgnoredAreas::default()).is_empty());
+    assert_eq!((v.stats().retired, v.stats().retired_by), (1, by_reason));
+    assert_eq!(v.tracker.tracked(), vec![SubjectId(2)]);
+    // The other is followed as before.
+    let f1 = p.frame(&source(), 1);
+    v.on_frame(&f1);
+    assert!(v.store().get(SubjectId(2)).unwrap().state == ac_core::TrackState::Tracking);
+}
+
+#[test]
 fn removing_the_query_retires_and_stops_trackers() {
     let p = SyntheticPattern::new(320, 180, 30.0, 2).unwrap();
     let mut v = vision();

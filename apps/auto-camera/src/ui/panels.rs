@@ -547,6 +547,7 @@ mod tests {
                 best: (count > 0).then_some(0.8),
                 kept: count,
                 floor: 0.35,
+                ignored: 0,
             });
         }
         snap.queries.push(second);

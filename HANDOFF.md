@@ -5,6 +5,84 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## Areas of a picture to ignore, 2027-01-01
+
+**The gap.** The specification's requirements for a first version name
+"spatial stage / exclusion zones per camera (ignore IMAG screens, backdrop
+photos, audience)" (C.2, M6), and it was the one item of that list with
+nothing built. A prompt cannot tell these from the stage: "a person" is a
+person in the third row and a face on the screen behind the speaker too, and
+each takes one of a source's twelve subject slots and makes shots that
+nobody wants.
+
+**What is built** (this part: the engine, the studio file, the reports; the
+window's editor is the next piece of work):
+
+- `ac_core::IgnoredAreas` (`areas.rs`): up to 8 rectangles of a source's
+  picture, in fractions of it. A box is ignored when **four fifths of its
+  area** or more lie inside the rectangles taken together. Area and not the
+  middle of the box: a face on a screen lies wholly inside the screen's
+  rectangle and goes, and a speaker who stands in front of that screen is
+  taller than it and stays, though the middle of their box is on it. The
+  share is exact (the rectangles' edges cut the box into cells that are each
+  wholly in or out), so rectangles that overlap count once and two side by
+  side cover a box across their seam.
+- A pass's boxes in the areas, found and faint alike, are dropped before the
+  prompts are told what they matched and before the subject store sees them
+  (`core/passes.rs`). They are counted apart for each prompt: the window
+  says "no matches · 2 in an ignored area" and a headless summary has
+  `ignored`. The detection log still records the pass as the detector
+  answered it, so a replay with other areas shows what those would do.
+- `EngineCommand::SetIgnored` replaces a source's list while the engine
+  runs. A list that is not valid is refused whole and changes nothing. The
+  subjects that lie in the new areas are given up at once
+  (`RetireReason::Ignored`), lost and hidden ones too, **except one on
+  program or preview, or pinned**: a setting never takes a shot off the air.
+  Such a subject gets no boxes any more, so it ends by the store's clocks
+  once it is off air. A subject is asked by **its own box or the box the
+  detector last gave it**: a tracker drifts, and in the test that found this
+  a tracked box was covered by 0.766 while its detection lay wholly inside.
+  A subject that walks into an area later is not given up for that: its
+  boxes are left out from then on, and it ends as any subject does that the
+  detector finds no more.
+- The studio file: `ignore = [{ x, y, w, h }, ...]` in a `[[sources]]` table
+  (`docs/configuration.md`). An entry is its four numbers and nothing else,
+  and a problem names the source and the area, counted from one.
+
+**Where the areas are kept.** They are the camera's: they go with the source
+in the studio file, and **a show does not carry them**. The engine's export
+names its sources as the config gave them, so a list set by command is no
+part of it. Had the export carried them, a show saved after marking an area
+would have held a source list of its own, and such a list wins over the
+studio file's at every launch, also over cameras chosen in the picker since.
+The window's editor is to send the command for the effect now and to write
+the key into the studio file, and to say so where that file is not the
+window's to change (the demo, a studio in JSON, a show that brings its own
+sources): there the areas last until the studio restarts.
+
+**Not built, on purpose.** A pass whose box in an area matches a subject
+does not retire that subject: leaving a box out keeps a subject from being
+made or moved by it, and giving up is what marking does. Areas for one
+prompt only, and a rectangle to keep to ("the stage") in place of those to
+leave out: up to four rectangles round a stage say the same, and no footage
+has asked for more.
+
+**Tests.** 52 new ones, among them the share against counted points for 300
+random lists, the store's invariants with areas marked and cleared at random
+(512 cases), a core with two sources, and a headless run whose source
+ignores its whole picture. 84 faults planted one at a time in the new code:
+84 are caught, one of them (a most of seven areas) only since its test
+writes the number out.
+
+Also in this change: the three documentation gates of the project's server
+in `scripts/server-ci/ac-ci.py`, and a direct test of `pickup::reach`, in
+whose second arm a fault planted by the server's run had passed every test
+(the step after it hides the wrong speed for steps of a second or less).
+
+Next: the editor in the window (draw rectangles on a source's picture, see
+which subjects they would give up, Apply), since nobody should need the
+studio file for this.
+
 ## How hard a camera starts, 2027-01-01
 
 **The fault.** A framer axis is a spring, and a spring starts as hard as its

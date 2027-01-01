@@ -34,6 +34,7 @@ fn shot(id: &str) -> ShotId {
 /// `config` with a second source `id` reading `input`.
 fn with_source(mut config: StudioConfig, id: &str, input: SourceConfig) -> StudioConfig {
     config.sources.push(SourceEntry {
+        ignore: Vec::new(),
         id: id.into(),
         name: None,
         input,

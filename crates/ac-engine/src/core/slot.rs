@@ -19,6 +19,8 @@
 //! * The core holds one slot per configured source, in config order, and
 //!   nothing but the core changes one.
 //! * A source without a detector never prepares and never becomes due.
+//! * A slot's ignored areas are a checked list ([`IgnoredAreas`]): the
+//!   config's, until a command replaces them.
 //! * A source is available only while it reports itself delivering and its
 //!   newest new frame is at most [`SOURCE_STALE_AFTER`] old.
 //! * Time is master-clock time handed in by the caller; nothing here reads
@@ -27,7 +29,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ac_core::{QueryId, SourceId};
+use ac_core::{IgnoredAreas, QueryId, SourceId};
 use ac_media::{SourceInfo, SourceState, VideoFrame};
 
 use super::SOURCE_STALE_AFTER;
@@ -105,6 +107,11 @@ pub(super) struct SourceSlot {
     pub(super) aspect: f64,
     /// Identity and tracking.
     pub(super) vision: SourceVision,
+    /// The areas of the picture that the source ignores: a box that a
+    /// detector pass returns inside them is dropped when the pass is
+    /// applied, before anything is counted or made of it (`super::passes`).
+    /// The config gives them and the operator's command replaces them.
+    pub(super) ignored: IgnoredAreas,
     /// Newest frame seen.
     pub(super) frame: Option<VideoFrame>,
     /// Health reported by the source.

@@ -67,7 +67,10 @@ otherwise):
 
 (abridged). Each query's `matches` is the prompt feedback of the window:
 what the newest applied detector pass of each source found for it, and on
-which frame. The exit status is 0 on success, 1 when the engine, the output
+which frame; its `ignored` counts the boxes that lay in an area the source
+leaves out (`sources[].ignore`, see
+[Areas to ignore](configuration.md#areas-to-ignore)), which are in neither
+`count` nor `kept`. The exit status is 0 on success, 1 when the engine, the output
 or the trace failed or a source never delivered a picture during the run
 (`ok` is false and `error` says why), 2 for usage and configuration errors.
 Recordings are never overwritten: when the `--record` path exists, the

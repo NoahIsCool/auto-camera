@@ -80,6 +80,7 @@ fn recording_with_hung_detectors(name: &str, clock: Arc<dyn Clock>) -> Hung {
     };
     let mut config = StudioConfig::with_source("stage", source.clone());
     config.sources.push(SourceEntry {
+        ignore: Vec::new(),
         id: "side".into(),
         name: None,
         input: source,
