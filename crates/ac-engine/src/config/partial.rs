@@ -23,7 +23,11 @@ where
     merge_onto_default(patch).map_err(D::Error::custom)
 }
 
-/// Overlays the keys of `patch` on the serialized default of `T`.
+/// Overlays the keys of `patch` on the serialized default of `T`. A value
+/// that is refused is named by its key where the patch itself shows which
+/// it is: a number that is none (a file's `nan` or `inf`, which reads as
+/// null here and is a setting of no key), or the first value of another
+/// kind than the default it replaces.
 fn merge_onto_default<T>(patch: serde_json::Value) -> Result<T, String>
 where
     T: Serialize + DeserializeOwned + Default,
@@ -33,18 +37,31 @@ where
     else {
         return Err("expected a table".into());
     };
+    let mut odd = None;
     for (key, value) in patch {
-        if !fields.contains_key(&key) {
+        let Some(default) = fields.get(&key) else {
             return Err(format!("unknown field `{key}`"));
+        };
+        if value.is_null() {
+            return Err(format!(
+                "`{key}` is given a number that is none (`nan` or `inf`)"
+            ));
+        }
+        if odd.is_none() && std::mem::discriminant(default) != std::mem::discriminant(&value) {
+            odd = Some(key.clone());
         }
         fields.insert(key, value);
     }
-    serde_json::from_value(base).map_err(|e| e.to_string())
+    serde_json::from_value(base).map_err(|e| match odd {
+        Some(key) => format!("`{key}`: {e}"),
+        None => e.to_string(),
+    })
 }
 
 /// Checks that every framing parameter is a positive finite number, but
-/// for `max_follow_speed`, which may also be zero: a camera that carries
-/// nothing of its subject's pace.
+/// for three that may also be zero: `max_follow_speed` (a camera that
+/// carries nothing of its subject's pace), and `max_pan_accel` and
+/// `max_zoom_accel` (no cap on what a camera picks up).
 pub(super) fn validate_framing(f: &FramerConfig) -> Result<(), String> {
     let values = [
         ("pan_half_life", f.pan_half_life),
@@ -61,11 +78,17 @@ pub(super) fn validate_framing(f: &FramerConfig) -> Result<(), String> {
             return Err(format!("framing.{name} must be a positive number, got {v}"));
         }
     }
-    let follow = f.max_follow_speed;
-    if !(follow.is_finite() && follow >= 0.0) {
-        return Err(format!(
-            "framing.max_follow_speed must be zero or a positive number, got {follow}"
-        ));
+    let or_zero = [
+        ("max_follow_speed", f.max_follow_speed),
+        ("max_pan_accel", f.max_pan_accel),
+        ("max_zoom_accel", f.max_zoom_accel),
+    ];
+    for (name, v) in or_zero {
+        if !(v.is_finite() && v >= 0.0) {
+            return Err(format!(
+                "framing.{name} must be zero or a positive number, got {v}"
+            ));
+        }
     }
     Ok(())
 }

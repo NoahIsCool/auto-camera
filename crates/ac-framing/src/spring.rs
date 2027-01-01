@@ -125,14 +125,9 @@ impl Spring {
             (next, next_velocity) = (goal, pace);
         }
 
-        // A cap that is no speed is none, and under one of nothing the
-        // value stays, also over a step without end.
-        let cap = if self.max_speed >= 0.0 {
-            self.max_speed
-        } else {
-            f64::INFINITY
-        };
-        let most = cap + pace.abs();
+        // Under a bound of nothing the value stays, also over a step
+        // without end.
+        let most = self.bound(pace);
         let max_step = if most > 0.0 { most * dt } else { 0.0 };
         let step = next - self.value;
         if step.abs() > max_step {
@@ -142,6 +137,22 @@ impl Spring {
             self.value = next;
             self.velocity = next_velocity;
         }
+    }
+
+    /// The fastest the value travels on a step that is told `pace`, per
+    /// second: the speed cap and the pace together; see "A goal that
+    /// travels" in the module docs. A cap that is no speed (less than
+    /// nothing, or no number) is none, and the bound then without end; so
+    /// is that of a spring that snaps (no half-life), which is on its goal
+    /// after any step, whatever its cap.
+    pub(crate) fn bound(&self, pace: f64) -> f64 {
+        let snaps = self.half_life <= 0.0;
+        let cap = if self.max_speed >= 0.0 && !snaps {
+            self.max_speed
+        } else {
+            f64::INFINITY
+        };
+        cap + pace.abs()
     }
 
     /// The spring's rate `y = 2 ln 2 / half_life`, per second: a spring
@@ -207,6 +218,24 @@ mod tests {
         s.step(10.0, 0.1);
         assert!((s.value - 0.05).abs() < 1e-12);
         assert!((s.velocity - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_half_life_that_is_no_number_keeps_the_speed_cap() {
+        // Such a spring is at its goal after any step that its cap lets
+        // it make ("Steps and goals that are none"): it is not one that
+        // snaps, which keeps to no cap.
+        let mut s = Spring::new(0.0, f64::NAN, 0.5);
+        assert_eq!(s.bound(0.25), 0.75);
+        s.step(10.0, 0.1);
+        assert!((s.value - 0.05).abs() < 1e-12);
+        assert_eq!(s.velocity, 0.5);
+        for snaps in [0.0, -1.0, f64::NEG_INFINITY] {
+            let mut s = Spring::new(0.0, snaps, 0.5);
+            assert_eq!(s.bound(0.25), f64::INFINITY);
+            s.step(10.0, 0.1);
+            assert_eq!((s.value, s.velocity), (10.0, 0.0));
+        }
     }
 
     #[test]

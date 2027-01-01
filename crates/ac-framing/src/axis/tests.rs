@@ -1,10 +1,12 @@
 //! Tests for one axis: the eased approach to a wall, the goal of a subject
 //! that is not seen, and that an axis without a carry is the plain spring
-//! behind a dead zone it was before it could follow. What a carry does is
-//! tested through the framer (`controller/tests/follow.rs`), the walls in
-//! `controller/tests/edges.rs`.
+//! behind a dead zone it was before it could follow; how hard it starts in
+//! [`starts`]. What a carry does is tested through the framer
+//! (`controller/tests/follow.rs`), the walls in `controller/tests/edges.rs`.
 
 use super::*;
+
+mod starts;
 
 /// The next value of a fixed pseudo-random sequence, in `0..1`.
 fn next(state: &mut u64) -> f64 {
@@ -12,6 +14,15 @@ fn next(state: &mut u64) -> f64 {
         .wrapping_mul(6_364_136_223_846_793_005)
         .wrapping_add(1_442_695_040_888_963_407);
     (*state >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A speed cap alone: nothing caps what the axis picks up.
+fn only(speed: f64) -> Caps {
+    Caps {
+        speed,
+        pickup: f64::INFINITY,
+        with_pace: f64::INFINITY,
+    }
 }
 
 /// A spring at `value` that has just moved there from `from` in `dt`
@@ -262,7 +273,7 @@ fn without_a_carry_every_step_is_the_plain_one_to_the_last_bit() {
             let band = 0.1 * next(&mut state);
             let cap = 0.1 + next(&mut state);
             let room = Room::of_centre(0.1 + 0.3 * next(&mut state), next(&mut state) - 0.5);
-            axis.step(seen, band, cap, None, dt, &room);
+            axis.step(seen, band, only(cap), None, dt, &room);
             plain_step(&mut twin, seen, band, cap, dt, &room);
             assert_eq!(
                 (
@@ -301,7 +312,7 @@ fn the_goal_of_a_subject_not_seen_stays_with_a_spring_that_was_on_it() {
     // keeps it.
     let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
     (axis.carried, axis.spring.velocity) = (0.5, 0.2);
-    axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+    axis.step(None, 0.02, only(0.4), Some(carry), dt, &room);
     assert!((axis.carried - 0.46).abs() < 1e-12);
     assert!(axis.spring.value > 0.5 && axis.spring.value < 0.5 + 0.46 * dt);
     assert_eq!(axis.goal, axis.spring.value);
@@ -309,7 +320,7 @@ fn the_goal_of_a_subject_not_seen_stays_with_a_spring_that_was_on_it() {
     // as well.
     let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
     (axis.carried, axis.spring.velocity) = (0.5, 0.8);
-    axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+    axis.step(None, 0.02, only(0.4), Some(carry), dt, &room);
     assert!(axis.spring.value > 0.5 + 0.46 * dt);
     assert_eq!(axis.goal, axis.spring.value);
     // A goal ahead that the spring does not reach in the step goes on at
@@ -318,7 +329,7 @@ fn the_goal_of_a_subject_not_seen_stays_with_a_spring_that_was_on_it() {
     for (goal, speed) in [(0.6, 0.5), (0.4, 0.5)] {
         let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
         (axis.goal, axis.carried, axis.spring.velocity) = (goal, 0.5, speed);
-        axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+        axis.step(None, 0.02, only(0.4), Some(carry), dt, &room);
         assert!((axis.goal - (goal + 0.46 * dt)).abs() < 1e-12, "{goal}");
         assert_ne!(axis.goal, axis.spring.value);
     }
@@ -326,11 +337,11 @@ fn the_goal_of_a_subject_not_seen_stays_with_a_spring_that_was_on_it() {
     // unseen goal stands, whatever the spring does.
     let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
     (axis.moving, axis.carried, axis.spring.velocity) = (true, 0.5, 0.8);
-    axis.step(Some(0.52), 0.02, 0.4, Some(carry), dt, &room);
+    axis.step(Some(0.52), 0.02, only(0.4), Some(carry), dt, &room);
     assert_eq!(axis.goal, 0.52);
     let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
     axis.spring.velocity = 0.3;
-    axis.step(None, 0.02, 0.4, None, dt, &room);
+    axis.step(None, 0.02, only(0.4), None, dt, &room);
     assert!(axis.spring.value > 0.5);
     assert_eq!(axis.goal, 0.5);
 }
@@ -351,7 +362,7 @@ fn the_goal_of_a_subject_not_seen_stays_a_number_over_a_step_without_end() {
         let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
         (axis.goal, axis.moving) = (0.6, true);
         (axis.carried, axis.spring.velocity) = (0.5, 0.5);
-        axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+        axis.step(None, 0.02, only(0.4), Some(carry), dt, &room);
         assert_eq!(axis.carried, 0.0, "{dt:e}");
         assert_eq!((axis.goal, axis.moving), (0.6, false), "{dt:e}");
         assert_eq!(
@@ -361,7 +372,7 @@ fn the_goal_of_a_subject_not_seen_stays_a_number_over_a_step_without_end() {
         );
         // At rest, the same step moves nothing and leaves the goal.
         let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
-        axis.step(None, 0.02, 0.4, Some(carry), dt, &room);
+        axis.step(None, 0.02, only(0.4), Some(carry), dt, &room);
         assert_eq!((axis.goal, axis.spring.value), (0.5, 0.5), "{dt:e}");
     }
     // A target that is no number is none: the step is the one of a
@@ -374,8 +385,8 @@ fn the_goal_of_a_subject_not_seen_stays_a_number_over_a_step_without_end() {
             axis.pace.observe(0.5, 0.01, carry.leap);
             axis.pace.observe(0.505, 0.01, carry.leap);
             let mut unseen = axis;
-            axis.step(Some(none), 0.02, 0.4, Some(carry), 0.01, &room);
-            unseen.step(None, 0.02, 0.4, Some(carry), 0.01, &room);
+            axis.step(Some(none), 0.02, only(0.4), Some(carry), 0.01, &room);
+            unseen.step(None, 0.02, only(0.4), Some(carry), 0.01, &room);
             assert_eq!(format!("{axis:?}"), format!("{unseen:?}"), "{none}");
             assert!(axis.goal > 0.6 && axis.goal.is_finite(), "{none}");
         }
@@ -386,7 +397,7 @@ fn the_goal_of_a_subject_not_seen_stays_a_number_over_a_step_without_end() {
             let mut axis = Axis::new(0.5, 0.45, 0.4, &room);
             (axis.goal, axis.moving) = (0.6, true);
             (axis.carried, axis.spring.velocity) = (0.5, 0.5);
-            axis.step(seen, 0.02, 0.4, Some(carry), dt, &room);
+            axis.step(seen, 0.02, only(0.4), Some(carry), dt, &room);
             assert_eq!((axis.spring.value, axis.spring.velocity), (0.5, 0.5));
             assert_eq!(axis.carried, 0.5, "{dt} {seen:?}");
             assert_eq!(axis.goal, seen.unwrap_or(0.6), "{dt} {seen:?}");
@@ -446,7 +457,14 @@ fn no_step_leaves_an_axis_a_number_that_is_none() {
                 });
                 let room = Room::of_centre(0.1 + 0.3 * next(&mut state), next(&mut state) - 0.5);
                 let was = axis.spring.value;
-                axis.step(seen, 0.1 * next(&mut state), 0.4 * width, carry, dt, &room);
+                axis.step(
+                    seen,
+                    0.1 * next(&mut state),
+                    only(0.4 * width),
+                    carry,
+                    dt,
+                    &room,
+                );
                 let s = axis.spring;
                 let said = format!("{axis:?} after {dt:e} toward {seen:?}");
                 assert!(s.value.is_finite() && s.velocity.is_finite(), "{said}");
@@ -477,13 +495,13 @@ fn what_is_carried_is_never_more_than_the_step_may_carry() {
         (axis.moving, axis.carried) = (true, 0.5 * way);
         // A step that may carry as much lets go of it gradually.
         let mut gradual = axis;
-        gradual.step(Some(0.5), 0.02, 0.4, Some(carry(0.5)), dt, &room);
+        gradual.step(Some(0.5), 0.02, only(0.4), Some(carry(0.5)), dt, &room);
         assert!((gradual.carried - 0.46 * way).abs() < 1e-12, "{way}");
         // One that may carry a fifth of it, as when the crop has narrowed
         // (the caps are in crop widths), carries no more than that at
         // once: the cap is a cap, whatever the step before was let.
         let mut capped = axis;
-        capped.step(Some(0.5), 0.02, 0.4, Some(carry(0.1)), dt, &room);
+        capped.step(Some(0.5), 0.02, only(0.4), Some(carry(0.1)), dt, &room);
         assert_eq!(capped.carried, 0.1 * way, "{way}");
         // The spring was told that pace and no other.
         let mut told = axis.spring;
@@ -491,11 +509,11 @@ fn what_is_carried_is_never_more_than_the_step_may_carry() {
         assert_eq!(capped.spring, told, "{way}");
         // A cap that falls by less than the slew changes nothing.
         let mut loose = axis;
-        loose.step(Some(0.5), 0.02, 0.4, Some(carry(0.47)), dt, &room);
+        loose.step(Some(0.5), 0.02, only(0.4), Some(carry(0.47)), dt, &room);
         assert!((loose.carried - 0.46 * way).abs() < 1e-12, "{way}");
         // And a cap of nothing carries nothing.
         let mut none = axis;
-        none.step(Some(0.5), 0.02, 0.4, Some(carry(0.0)), dt, &room);
+        none.step(Some(0.5), 0.02, only(0.4), Some(carry(0.0)), dt, &room);
         assert_eq!(none.carried, 0.0, "{way}");
     }
 }
