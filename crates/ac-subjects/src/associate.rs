@@ -140,11 +140,13 @@
 //! by it, and phase 8 may lose one that only the second would have
 //! found. The engine hands over one whole answer per frame, in order.
 //!
-//! A pass may also have *faint* boxes, under its thresholds. They are no
-//! part of a batch and go through none of these phases: after the batch
-//! they may say of a subject it did not find that something is still
-//! where the subject stands, and that is all they do (the `glimpses`
-//! submodule, [`SubjectStore::ingest_glimpses`]).
+//! A pass may also have *faint* boxes, which fell short of its
+//! thresholds. They are no part of a batch and go through none of these
+//! phases: after the batch they may say of a subject it did not find that
+//! something is still where the subject stands, and that is all they do
+//! (the `glimpses` submodule, [`SubjectStore::ingest_glimpses`]). A box
+//! of the batch that phase 1 drops for scoring under `min_score` says
+//! the same, and no more.
 //!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to

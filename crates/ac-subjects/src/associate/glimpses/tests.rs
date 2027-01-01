@@ -725,3 +725,216 @@ fn a_subject_glimpsed_under_one_prompt_leaves_the_rest_to_its_neighbours() {
     each.sort();
     assert_eq!(s.clone().ingest_glimpses(t(2.0), &[], &both), each);
 }
+
+/// The store's floor is above the threshold at which the detector found
+/// a box: to the store that box is no detection, and it speaks as a faint
+/// box does. The same box glimpses the guitar at 0.29 among the faint
+/// ones and at 0.32 among the found ones; at the floor it is a detection,
+/// and the subject needs no glimpse.
+#[test]
+fn a_box_found_under_the_stores_floor_speaks_as_a_faint_one() {
+    let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
+    let floor = s.config().min_score;
+    assert_eq!(floor, 0.35);
+    let scored = |score: f32| Detection {
+        score,
+        ..det("guitar", guitar(0.31, 0.5))
+    };
+    let run = |found: &[Detection], faint: &[Detection]| {
+        let mut s = s.clone();
+        s.ingest_detections(t(2.0), found);
+        let glimpsed = s.ingest_glimpses(t(2.0), found, faint);
+        let rec = s.record(id).expect("a live subject");
+        (glimpsed, rec.last_detected, rec.last_vouched())
+    };
+
+    assert_eq!(run(&[], &[scored(0.29)]), (vec![id], t(1.0), t(2.0)));
+    assert_eq!(
+        run(&[scored(0.32)], &[]),
+        (vec![id], t(1.0), t(2.0)),
+        "found at 0.32 it says less than faint at 0.29"
+    );
+    assert_eq!(
+        run(&[scored(floor)], &[]),
+        (vec![], t(2.0), t(2.0)),
+        "at the floor it is a detection"
+    );
+    // One glimpse, whichever list the two boxes come in.
+    assert_eq!(run(&[scored(0.32)], &[scored(0.29)]).0, [id]);
+}
+
+/// What was found is what the store took as found. A big box that the
+/// pass found under the store's floor is no whole: the faint box inside
+/// it, on the guitar, is the guitar's glimpse. Found at the floor or
+/// above, the same big box makes the faint one its part; and a box found
+/// under the floor is itself the part of a box found above it.
+#[test]
+fn a_box_under_the_stores_floor_is_no_whole_and_may_be_a_part() {
+    let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
+    let around = |score: f32| Detection {
+        score,
+        ..det(
+            "guitar",
+            Rect::from_center(Point { x: 0.42, y: 0.5 }, 0.5, 0.6),
+        )
+    };
+    let on_it = |score: f32| Detection {
+        score,
+        ..det("guitar", guitar(0.3, 0.5))
+    };
+    assert!(
+        same_place(&guitar(0.3, 0.5), &around(0.9).bbox, s.config().match_iou).is_none(),
+        "the big box is not at the guitar's place"
+    );
+    let run = |found: &[Detection], faint: &[Detection]| {
+        let mut s = s.clone();
+        s.ingest_detections(t(2.0), found);
+        assert_eq!(s.record(id).expect("live").last_detected, t(1.0));
+        s.ingest_glimpses(t(2.0), found, faint)
+    };
+
+    assert_eq!(run(&[around(0.32)], &[on_it(0.2)]), [id]);
+    assert!(run(&[around(0.9)], &[on_it(0.2)]).is_empty());
+    assert!(
+        run(&[around(0.9), on_it(0.32)], &[]).is_empty(),
+        "found under the floor, and a part of what was found above it"
+    );
+    assert_eq!(run(&[around(0.32), on_it(0.32)], &[]), [id]);
+}
+
+/// A found box without a usable score was no detection (phase 1) and is
+/// neither a whole nor a glimpse: the faint box inside it speaks, and the
+/// box itself does not.
+#[test]
+fn a_found_box_without_a_score_is_neither_a_whole_nor_a_glimpse() {
+    let (s, id) = seen_twice(&det("guitar", guitar(0.3, 0.5)));
+    let around = |score: f32| Detection {
+        score,
+        ..det(
+            "guitar",
+            Rect::from_center(Point { x: 0.42, y: 0.5 }, 0.5, 0.6),
+        )
+    };
+    let on_it = |score: f32| Detection {
+        score,
+        ..det("guitar", guitar(0.3, 0.5))
+    };
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 1.5] {
+        let mut with_part = s.clone();
+        with_part.ingest_detections(t(2.0), &[around(bad)]);
+        assert_eq!(
+            with_part.ingest_glimpses(t(2.0), &[around(bad)], &[on_it(0.2)]),
+            [id],
+            "a box scored {bad} is no whole"
+        );
+        let mut alone = s.clone();
+        alone.ingest_detections(t(2.0), &[on_it(bad)]);
+        assert!(
+            alone.ingest_glimpses(t(2.0), &[on_it(bad)], &[]).is_empty(),
+            "a box scored {bad} is no glimpse"
+        );
+    }
+}
+
+/// The scene of
+/// [`a_subject_glimpsed_under_one_prompt_leaves_the_rest_to_its_neighbours`]
+/// with the performer's second prompt called `own`: the performer, who
+/// answers "person" and `own`, and the person beside them, with a faint
+/// box of `own` on the performer and a faint "person" box between the
+/// two. Returns who was glimpsed.
+fn two_prompts(own: &str) -> Vec<SubjectId> {
+    let wide = |x: f64| Rect::from_center(Point { x, y: 0.5 }, 0.12, 0.3);
+    let found = [
+        person_det("person", wide(0.30)),
+        person_det(own, wide(0.30)),
+        person_det("person", wide(0.40)),
+    ];
+    let mut s = store();
+    s.ingest_detections(t(0.0), &found);
+    s.ingest_detections(t(1.0), &found);
+    let mut live = ids(&s);
+    assert_eq!(live.len(), 2, "the performer and the person beside them");
+    live.sort_by(|a, b| cx(&s, *a).total_cmp(&cx(&s, *b)));
+    let (performer, neighbour) = (live[0], live[1]);
+    let answers = |id: SubjectId, name: &str| s.record(id).expect("live").answers(&q(name));
+    assert!(answers(performer, own) && answers(performer, "person"));
+    assert!(answers(neighbour, "person") && !answers(neighbour, own));
+    let both = [
+        faint_person(own, wide(0.30)),
+        faint_person("person", wide(0.34)),
+    ];
+    let glimpsed = s.ingest_glimpses(t(2.0), &[], &both);
+    let mut each = vec![performer, neighbour];
+    each.sort();
+    assert_eq!(glimpsed, each, "the second prompt is {own:?}");
+    glimpsed
+}
+
+/// Who is glimpsed does not depend on what the prompts are called. A
+/// subject that answers two prompts takes the box of the one that only
+/// it answers and leaves the shared prompt's box to its neighbour,
+/// whether its own prompt's name sorts before "person" or after it.
+/// Taken prompt by prompt in the order of their names, "singer" came
+/// after "person": the performer took the shared box first, their own
+/// prompt's box was wasted, and the neighbour went without.
+#[test]
+fn the_name_of_a_prompt_does_not_decide_who_is_glimpsed() {
+    assert_eq!(two_prompts("guitarist").len(), 2);
+    assert_eq!(two_prompts("singer").len(), 2);
+    assert_eq!(two_prompts("a").len(), 2);
+    assert_eq!(two_prompts("zither player").len(), 2);
+}
+
+/// As many subjects are glimpsed as can be. Three people stand in a row,
+/// and a faint box lies between the second and the third, nearer the
+/// second. With one more on the first, the box between is the second's
+/// glimpse. With another on the second itself, all three are glimpsed:
+/// the box between goes on to the third, which nearest-first would have
+/// left without.
+#[test]
+fn as_many_subjects_are_glimpsed_as_the_boxes_allow() {
+    let wide = |x: f64| Rect::from_center(Point { x, y: 0.5 }, 0.12, 0.3);
+    let found = [
+        person_det("person", wide(0.30)),
+        person_det("person", wide(0.40)),
+        person_det("person", wide(0.50)),
+    ];
+    let mut s = store();
+    s.ingest_detections(t(0.0), &found);
+    s.ingest_detections(t(1.0), &found);
+    let mut live = ids(&s);
+    assert_eq!(live.len(), 3);
+    live.sort_by(|a, b| cx(&s, *a).total_cmp(&cx(&s, *b)));
+    let gate = s.config().match_iou;
+    let between = wide(0.445);
+    let (second, third) = (
+        same_place(&wide(0.40), &between, gate).expect("at the second's place"),
+        same_place(&wide(0.50), &between, gate).expect("and at the third's"),
+    );
+    assert!(second > third, "nearer the second");
+    assert!(same_place(&wide(0.30), &between, gate).is_none());
+    let sorted = |mut v: Vec<SubjectId>| {
+        v.sort();
+        v
+    };
+
+    let two = [
+        faint_person("person", wide(0.30)),
+        faint_person("person", between),
+    ];
+    assert_eq!(
+        s.clone().ingest_glimpses(t(2.0), &[], &two),
+        sorted(vec![live[0], live[1]]),
+        "the box between is the second's"
+    );
+    let three = [
+        faint_person("person", wide(0.30)),
+        faint_person("person", between),
+        faint_person("person", wide(0.40)),
+    ];
+    assert_eq!(
+        s.ingest_glimpses(t(2.0), &[], &three),
+        sorted(live.clone()),
+        "the box between goes on to the third"
+    );
+}

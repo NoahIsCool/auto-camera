@@ -23,9 +23,9 @@
 //! * Results describe the frame that was passed in; the caller keeps the
 //!   frame's source, sequence number and PTS alongside them.
 //! * A detector may hand over its *faint* boxes beside what it found
-//!   ([`Seen`]): boxes that scored under their query's threshold and that
-//!   the query would have found at a lower one. They obey every rule
-//!   above, and they are no instances. Nothing is made, moved or framed
+//!   ([`Seen`]): boxes that fell short of what their query asks and that
+//!   the query would have found with lower thresholds. They obey every
+//!   rule above, and they are no instances. Nothing is made, moved or framed
 //!   from a faint box; its one use is to say that something an earlier
 //!   pass found is still where it was on a pass that did not find it.
 //!   What a pass found is the same with and without them.
@@ -97,8 +97,12 @@ pub struct Detection {
 pub struct Seen {
     /// Every instance found: what [`Detector::detect`] returns.
     pub found: Vec<Detection>,
-    /// The faint boxes: under their query's threshold, and no instances.
-    /// A query has none of its found boxes among them.
+    /// The faint boxes: what the query's rule finds only with its
+    /// thresholds lowered, and no instances. A query has none of its
+    /// found boxes among them. Where a rule joins two boxes (a person
+    /// and the thing they hold), either may be the one that fell short,
+    /// so a faint box's own score can be at or above the query's
+    /// threshold.
     pub faint: Vec<Detection>,
 }
 

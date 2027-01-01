@@ -16,8 +16,12 @@
 //! not the thing leaving.
 //!
 //! So a pass may hand over its *faint* boxes beside its detections: boxes
-//! under their prompt's threshold, which are no detections and go through
-//! none of the phases of [`super`]. They have one use, here. A faint box
+//! that fell short of what their prompt asks, which are no detections and
+//! go through none of the phases of [`super`]. They have one use, here. A
+//! box that the pass found and that scores under the store's own floor
+//! (`min_score`) is no detection to the store either (phase 1), and it
+//! speaks as a faint box does: a box must not say less for scoring more.
+//! A faint box
 //! at the place of a subject that the pass did not find is a *glimpse* of
 //! that subject: the pass's word that something is still there. The
 //! record keeps when it was last glimpsed ([`SubjectRecord::last_glimpsed`]),
@@ -59,12 +63,18 @@
 //! (the model also boxes a head and shoulders as "a person") or a second
 //! box on it, and the thing was found. Without this rule it could keep
 //! another subject believed: a twin whose tracker has drifted onto
-//! somebody, which the missing detections are there to remove.
+//! somebody, which the missing detections are there to remove. What was
+//! found is what the store took as found: a box under its floor is no
+//! whole that another could be a part of.
 //!
-//! One faint box is one thing, so the boxes of a query are assigned to
-//! the subjects one to one, as many as can be and the closest pairs among
-//! those ([`crate::assignment`]), and a subject that answers several
-//! queries is glimpsed once.
+//! One faint box is one thing, and a subject needs one glimpse. So the
+//! boxes of a pass are assigned to the subjects one to one, all prompts
+//! in one assignment: as many pairs as can be, and the closest among
+//! those ([`crate::assignment`]). A subject that answers several prompts
+//! is glimpsed once, by a box of any of them, and which one it takes
+//! never costs a neighbour the only box that could speak for it. Prompt
+//! by prompt that would depend on the order of the prompts, which is the
+//! order of their names.
 //!
 //! # Limits
 //!
@@ -75,6 +85,15 @@
 //!   where that is the thing itself, turned away or half hidden, keeping
 //!   the subject is right, and where it is not, the subject outlives its
 //!   thing by some passes.
+//! * The rule of parts is blunt. A subject whose box lies inside a bigger
+//!   box that its prompt found on the pass (someone half hidden behind the
+//!   speaker, a person inside a box around the whole group, a small thing
+//!   inside a bigger one that is tracked by itself) is not glimpsed by the
+//!   faint box on it, since that box is a part of the bigger one to this
+//!   rule. Geometry alone does not tell such a subject from the drifted
+//!   twin the rule is for. On one of three stage recordings it turned
+//!   away 37 of the 41 faint boxes that lay on a "guitar" subject the
+//!   pass had not found.
 //! * A faint box says nothing about where its subject is. A subject that
 //!   walks is followed by its tracker, glimpsed or not.
 //! * Whether a tracker's loss of a subject counts as *followed*
@@ -85,13 +104,17 @@
 //!
 //! * Only [`SubjectRecord::last_glimpsed`] changes, and only forwards in
 //!   time: nothing else of any record, no subject's state, no event.
-//! * Without faint boxes nothing changes, whatever the detections.
+//! * Without faint boxes, and without a found box under the store's
+//!   floor, nothing changes, whatever else the pass found.
 //! * A faint box glimpses at most one subject, and a subject is glimpsed
 //!   by at most one box of a pass.
-//! * Deterministic: queries in sorted order, subjects in id order, equal
-//!   assignments as [`crate::assignment`] resolves them.
+//! * Who is glimpsed does not depend on what the prompts are called.
+//! * A box speaks no less for scoring more: one that the pass found under
+//!   the store's floor glimpses whom it would glimpse as a faint box.
+//! * Deterministic: boxes as handed over, the faint ones first; subjects
+//!   in id order; equal assignments as [`crate::assignment`] resolves
+//!   them.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use ac_core::{Extent, QueryId, Rect, SubjectId};
@@ -109,7 +132,9 @@ const PART: f64 = 0.5;
 
 /// A faint box that may be a glimpse.
 #[derive(Debug, Clone, Copy)]
-struct Faint {
+struct Faint<'a> {
+    /// The prompt it is a box of.
+    query: &'a QueryId,
     /// The sanitized box.
     bbox: Rect,
     /// What the box covers.
@@ -125,32 +150,37 @@ fn part_of(bbox: &Rect, whole: &Rect) -> bool {
     area > 0.0 && shared / area >= PART
 }
 
-/// The `faint` boxes that may be glimpses, by query in sorted order: those
-/// with a score and a box, less the parts of what the same query `found`.
-fn open<'a>(found: &[Detection], faint: &'a [Detection]) -> BTreeMap<&'a QueryId, Vec<Faint>> {
-    let mut by_query: BTreeMap<&QueryId, Vec<Faint>> = BTreeMap::new();
-    for d in faint {
+/// The boxes of a pass that may be glimpses, as handed over and the faint
+/// ones first. They are the `faint` boxes and the boxes that the pass
+/// `found` under the store's `floor`, which were no detections to the
+/// store ([`super`], phase 1); of them those with a score and a box, less
+/// the parts of what the same query found at or above the floor.
+fn open<'a>(found: &'a [Detection], faint: &'a [Detection], floor: f32) -> Vec<Faint<'a>> {
+    // What phase 1 took as found. Written so that a NaN is not.
+    let taken = |d: &&Detection| d.score >= floor && d.score <= 1.0;
+    let wholes: Vec<(&QueryId, Rect)> = found
+        .iter()
+        .filter(taken)
+        .filter_map(|f| Some((&f.query, sanitize(&f.bbox)?)))
+        .collect();
+    let under = found.iter().filter(|d| d.score < floor);
+    faint
+        .iter()
+        .chain(under)
         // A score is a probability; written so that a NaN is dropped.
-        if !(d.score >= 0.0 && d.score <= 1.0) {
-            continue;
-        }
-        let Some(bbox) = sanitize(&d.bbox) else {
-            continue;
-        };
-        let part = found
-            .iter()
-            .filter(|f| f.query == d.query)
-            .filter_map(|f| sanitize(&f.bbox))
-            .any(|whole| part_of(&bbox, &whole));
-        if !part {
-            let extent = d.extent;
-            by_query
-                .entry(&d.query)
-                .or_default()
-                .push(Faint { bbox, extent });
-        }
-    }
-    by_query
+        .filter(|d| d.score >= 0.0 && d.score <= 1.0)
+        .filter_map(|d| {
+            let bbox = sanitize(&d.bbox)?;
+            let part = wholes
+                .iter()
+                .any(|(query, whole)| **query == d.query && part_of(&bbox, whole));
+            (!part).then_some(Faint {
+                query: &d.query,
+                bbox,
+                extent: d.extent,
+            })
+        })
+        .collect()
 }
 
 impl SubjectStore {
@@ -159,9 +189,10 @@ impl SubjectStore {
     /// subjects glimpsed, in id order. See the module docs.
     ///
     /// Call it after [`SubjectStore::ingest_detections`] for the same
-    /// pass, with that pass's detections as `found`: a subject is only
-    /// glimpsed by a pass that did not find it, and a faint box that is a
-    /// part of what its query found is nobody's glimpse.
+    /// pass, with that pass's detections as `found`, all of them: a
+    /// subject is only glimpsed by a pass that did not find it, a faint
+    /// box that is a part of what its query found is nobody's glimpse,
+    /// and a box found under the store's floor speaks as a faint one.
     pub fn ingest_glimpses(
         &mut self,
         pts: Duration,
@@ -169,35 +200,42 @@ impl SubjectStore {
         faint: &[Detection],
     ) -> Vec<SubjectId> {
         let gate = self.config.match_iou;
-        let mut glimpsed = BTreeSet::new();
-        for (query, boxes) in open(found, faint) {
-            let may = |r: &&SubjectRecord| {
-                r.is_tracking()
-                    && !r.orphaned
-                    && r.confirmed
-                    && r.last_detected < pts
-                    && r.answers(query)
-                    && !glimpsed.contains(&r.id())
-            };
-            let subjects: Vec<SubjectId> = self
-                .subjects
-                .values()
-                .filter(may)
-                .map(SubjectRecord::id)
-                .collect();
-            let pairs = match_pairs(boxes.len(), subjects.len(), |r, c| {
-                let (faint, rec) = (&boxes[r], &self.subjects[&subjects[c]]);
-                let there = same_place(&rec.box_at(pts), &faint.bbox, gate)?;
-                (faint.extent == rec.subject.extent).then_some(1.0 - there)
-            });
-            for (_, c) in pairs {
-                let id = subjects[c];
-                let rec = self.subjects.get_mut(&id).expect("listed ids are live");
-                rec.last_glimpsed = Some(rec.last_glimpsed.map_or(pts, |g| g.max(pts)));
-                glimpsed.insert(id);
-            }
+        let boxes = open(found, faint, self.config.min_score);
+        if boxes.is_empty() {
+            return Vec::new();
         }
-        glimpsed.into_iter().collect()
+        let may = |r: &&SubjectRecord| {
+            r.is_tracking() && !r.orphaned && r.confirmed && r.last_detected < pts
+        };
+        let subjects: Vec<(SubjectId, Rect)> = self
+            .subjects
+            .values()
+            .filter(may)
+            .map(|r| (r.id(), r.box_at(pts)))
+            .collect();
+        // Every pair's cost once: the assignment asks for each many times.
+        let costs: Vec<Option<f64>> = boxes
+            .iter()
+            .flat_map(|faint| {
+                let records = &self.subjects;
+                subjects.iter().map(move |(id, at)| {
+                    let rec = &records[id];
+                    let its = rec.answers(faint.query) && faint.extent == rec.subject.extent;
+                    let there = same_place(at, &faint.bbox, gate)?;
+                    its.then_some(1.0 - there)
+                })
+            })
+            .collect();
+        let pairs = match_pairs(boxes.len(), subjects.len(), |r, c| {
+            costs[r * subjects.len() + c]
+        });
+        let mut glimpsed: Vec<SubjectId> = pairs.iter().map(|&(_, c)| subjects[c].0).collect();
+        glimpsed.sort_unstable();
+        for id in &glimpsed {
+            let rec = self.subjects.get_mut(id).expect("listed ids are live");
+            rec.last_glimpsed = Some(rec.last_glimpsed.map_or(pts, |g| g.max(pts)));
+        }
+        glimpsed
     }
 }
 

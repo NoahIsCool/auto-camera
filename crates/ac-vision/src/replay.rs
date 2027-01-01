@@ -35,6 +35,13 @@
 //! from before faint boxes reads such a log as what its passes found,
 //! which is what it would have made of those passes itself.
 //!
+//! Every line written reads back. JSON has no number for a NaN or an
+//! infinity, and a line with `null` in a number's place is refused by the
+//! reader, which would cost a run its whole log. So a box whose score or
+//! coordinates are no numbers is left out of its line, in either list.
+//! Nothing is lost by it: such a box is no detection and no glimpse to the
+//! subject store, live or replayed (`ac_subjects::associate`, phase 1).
+//!
 //! # Answering by PTS
 //!
 //! A request on a frame is answered with the pass of the frame's source
@@ -135,10 +142,26 @@ impl PassRecord {
     }
 
     /// The record as one line of JSON Lines: compact JSON and a final `\n`.
+    /// A box whose score or coordinates are not finite is left out of the
+    /// line, which would not read back with it (module docs).
     pub fn to_json_line(&self) -> String {
+        let writable = |d: &Detection| {
+            let b = &d.bbox;
+            d.score.is_finite() && [b.x, b.y, b.w, b.h].iter().all(|v| v.is_finite())
+        };
+        let cleaned;
+        let record = if self.detections.iter().chain(&self.faint).all(writable) {
+            self
+        } else {
+            let mut clean = self.clone();
+            clean.detections.retain(writable);
+            clean.faint.retain(writable);
+            cleaned = clean;
+            &cleaned
+        };
         // Ids, numbers and derived structs only, with no maps, so
         // serializing cannot fail.
-        let mut line = serde_json::to_string(self).expect("a pass record always serializes");
+        let mut line = serde_json::to_string(record).expect("a pass record always serializes");
         line.push('\n');
         line
     }

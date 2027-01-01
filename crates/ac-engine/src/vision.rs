@@ -51,8 +51,9 @@
 //!   detector that was down for a minute has not vouched for anyone).
 //!
 //!   A pass that does not find a subject may still have a *faint* box
-//!   of one of its prompts where the subject's box is: one that scored
-//!   under its threshold ([`ac_vision::Seen`]). That pass has *glimpsed*
+//!   of one of its prompts where the subject's box is: one that fell
+//!   short of its threshold ([`ac_vision::Seen`]), or that the pass found
+//!   and the store's floor refused. That pass has *glimpsed*
 //!   the subject, and for this rule a glimpse is the detector's word
 //!   like a detection: what counts is the later of the two
 //!   ([`ac_subjects::SubjectRecord::last_vouched`]). A model's score for
@@ -144,7 +145,8 @@ pub struct VisionStats {
     /// subject.
     pub unvouched_observations: u64,
     /// Times a pass that did not find a subject glimpsed it: had a faint
-    /// box of one of its prompts where it stood.
+    /// box of one of its prompts, or one found under the store's floor,
+    /// where it stood.
     pub glimpses: u64,
 }
 
@@ -340,8 +342,11 @@ impl SourceVision {
     /// its `faint` boxes, each of which may speak for one subject that
     /// the pass did not find and that stands where the box is
     /// ([`SubjectStore::ingest_glimpses`]; module docs, "Detections vouch
-    /// for existence"). Only boxes of `live_queries` count, in both
-    /// lists. Returns the events of the detections: a glimpse is none.
+    /// for existence"). A box that the pass found under the store's floor
+    /// is no detection to the store and speaks as a faint one, so the
+    /// store is asked on every pass, with or without faint boxes. Only
+    /// boxes of `live_queries` count, in both lists. Returns the events
+    /// of the detections: a glimpse is none.
     pub fn on_seen(
         &mut self,
         seen: &VideoFrame,
@@ -351,11 +356,9 @@ impl SourceVision {
         live_queries: &[QueryId],
     ) -> Vec<StoreEvent> {
         let events = self.on_detections(seen, newest, found, live_queries);
-        if !faint.is_empty() {
-            let (found, faint) = (of_live(found, live_queries), of_live(faint, live_queries));
-            let glimpsed = self.store.ingest_glimpses(seen.pts, &found, &faint);
-            self.stats.glimpses += glimpsed.len() as u64;
-        }
+        let (found, faint) = (of_live(found, live_queries), of_live(faint, live_queries));
+        let glimpsed = self.store.ingest_glimpses(seen.pts, &found, &faint);
+        self.stats.glimpses += glimpsed.len() as u64;
         events
     }
 

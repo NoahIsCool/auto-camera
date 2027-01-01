@@ -46,7 +46,9 @@
 //! 1. Feed each detector batch with [`SubjectStore::ingest_detections`] and
 //!    each tracker step with [`SubjectStore::ingest_tracks`], using the PTS of
 //!    the frame they were computed on. PTS must not go backwards across a
-//!    source restart; start a new store instead.
+//!    source restart; start a new store instead. After a batch, hand the
+//!    same pass's detections and its faint boxes, if its detector gives
+//!    any, to [`SubjectStore::ingest_glimpses`].
 //! 2. Call [`SubjectStore::tick`] once per frame.
 //! 3. Act on tracker events: start or restart a tracker on
 //!    [`StoreEvent::NeedsTrackerStart`] and drop the previous tracker's

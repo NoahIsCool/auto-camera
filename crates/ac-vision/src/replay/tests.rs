@@ -463,3 +463,49 @@ fn a_pass_recorded_without_faint_boxes_is_seen_with_none() {
         Seen::only(vec![det("person", 0.3, 0.9, Extent::Person)])
     );
 }
+
+/// A line that is written reads back, whatever a detector handed over.
+/// JSON has no number for a NaN or an infinity: a box with such a score
+/// or coordinate is left out of the line, in either list, and the rest of
+/// the pass and the passes around it read as they were. With `null` in
+/// the number's place the reader refused the line, and a run lost its
+/// whole log to one box.
+#[test]
+fn a_box_without_a_number_is_left_out_of_its_line_and_the_log_reads() {
+    let good = det("person", 0.3, 0.6, Extent::Person);
+    let off = |x: f64, w: f64| Detection {
+        bbox: Rect { x, w, ..good.bbox },
+        ..good.clone()
+    };
+    let scored = |score: f32| Detection {
+        score,
+        ..good.clone()
+    };
+    let bad = [
+        scored(f32::NAN),
+        scored(f32::INFINITY),
+        scored(f32::NEG_INFINITY),
+        off(f64::NAN, 0.1),
+        off(0.2, f64::INFINITY),
+    ];
+    let want = pass("cam", 1, 33, 0.3).with_faint(vec![faint("person", 0.5)]);
+    for bad in bad {
+        // Among what the pass found, among its faint boxes, and in both.
+        for (found, faintly) in [(true, false), (false, true), (true, true)] {
+            let mut record = want.clone();
+            if found {
+                record.detections.push(bad.clone());
+            }
+            if faintly {
+                record.faint.insert(0, bad.clone());
+            }
+            let line = record.to_json_line();
+            assert!(!line.contains("null"), "{line}");
+            assert_eq!(PassRecord::from_json_line(&line), Ok(want.clone()));
+            assert_eq!(line, want.to_json_line());
+            let log = [pass("cam", 0, 0, 0.3), record, pass("cam", 2, 66, 0.3)];
+            let back = parse_pass_log(&text(&log)).expect("the whole log reads");
+            assert_eq!(back, [log[0].clone(), want.clone(), log[2].clone()]);
+        }
+    }
+}

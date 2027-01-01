@@ -127,8 +127,8 @@ pub struct DiscoveryResult {
     pub queries: Vec<QueryId>,
     /// The detections, or the detector's error message.
     pub outcome: Result<Vec<Detection>, String>,
-    /// The boxes the pass scored under their thresholds, which are no
-    /// detections ([`ac_vision::Seen::faint`]): empty for a failed pass
+    /// The boxes of the pass that fell short of its thresholds, which are
+    /// no detections ([`ac_vision::Seen::faint`]): empty for a failed pass
     /// and for a detector that gives none.
     pub faint: Vec<Detection>,
     /// Processing time of the detector pass.

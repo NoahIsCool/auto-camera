@@ -369,3 +369,57 @@ fn every_subject_a_pass_glimpses_is_counted() {
     }
     assert_eq!(counts, [0, 0, 2, 3]);
 }
+
+/// Runs the performer at `x = 100`: the passes at 0 s and 1 s find them
+/// at 0.9, and each of the ten after them, one a second, sees the same
+/// box at `score`, handed over among the found boxes (`as_found`) or
+/// among the faint ones. Then 25 more frames.
+fn seen_weakly(score: f32, as_found: bool) -> SourceVision {
+    let mut v = vision();
+    let weak = ac_vision::Detection {
+        score,
+        ..walker_seen(100)
+    };
+    for seq in 0..=(30 * 11 + 25) {
+        let frame = walker_frame(seq, 100);
+        v.on_frame(&frame);
+        if seq % 30 == 0 {
+            let one = std::slice::from_ref(&weak);
+            match (seq / 30 < 2, as_found) {
+                (true, _) => v.on_seen(&frame, Some(&frame), &[walker_seen(100)], &[], &person()),
+                (false, true) => v.on_seen(&frame, Some(&frame), one, &[], &person()),
+                (false, false) => v.on_seen(&frame, Some(&frame), &[], one, &person()),
+            };
+        }
+    }
+    v
+}
+
+/// A box speaks no less for scoring more. The store's floor (0.35 unless
+/// the studio lowers it) can lie above the threshold at which a detector
+/// finds a box. Seen at 0.29 on every pass, as a faint box, the performer
+/// is kept; seen at 0.32, which the detector found and the store's floor
+/// refused, they are kept as well, by a pass that hands over no faint box
+/// at all. Before, they were lost after four such passes.
+#[test]
+fn a_box_found_under_the_stores_floor_keeps_a_subject_as_a_faint_one_does() {
+    assert_eq!(vision().store().config().min_score, 0.35);
+    let kept = |v: &SourceVision| {
+        let rec = v.store().record(ID).unwrap();
+        (
+            rec.subject.state,
+            v.stats().unvouched_observations,
+            v.stats().glimpses,
+            rec.last_detected,
+        )
+    };
+    let want = (ac_core::TrackState::Tracking, 0, 10, pts(30));
+    assert_eq!(kept(&seen_weakly(0.29, false)), want);
+    assert_eq!(kept(&seen_weakly(0.32, true)), want);
+    // At the floor the box is a detection, and nobody is glimpsed.
+    let found = seen_weakly(0.35, true);
+    assert_eq!(
+        kept(&found),
+        (ac_core::TrackState::Tracking, 0, 0, pts(30 * 11))
+    );
+}

@@ -252,8 +252,11 @@ fn a_query_with_a_threshold_of_its_own_has_its_own_keep_floor() {
     );
 }
 
+/// A prompt for things has no more boxes, found and faint together, than
+/// the most it may have: the faint ones take the room the found ones
+/// leave, best first.
 #[test]
-fn a_query_has_no_more_boxes_than_the_most_it_may_have_found_and_faint_together() {
+fn the_faint_boxes_of_a_prompt_for_things_take_the_room_the_found_ones_leave() {
     let scores = [0.9, 0.8, 0.29, 0.28, 0.27, 0.26, 0.25];
     let seen: Vec<Detection> = scores
         .iter()
@@ -272,6 +275,32 @@ fn a_query_has_no_more_boxes_than_the_most_it_may_have_found_and_faint_together(
         of(&out.faint, "guitar"),
         [(place(2), 0.29), (place(3), 0.28)]
     );
+}
+
+/// A prompt for people can have its most of each. At the thresholds the
+/// performer's box is the one person there is. At the keep floors two
+/// fainter people stand inside it, which makes it a group's box to the
+/// same rules, and the better of the two is the prompt's one pick: found
+/// the performer, faint the person inside, two boxes where the prompt may
+/// have one of a kind. Neither list is longer than the most there may be.
+#[test]
+fn a_prompt_for_people_can_have_its_most_found_and_its_most_faint() {
+    let performer = r(0.40, 0.20, 0.60, 0.90);
+    let left = r(0.40, 0.30, 0.49, 0.90);
+    let right = r(0.51, 0.30, 0.60, 0.90);
+    let seen = [
+        person(performer, 0.20),
+        person(left, 0.10),
+        person(right, 0.09),
+    ];
+    let params = MatchParams {
+        keep: 0.5,
+        max_per_query: 1,
+        ..MatchParams::default()
+    };
+    let out = MatchPlan::new(&queries(), |_| None, params).see(&seen);
+    assert_eq!(of(&out.found, "everyone"), [(performer, 0.20)]);
+    assert_eq!(of(&out.faint, "everyone"), [(left, 0.10)]);
 }
 
 /// A small generator of numbers that look random and are the same on

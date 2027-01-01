@@ -61,7 +61,10 @@
 //!   keep fraction and whatever boxes under the thresholds are passed in.
 //! * No faint box is a found box of its query: one query never has one
 //!   box in both lists.
-//! * A query has at most `max_per_query` faint boxes.
+//! * A query has at most `max_per_query` faint boxes. A query for things
+//!   has no more than that found and faint together; a query for people
+//!   can have that many of each, since at the lower floors another box
+//!   can be the person that a found one was.
 //! * With a keep fraction of 1 there are no faint boxes and the decode
 //!   floors are the thresholds: the matcher as it was before faint boxes.
 //! * Pure and deterministic.
