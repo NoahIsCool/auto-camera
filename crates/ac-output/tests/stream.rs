@@ -31,6 +31,7 @@ use ac_output::{
     EncoderStats, OutputConfig, OutputError, RecordingEnd, StreamHealth, StreamState,
     mux_stats_supported,
 };
+use ac_proc::Guarded;
 use common::{Feed, Receiver, assert_kept_up, dropped_unasked, free_port};
 
 /// Stream key in the URLs; it must never show in an error.
@@ -81,7 +82,7 @@ fn release_major(version: &str) -> Option<u32> {
 /// [`mux_stats_supported`], so a probe that misses the option fails these
 /// tests instead of skipping their bitrate checks.
 fn bitrate_expected() -> bool {
-    let out = Command::new("ffmpeg").arg("-version").output().unwrap();
+    let out = Command::new("ffmpeg").arg("-version").answer().unwrap();
     let version = String::from_utf8_lossy(&out.stdout);
     let expected = release_major(&version).is_none_or(|major| major >= 6);
     if expected {

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use ac_core::ShotId;
 use ac_engine::{Engine, EngineCommand, EngineHandle, EngineOptions, KeepAwakeState, OutputState};
 use ac_output::{AwakeMode, Caffeinate, caffeinate_args};
+use ac_proc::Guarded;
 
 use common::{WAIT, fast_time, have, studio, temp_path};
 
@@ -30,7 +31,10 @@ use common::{WAIT, fast_time, have, studio, temp_path};
 /// (atomically), then waits to be killed.
 fn stand_in(record: &Path) -> Caffeinate {
     let script = r#"printf '%s\n' "$@" > "$0.tmp" && mv "$0.tmp" "$0"; exec sleep 60"#;
+    // Its holds wait for the starts of other programs, which a busy
+    // machine takes its time over.
     Caffeinate::command("/bin/sh", ["-c", script, record.to_str().unwrap()])
+        .waiting(Duration::from_secs(20))
 }
 
 /// True while process `pid` exists, a zombie included.
@@ -38,7 +42,7 @@ fn exists(pid: u32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 

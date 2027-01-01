@@ -18,13 +18,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+use ac_proc::Guarded;
 use serde_json::Value;
 
 /// The workspace crates that may log: the adapters and the apps (the eval
-/// runner drives the engine and decodes files, so it is one of them too).
-const ADAPTERS: [&str; 6] = [
+/// runner drives the engine and decodes files, so it is one of them too;
+/// `ac-proc` starts the adapters' programs). No core crate may depend on
+/// a crate named here.
+const ADAPTERS: [&str; 7] = [
     "ac-engine",
     "ac-output",
+    "ac-proc",
     "ac-sidecar",
     "ac-sources",
     "auto-camera",
@@ -53,7 +57,7 @@ fn workspace() -> BTreeMap<String, BTreeSet<String>> {
         ])
         .arg("--manifest-path")
         .arg(&manifest)
-        .output()
+        .answer()
         .expect("cargo runs");
     assert!(
         out.status.success(),

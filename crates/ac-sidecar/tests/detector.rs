@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ac_core::{Extent, QueryId, Rect};
+use ac_proc::Guarded;
 use ac_sidecar::service::UNNAMED;
 use ac_sidecar::{DetectorConfig, HostConfig, HostError, HostState, SidecarService};
 use ac_vision::{Detector, PromptQuery, VisionError};
@@ -472,7 +473,7 @@ fn a_killed_sidecar_is_restarted_and_stop_keeps_the_count() {
     assert_eq!(service.status().stats.restarts(), 0);
     let killed = std::process::Command::new("kill")
         .args(["-KILL", &first.to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success());
     // Passes fail until the host has seen the loss and, after its 50 ms

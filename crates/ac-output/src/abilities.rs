@@ -11,6 +11,11 @@
 //!
 //! # The questions
 //!
+//! * **Which encoders it was built with** ([`encoder_listing`]): what
+//!   `ffmpeg -encoders` prints. The one question without a safe no:
+//!   without the list no encoder can be chosen, so an ffmpeg that does
+//!   not answer it fails the start, in words, instead of costing a
+//!   feature.
 //! * **Which H.264 encoder works** ([`encoder_works`]): a three-frame
 //!   encode of a test picture. The list of encoders ffmpeg was built with
 //!   cannot say, because a hardware encoder is listed on a machine whose
@@ -34,30 +39,41 @@
 //!
 //! # No clear yes is a no
 //!
-//! An ffmpeg that is missing or does not start, a test run that hangs
-//! (killed after [`PROBE_TIMEOUT`]) or fails for a reason of its own (a
-//! build without the `lavfi` test pictures), a listing that cannot be
-//! read: each is a no. A part left out is a command line every ffmpeg
-//! takes, so a wrong no costs the feature (no measured bitrate, ffmpeg's
-//! own queue lengths, the software encoder) and never the output. A wrong
-//! yes would cost the output, and none of the questions can give one: a
-//! yes is ffmpeg having done the thing.
+//! An ffmpeg that is missing or does not start, a test run or a help
+//! listing that hangs (stopped after [`PROBE_TIMEOUT`]), a test run that
+//! fails for a reason of its own (a build without the `lavfi` test
+//! pictures), a listing that cannot be read: each is a no. (The list of
+//! encoders is the exception named above: there is no start without it.)
+//! A part left out is a command line every ffmpeg takes, so a wrong no
+//! costs the feature (no measured bitrate, ffmpeg's own queue lengths,
+//! the software encoder) and never the output. A wrong yes would cost the
+//! output, and none of the questions can give one: a yes is ffmpeg having
+//! done the thing.
 //!
 //! The test runs read and write nothing of the show's: their picture is
 //! made inside ffmpeg and their output is discarded (`-f null`).
+//!
+//! Every question is put through [`ac_proc`], which starts ffmpeg while
+//! no other program of the app is being started and takes ffmpeg's exit
+//! as its end. `Command::output` waited for the end of ffmpeg's pipe
+//! instead, with no limit, and on a Mac a program started in the same
+//! instant can inherit that pipe. That is most likely what kept an output
+//! "starting" once for as long as its session lasted: the session's own
+//! `caffeinate` was started in that instant. A question whose ffmpeg does
+//! not get its turn to start within ten seconds ([`ac_proc::TURN`]),
+//! because the system has not finished the start of another program, is
+//! unanswered like one that hangs.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use ac_proc::RunError;
 
 use crate::config::EncoderChoice;
 
-/// Longest a test run may take before it counts as failed.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Interval between exit checks of a test run.
-const PROBE_POLL: Duration = Duration::from_millis(10);
+/// Longest a question to ffmpeg may take before it counts as unanswered.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The parts of an encode's command line that only some ffmpeg takes; see
 /// the module docs. The default has none of them: the command line every
@@ -74,12 +90,25 @@ pub struct Abilities {
 /// (`-stats_mux_pre`, ffmpeg 6.0 and newer), from which the stream's
 /// bitrate is measured: its `-h long` listing names the option.
 pub fn mux_stats_supported(ffmpeg: &Path) -> bool {
-    Command::new(ffmpeg)
-        .args(["-hide_banner", "-h", "long"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|out| lists_option(&String::from_utf8_lossy(&out.stdout), "-stats_mux_pre"))
+    listing_within(ffmpeg, &["-hide_banner", "-h", "long"], PROBE_TIMEOUT)
+        .is_ok_and(|help| lists_option(&help, "-stats_mux_pre"))
+}
+
+/// The encoders `ffmpeg` was built with, as `ffmpeg -encoders` lists
+/// them, or why there is no list: an ffmpeg that cannot be started, or
+/// one that has not answered within [`PROBE_TIMEOUT`]. See the module
+/// docs for why this question has no "no".
+pub(crate) fn encoder_listing(ffmpeg: &Path) -> Result<String, RunError> {
+    listing_within(ffmpeg, &["-hide_banner", "-encoders"], PROBE_TIMEOUT)
+}
+
+/// What `ffmpeg args` prints on its standard output, asked for at most
+/// `limit` ([`ac_proc::run`]: an ffmpeg that has printed its list and
+/// exited has answered, whoever still holds its output open).
+fn listing_within(ffmpeg: &Path, args: &[&str], limit: Duration) -> Result<String, RunError> {
+    let mut ask = Command::new(ffmpeg);
+    ask.args(args);
+    Ok(ac_proc::run(&mut ask, limit)?.stdout_text())
 }
 
 /// True when an ffmpeg help listing has a line for `option`, such as
@@ -131,28 +160,13 @@ fn succeeds(probe: Command) -> bool {
 /// True when `probe` ends successfully within `limit`. It runs with
 /// nothing to read and nowhere to write; one that cannot be started has
 /// failed, and one that is still running at the limit is killed and
-/// reaped, so no test run outlives the question.
+/// reaped ([`ac_proc::status`]), so no test run outlives the question.
 fn succeeds_within(mut probe: Command, limit: Duration) -> bool {
-    let child = probe
+    probe
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return false;
-    };
-    let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(PROBE_POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+        .stderr(Stdio::null());
+    ac_proc::status(&mut probe, limit).is_ok_and(|exit| exit.success())
 }
 
 #[cfg(test)]

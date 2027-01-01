@@ -24,6 +24,7 @@ use ac_output::recording_end::end_of;
 use ac_output::{
     AudioFormat, Encoder, EncoderChoice, OutputConfig, OutputError, RecordingEnd, StreamState,
 };
+use ac_proc::Guarded;
 
 /// A small 30 fps libx264 config recording to `path`.
 fn small(path: std::path::PathBuf) -> OutputConfig {
@@ -382,7 +383,7 @@ fn kill_mid_recording(name: &str, rtmp_url: Option<String>) {
     // file.
     let killed = std::process::Command::new("kill")
         .args(["-KILL", &enc.pid().to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success());
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -531,7 +532,7 @@ fn interrupt_mid_recording(name: &str, rtmp_url: Option<String>) -> String {
     // failure's status all the same.
     let sent = std::process::Command::new("kill")
         .args(["-INT", &enc.pid().to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(sent.success());
     // ffmpeg looks for the signal between two frames, so the show goes

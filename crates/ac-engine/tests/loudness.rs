@@ -19,6 +19,7 @@ use std::process::Command;
 
 use ac_core::ShotId;
 use ac_engine::{DetectorSettings, EngineCommand, EngineSnapshot, OutputState};
+use ac_proc::Guarded;
 use ac_sources::SourceConfig;
 
 use common::{WAIT, have, start_real_time, studio, temp_path};
@@ -45,7 +46,7 @@ fn tone_clip(seconds: u32) -> PathBuf {
         ))
         .args(["-c:a", "pcm_s16le", "-c:v", "mpeg4", "-q:v", "4"])
         .arg(&path)
-        .status()
+        .finish()
         .expect("ffmpeg runs");
     assert!(status.success(), "ffmpeg could not make the clip");
     path

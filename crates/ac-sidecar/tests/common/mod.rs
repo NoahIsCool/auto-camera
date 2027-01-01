@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use ac_core::SourceId;
 use ac_media::VideoFrame;
+use ac_proc::Guarded;
 use ac_sidecar::{DetectRequest, HostConfig, Phrase, RgbImage};
 
 /// The fake sidecar built with this crate.
@@ -97,7 +98,7 @@ pub fn exists(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 
@@ -107,7 +108,7 @@ pub fn running(pid: u32) -> bool {
     let Ok(out) = Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .stderr(Stdio::null())
-        .output()
+        .answer()
     else {
         return false;
     };
@@ -149,7 +150,7 @@ pub fn children() -> Vec<String> {
     let out = Command::new("pgrep")
         .arg("-P")
         .arg(std::process::id().to_string())
-        .output()
+        .answer()
         .expect("pgrep runs");
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()

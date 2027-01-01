@@ -185,7 +185,8 @@ mod process {
     fn a_helper_that_is_stuck_is_left_behind_at_the_limit() {
         let fake = FakeFfmpeg::new("shutdown-stuck");
         fake.hold_probe(true);
-        let caffeinate = Caffeinate::command("/bin/sh", ["-c", "exec sleep 60", "fake-caffeinate"]);
+        let caffeinate = Caffeinate::command("/bin/sh", ["-c", "exec sleep 60", "fake-caffeinate"])
+            .waiting(std::time::Duration::from_secs(20));
         let mut c =
             OutputController::new(fake.settings()).with_keep_awake(caffeinate, AwakeMode::System);
         c.start(None, Some(fake.path("show.mp4")), None).unwrap();

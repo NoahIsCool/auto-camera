@@ -352,3 +352,57 @@ fn a_recording_given_up_mid_session_shows_in_the_view_and_the_session_goes_on() 
     assert_eq!(c.view().recording_failed, None);
     c.shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_start_does_not_wait_for_whoever_holds_the_pipe_of_ffmpegs_first_answer() {
+    use ac_proc::Guarded;
+
+    // What a Mac most likely showed: ffmpeg had listed its encoders and
+    // exited, but a program started in the same instant (the session's
+    // own `caffeinate`) had inherited the pipe of that answer, and the
+    // output stayed "starting" for as long as that program lived. Here it
+    // lives for a minute, three times what this test waits for the start.
+    let fake = fake::FakeFfmpeg::new("linger");
+    fake.linger();
+    let mut c = OutputController::new(fake.settings());
+    c.start(None, Some(fake.path("show.mp4")), None).unwrap();
+    wait_for(&mut c, |s| *s != OutputState::Starting);
+    assert_eq!(c.state(), &OutputState::Running, "{:?}", c.view());
+    // The stand-in had left its process behind: the answer's pipe was
+    // open all the while the start went on. Being the stand-in's own,
+    // that process was ended with the question.
+    let lingerer = fake.lingerer().expect("the answer left a process behind");
+    let alive = || {
+        // `ps` exits unsuccessfully for a process that is gone, which is
+        // an answer; a `ps` that could not be run is none, and neither
+        // is one that complains (of an option it does not know, say).
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &lingerer.to_string()])
+            .answer()
+            .expect("ps runs");
+        let complaint = ps.stderr_text();
+        assert!(complaint.trim().is_empty(), "ps: {complaint}");
+        let stat = ps.stdout_text();
+        // Gone, or killed and waiting for a reaper that a container may
+        // not have.
+        !(stat.trim().is_empty() || stat.trim_start().starts_with('Z'))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "process {lingerer} still holds the pipe"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Its id is the system's to give away now: nothing signals it later.
+    fake.lingerer_is_gone();
+    c.stop().unwrap();
+    wait_for(&mut c, |s| *s == OutputState::Finished);
+    assert_eq!(c.state(), &OutputState::Finished);
+    assert_eq!(
+        std::fs::read_to_string(fake.path("show.mp4")).unwrap(),
+        fake::whole(1)
+    );
+}

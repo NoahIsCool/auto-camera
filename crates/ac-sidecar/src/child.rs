@@ -32,13 +32,19 @@
 //! processes it started, which would otherwise hold its pipes open and
 //! outlive the host.
 //!
-//! The group is signalled before the child is reaped when the host kills
-//! it, so its id is still reserved. When the child exits by itself the
-//! group is signalled just after the reap, to take helpers it left
-//! behind: while any member lives the group id cannot be reused (POSIX),
-//! and with none left it could only be reused if the pid counter wrapped
-//! around within those microseconds. Dropping a `Process` that was not
-//! finished kills it at once.
+//! The group is always signalled before the child is reaped, so that its
+//! id, which names the group, is still the child's own: when the host
+//! kills it, and also when it exits by itself and the signal is for the
+//! helpers it left behind. For that the exit is asked for in a way that
+//! leaves the child unwaited ([`ac_proc::has_exited`]); a child that was
+//! waited on first would have given its id back to the system, and the
+//! signal could then meet a program that was given that id since. For
+//! the same reason a child that the system no longer knows as this
+//! process's (something else has waited on it) is not signalled at all,
+//! nor are the helpers it may have left: its id names nothing of its own
+//! any more. Any other failure of that question says nothing of the
+//! kind, and the child is killed like one that does not end in time.
+//! Dropping a `Process` that was not finished kills it at once.
 //!
 //! # Log order
 //!
@@ -234,7 +240,7 @@ impl Process {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut child = cmd.spawn()?;
+        let mut child = ac_proc::spawn(&mut cmd)?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (writer_tx, writer_rx) = sync_channel::<Outgoing>(1);
         let (events_tx, events_rx) = sync_channel::<Event>(EVENT_CAPACITY);
@@ -315,22 +321,32 @@ impl Process {
         let deadline = Instant::now() + grace;
         let mut exit = Exit::default();
         loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    exit.status = Some(status);
+            match ac_proc::has_exited(&mut self.child) {
+                Ok(true) => {
                     // Helpers it left behind would hold its pipes open and
-                    // outlive the host; see the module docs.
+                    // outlive the host. The child is not waited on yet, so
+                    // the group's id is still its own; see the module docs.
                     kill_group(self.pid);
+                    exit.status = self.child.wait().ok();
                     break;
                 }
-                Ok(None) if Instant::now() < deadline => {
+                Ok(false) if Instant::now() < deadline => {
                     // Late output is of no use now; draining it keeps the
                     // reader, and so the child's own writes, from blocking
                     // its exit.
                     while self.try_event().is_some() {}
                     thread::sleep(EXIT_POLL);
                 }
-                _ => {
+                Err(e) if ac_proc::not_ours(&e) => {
+                    // No child of this process's any more: it has been
+                    // waited on, and its id may be another program's by
+                    // now, so nothing is signalled; see the module docs.
+                    exit.status = self.child.try_wait().ok().flatten();
+                    break;
+                }
+                // Out of time, or an answer that says nothing of the
+                // child: it is still this process's, and is killed.
+                Ok(false) | Err(_) => {
                     kill_group(self.pid);
                     let _ = self.child.kill();
                     exit.status = self.child.wait().ok();
@@ -376,22 +392,12 @@ fn join_within(threads: Vec<JoinHandle<()>>, limit: Duration) -> usize {
     detached
 }
 
-/// Kills process group `pid`, the child's (see the module docs). Best
-/// effort: there is no safe system call for it in `std`, so this runs
-/// `kill`; without it, killing the child itself still happens.
-#[cfg(unix)]
+/// Kills process group `pid`, the child's (see the module docs), by the
+/// system's own call ([`ac_proc::kill_group`]). Where there are no
+/// process groups, killing the child itself still happens.
 fn kill_group(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{pid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    ac_proc::kill_group(pid);
 }
-
-/// No process groups here; killing the child is all there is.
-#[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
 
 /// The writer thread: writes each frame, reports it written, and closes
 /// stdin when the channel closes.

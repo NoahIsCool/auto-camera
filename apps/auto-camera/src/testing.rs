@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// True when `tool -version` succeeds. When it does not and
 /// `AC_REQUIRE_FFMPEG` is set (CI), panics instead of letting the caller
 /// skip.
@@ -22,7 +24,7 @@ pub fn have(tool: &str) -> bool {
         .arg("-version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success());
     let required = std::env::var_os("AC_REQUIRE_FFMPEG").is_some_and(|v| !v.is_empty() && v != "0");
     assert!(

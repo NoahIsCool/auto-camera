@@ -1,8 +1,10 @@
 //! Unit tests of [`Process::spawn`]'s `started` callback, against small
 //! `sh` commands: what it logs comes before the child's own lines however
 //! early the child wrote them, and it is not called for a command that
-//! cannot start. Everything else about a process is tested through the
-//! host, against the fake sidecar (`tests/host.rs`).
+//! cannot start; and of the one end that the host cannot bring about, a
+//! child that was waited on behind [`Process::finish`]. Everything else
+//! about a process is tested through the host, against the fake sidecar
+//! (`tests/host.rs`).
 //!
 //! No test here depends on timing to pass: each waits for the child (by
 //! [`Process::finish`], which also joins the log drain) and then reads the
@@ -120,6 +122,81 @@ fn a_child_that_fills_the_pipe_before_the_start_is_logged_loses_no_line() {
             format!("flood line {i}, padded to some fifty bytes in all")
         );
     }
+}
+
+/// The process ids of the `sleep`s of exactly `seconds` that run now.
+fn sleepers(seconds: &str) -> Vec<String> {
+    use ac_proc::Guarded;
+    let listed = Command::new("ps")
+        .args(["-ax", "-o", "pid=", "-o", "args="])
+        .answer()
+        .expect("ps runs");
+    let line = format!("sleep {seconds}");
+    listed
+        .stdout_text()
+        .lines()
+        .filter_map(|l| l.trim().split_once(char::is_whitespace))
+        .filter(|(_, args)| args.trim() == line)
+        .map(|(pid, _)| pid.to_owned())
+        .collect()
+}
+
+/// Ends the helpers that sleep for this many seconds when dropped, each
+/// by its own id, so that a failed assertion leaves none behind.
+struct Helpers(String);
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        use ac_proc::Guarded;
+        for helper in sleepers(&self.0) {
+            let _ = Command::new("kill").args(["-s", "KILL", &helper]).finish();
+        }
+    }
+}
+
+#[test]
+fn a_child_that_was_waited_on_already_is_not_signalled_by_its_id() {
+    use ac_proc::Guarded;
+    // Once a child has been waited on, its id is the system's to give to
+    // another program, and a kill of "the child's group" could meet that
+    // one. A helper that the child left in its group stands for it here
+    // (a `sleep` of a length that no other test or run uses): it must
+    // come through `finish` untouched. It keeps none of the child's
+    // pipes, so the pipe threads end with the child.
+    let seconds = format!("30.{:07}701", std::process::id());
+    let _tidy = Helpers(seconds.clone());
+    let logs = LogRing::new(10);
+    let wake = Arc::new(Wake::default());
+    let command = sh("sleep \"$1\" </dev/null >/dev/null 2>&1 &", &[&seconds]);
+    let mut process = Process::spawn(&command, None, &logs, &wake, |_| {}).unwrap();
+    // Waited on behind the back of `finish`.
+    assert!(process.child.wait().unwrap().success());
+    assert!(
+        within(PROMPT, || !sleepers(&seconds).is_empty()),
+        "the helper never ran"
+    );
+    let exit = process.finish(PROMPT);
+    assert!(!exit.killed, "{exit:?}");
+    assert_eq!(exit.detached, 0, "{exit:?}");
+    assert_eq!(
+        exit.status.and_then(|s| s.code()),
+        Some(0),
+        "the exit that the earlier wait learned"
+    );
+    // A kill takes effect when its target next runs: time for one that
+    // was sent to show.
+    thread::sleep(SETTLE);
+    let helpers = sleepers(&seconds);
+    let [helper] = helpers.as_slice() else {
+        panic!("a group was signalled by an id that was no longer the child's: {helpers:?}");
+    };
+    // Ended here, by its own id.
+    let killed = Command::new("kill").args(["-s", "KILL", helper]).finish();
+    assert!(killed.unwrap().success());
+    assert!(
+        within(PROMPT, || sleepers(&seconds).is_empty()),
+        "the helper is left behind"
+    );
 }
 
 #[test]

@@ -49,6 +49,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ac_output::{EncoderStats, OutputConfig, OutputError, ProgramEncoder};
+use ac_proc::Guarded;
 
 /// Longest wait for ffmpeg to report its first frame.
 const START_LIMIT: Duration = Duration::from_secs(20);
@@ -70,7 +71,7 @@ pub fn process_exists(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 
@@ -136,7 +137,7 @@ pub fn sine(sample_rate: u32, channels: u16, hz: f32, seconds: f32) -> Vec<f32> 
 pub fn have_ffmpeg() -> bool {
     let ffprobe = Command::new("ffprobe")
         .arg("-version")
-        .output()
+        .answer()
         .is_ok_and(|o| o.status.success());
     let x264 = ac_output::detect_encoder(Path::new("ffmpeg"), ac_output::Encoder::Libx264).is_ok();
     let required = std::env::var_os("AC_REQUIRE_FFMPEG").is_some_and(|v| !v.is_empty() && v != "0");
@@ -157,7 +158,7 @@ pub fn probe(path: &Path, args: &[&str]) -> HashMap<String, String> {
         .args(args)
         .args(["-of", "default=noprint_wrappers=1"])
         .arg(path)
-        .output()
+        .answer()
         .unwrap();
     assert!(out.status.success(), "ffprobe failed: {out:?}");
     String::from_utf8_lossy(&out.stdout)
@@ -190,7 +191,7 @@ impl Receiver {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(File::create(log).unwrap())
-            .spawn()
+            .start()
             .unwrap();
         Self { child }
     }

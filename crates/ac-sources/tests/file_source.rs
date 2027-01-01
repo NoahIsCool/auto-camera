@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use ac_core::SourceId;
 use ac_media::{AudioBlock, MediaError, SourceInfo, SourceState, VideoFrame, VideoSource};
+use ac_proc::Guarded;
 use ac_sources::{
     Backoff, FfmpegTools, FileOptions, FileSource, FrameRate, SourceConfig, SupervisedSource,
     VirtualClock, WallClock, open_source, probe,
@@ -54,7 +55,7 @@ fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 
@@ -175,7 +176,7 @@ fn clip_with_audio(tools: &FfmpegTools, dir: &Path, name: &str, pan: &str) -> Pa
         .args(["-af", &format!("pan={pan}"), "-c:a", "pcm_s16le"])
         .args(["-c:v", "mpeg4", "-q:v", "4"])
         .arg(&path)
-        .status()
+        .finish()
         .unwrap();
     assert!(status.success(), "ffmpeg could not make {name}");
     path
@@ -275,7 +276,7 @@ fn stop_and_drop_leave_no_child_processes() {
 fn kill(pid: u32) {
     let killed = Command::new("kill")
         .args(["-KILL", &pid.to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success(), "kill {pid}");
 }
@@ -463,7 +464,7 @@ fn unusable_files_fail_to_open() {
         .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
         .arg("sine=duration=0.2")
         .arg(&wav)
-        .status()
+        .finish()
         .unwrap();
     assert!(made.success());
     for (path, needle) in [

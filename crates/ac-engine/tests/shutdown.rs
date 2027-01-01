@@ -82,11 +82,12 @@ mod unix {
     /// Child process ids of this process, as `pgrep -P` lists them.
     #[cfg(not(target_os = "linux"))]
     fn children() -> Vec<String> {
-        let out = std::process::Command::new("pgrep")
-            .arg("-P")
-            .arg(std::process::id().to_string())
-            .output()
-            .expect("pgrep runs");
+        let out = ac_proc::Guarded::answer(
+            std::process::Command::new("pgrep")
+                .arg("-P")
+                .arg(std::process::id().to_string()),
+        )
+        .expect("pgrep runs");
         String::from_utf8_lossy(&out.stdout)
             .split_whitespace()
             .map(str::to_owned)

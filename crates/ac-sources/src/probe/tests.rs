@@ -8,6 +8,10 @@
 //! `sleep` (`exec`), so the process the probe kills is the sleeper and no
 //! child is left behind.
 
+use std::time::Instant;
+
+use ac_proc::Guarded;
+
 use super::*;
 
 #[test]
@@ -254,7 +258,7 @@ fn process_exists(pid: &str) -> bool {
     Command::new("kill")
         .args(["-0", pid])
         .stderr(Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 
@@ -324,6 +328,23 @@ fn an_ffprobe_that_hangs_is_killed_at_the_limit() {
         !process_exists(pid.trim()),
         "the sleeper was killed and reaped"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_tools_are_available_only_when_both_run_and_succeed() {
+    // `true` and `false` take any argument and say nothing: a tool that
+    // answers `-version`, and one that fails at it.
+    let tools = |ffmpeg: &str, ffprobe: &str| FfmpegTools {
+        ffmpeg: ffmpeg.into(),
+        ffprobe: ffprobe.into(),
+    };
+    assert!(tools("true", "true").is_available());
+    assert!(!tools("true", "false").is_available(), "ffprobe fails");
+    assert!(!tools("false", "true").is_available(), "ffmpeg fails");
+    let missing = "/nonexistent/tool-for-ac-sources-tests";
+    assert!(!tools("true", missing).is_available(), "no ffprobe");
+    assert!(!tools(missing, "true").is_available(), "no ffmpeg");
 }
 
 #[test]

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use ac_core::SourceId;
 use ac_media::{AudioBlock, AudioInput, AudioInputInfo, ChannelPick, MediaError, SourceState};
+use ac_proc::Guarded;
 use ac_sources::{
     AudioFileInput, AudioFileOptions, AudioInputConfig, Backoff, FfmpegTools, SupervisedAudio,
     VirtualClock, WallClock, WavEncoding, fake_sample, open_supervised_audio, probe_audio,
@@ -95,7 +96,7 @@ fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 
@@ -104,7 +105,7 @@ fn alive(pid: u32) -> bool {
 fn kill(pid: u32) {
     let killed = Command::new("kill")
         .args(["-KILL", &pid.to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success(), "kill {pid}");
 }

@@ -1,0 +1,9 @@
+# Every program of the workspace is started through `ac-proc`, the tests
+# included: its crate docs say why (on macOS a program started in the same
+# instant as another can inherit the other's pipes, and whoever reads them
+# to their end waits for as long as it lives).
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "start programs with ac_proc::spawn (in tests: ac_proc::Guarded::start), which lets no other start fall between a pipe's making and its marking" },
+    { path = "std::process::Command::output", reason = "use ac_proc::run (in tests: ac_proc::Guarded::answer), which has a limit and does not wait for a pipe that someone else holds" },
+    { path = "std::process::Command::status", reason = "use ac_proc::status (in tests: ac_proc::Guarded::finish), which has a limit and starts while no other program is being started" },
+]

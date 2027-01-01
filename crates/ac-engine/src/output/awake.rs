@@ -13,7 +13,18 @@
 //! poll that finds the session over releases it, and so do shutdown and
 //! drop, after the encoder has finished. Taking and releasing a hold is a
 //! spawn, or a kill and a reap, about a millisecond each, so both run on the
-//! engine thread, unlike the encoder's start and finish.
+//! engine thread, unlike the encoder's start and finish. The spawn waits
+//! while another thread starts a program of its own (`ac_proc`: one start
+//! at a time), which is as short as a rule; that wait is what keeps
+//! `caffeinate` from inheriting a pipe of the other program's. It lasts a
+//! twentieth of a second at most ([`ac_output::keep_awake::TURN`]), a tick
+//! or two: a start that is still under way then (an overloaded machine,
+//! or a start that the system does not finish: a first launch that it
+//! checks for seconds, a program on a drive that stopped answering) is
+//! not waited for, and the hold counts as one that could not be started
+//! (see below). A session's start takes the hold before it launches the
+//! helper that asks ffmpeg its first question, so the engine thread never
+//! waits for that start, the one that always fell into the same instant.
 //!
 //! The hold is best effort and never touches the output. On a platform
 //! without `caffeinate` the session runs on and the view says why
@@ -42,6 +53,12 @@
 //! session began is tried again the same way. A hold that has lasted
 //! [`HELD_AFTER`] ends the count, so its loss is again made good at once.
 //!
+//! One failure is never followed by an attempt at the next poll: a start
+//! that waited for another program's to no end. The other start is as
+//! likely still under way a tick later, and the engine thread would only
+//! stand still for it again, so the next attempt comes a second later at
+//! the earliest.
+//!
 //! The waits are engine time, the ticks the controller counts, so nothing
 //! here reads a clock.
 //!
@@ -52,8 +69,15 @@
 //!   and the release ends both the hold and the attempts to take it.
 //! * While a session is live on a machine that has `caffeinate`, either a
 //!   hold runs or an attempt to take it is due within [`restart::MAX_DELAY`].
-//! * An attempt is one spawn on the engine thread, and attempts that fail
-//!   come at most every second, so the hold never costs the tick its time.
+//! * An attempt is one spawn on the engine thread, which waits a
+//!   twentieth of a second at most for another program's start, and an
+//!   attempt that did wait that long is followed by the next a second
+//!   later or more. So the wait for its turn costs the tick nothing as
+//!   a rule, and at worst a tick or two at a time, a second apart and
+//!   then ever further, for as long as some other start is not
+//!   finished. The spawn itself, and the kill and reap that end a hold,
+//!   take about a millisecond each and have no limit of their own: a
+//!   system that is slow over one holds the engine thread up as long.
 
 use std::time::Duration;
 
@@ -137,7 +161,7 @@ impl SessionAwake {
             // no longer this process's child to wait for, so it is let go
             // without a signal (see `KeepAwake::stop`).
             self.hold = None;
-            self.lost(ended, now);
+            self.lost(ended, now, false);
         }
         if self.due.is_some_and(|due| now >= due) {
             self.take(now);
@@ -159,18 +183,23 @@ impl SessionAwake {
             Err(why @ NotHeld::Unsupported) => {
                 self.state = KeepAwakeState::NotHeld(why.to_string())
             }
-            Err(why @ NotHeld::Spawn { .. }) => self.lost(why.to_string(), now),
+            Err(why @ NotHeld::Spawn { .. }) => {
+                let waited = why.waited_for_a_turn();
+                self.lost(why.to_string(), now, waited);
+            }
         }
     }
 
     /// The session is not held at tick `now`, because of `why`: plans the
     /// next attempt, at once after a first failure and after the restarts'
-    /// waits from the second on.
-    fn lost(&mut self, why: String, now: u64) {
+    /// waits from the second on. A failure that `waited` for another
+    /// program's start to no end is never followed at once (see the module
+    /// docs).
+    fn lost(&mut self, why: String, now: u64, waited: bool) {
         self.failures = self.failures.saturating_add(1);
         let wait = match self.failures {
-            1 => Duration::ZERO,
-            n => restart::delay(n - 1),
+            1 if !waited => Duration::ZERO,
+            n => restart::delay((n - 1).max(1)),
         };
         self.due = Some(now.saturating_add(restart::ticks(wait, self.fps)));
         self.state = KeepAwakeState::NotHeld(why);

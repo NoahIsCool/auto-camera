@@ -164,6 +164,19 @@ pub enum Entry {
     Unknown(String),
 }
 
+/// Why a tool gave no version ([`Inspect::version`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoVersion {
+    /// The tool does not run as ffmpeg does, and why: it is missing or
+    /// may not be run, it failed, did not finish in time or printed
+    /// nothing.
+    Tool(String),
+    /// The tool was not started, and why: another program's start was in
+    /// its way for too long (`ac_proc`: one start at a time). Nothing is
+    /// known of the tool itself.
+    NotStarted(String),
+}
+
 /// The questions the check asks of the machine; see the module docs.
 pub trait Inspect {
     /// What is at `path`, links followed.
@@ -171,8 +184,8 @@ pub trait Inspect {
     /// `Ok` when a new file can be created in the folder `dir`, else why
     /// not.
     fn can_create_in(&self, dir: &Path) -> Result<(), String>;
-    /// The first line `tool -version` prints, or why it did not run.
-    fn version(&self, tool: &Path) -> Result<String, String>;
+    /// The first line `tool -version` prints, or why there is none.
+    fn version(&self, tool: &Path) -> Result<String, NoVersion>;
     /// Where the bare program name `name` is found on `PATH`.
     fn find_program(&self, name: &str) -> Option<PathBuf>;
     /// The text of a small file (a venv's `pyvenv.cfg`).
@@ -397,8 +410,13 @@ impl Checker<'_> {
             let shown = tool_shown(&tool);
             match self.inspector.version(&tool) {
                 Ok(version) => self.ok(format!("{what}: {shown} runs ({version})")),
-                Err(why) => self.problem(format!(
+                Err(NoVersion::Tool(why)) => self.problem(format!(
                     "{what}: {shown} does not run: {why}; install ffmpeg, or name it with {hint}"
+                )),
+                // Nothing says that the tool is missing: no advice to
+                // install it.
+                Err(NoVersion::NotStarted(why)) => self.problem(format!(
+                    "{what}: {shown} was not started, so whether it runs is not known: {why}"
                 )),
             }
         }

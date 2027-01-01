@@ -11,6 +11,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use ac_eval::trace::parse_trace;
+use ac_proc::Guarded;
 use ac_vision::{PassRecord, parse_pass_log};
 use serde_json::Value;
 
@@ -57,7 +58,7 @@ fn run_runner(args: &[&OsStr]) -> (ExitStatus, String, String) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .expect("the runner starts");
     // Read both pipes while it runs, so a full pipe cannot stall it.
     let read = |mut pipe: Box<dyn Read + Send>| {

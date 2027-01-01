@@ -31,4 +31,8 @@ autonomy is operator A/B plus suggestions plus opt-in auto-take.
   when artifacts are absent. No test may need a GPU, camera or network.
 - Keep crates small; a module over ~600 lines is a smell. No scope creep:
   every feature must trace to the spec in /mnt/project-files/research/lay-of-the-land.md.
+- Start other programs only through `ac-proc` (`spawn`, `run`, `status`; in
+  tests `ac_proc::Guarded`). Clippy refuses `Command::spawn`, `output` and
+  `status` everywhere else: on macOS a program started in the same instant
+  as another can inherit its pipes (see the crate's docs).
 - Never leave servers, encoders or child processes running after a task.

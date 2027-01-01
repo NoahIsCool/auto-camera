@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
@@ -72,7 +74,7 @@ impl Tree {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .spawn()
+            .start()
             .expect("the app starts");
         let mut pipe = child.stderr.take().unwrap();
         let stderr = std::thread::spawn(move || {

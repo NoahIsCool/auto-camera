@@ -75,10 +75,13 @@ jobs:
       # compiles only for macOS, and a pull request in a private
       # repository runs no macOS leg, so the Linux leg lints it for Apple
       # Silicon. Clippy does not link, and cpal's CoreAudio bindings need no
-      # macOS SDK.
-      - name: Clippy of the CoreAudio backend for aarch64-apple-darwin
+      # macOS SDK. The camera test behind `capture-hw` is linted with it:
+      # no other step compiles it, and the rule that programs are started
+      # through ac-proc alone is kept by clippy (clippy.toml), which can
+      # only keep it in code that it is shown.
+      - name: Clippy of the hardware features for aarch64-apple-darwin
         if: runner.os == 'Linux'
-        run: cargo clippy --locked --target aarch64-apple-darwin -p ac-sources --features coreaudio-hw --all-targets -- -D warnings
+        run: cargo clippy --locked --target aarch64-apple-darwin -p ac-sources --features coreaudio-hw,capture-hw --all-targets -- -D warnings
       # Includes ac-sidecar's tests against sidecars/sam3-mlx/server.py on
       # its fake backend, which need the runner's python3. Without
       # --no-fail-fast a run ends at the first test binary with a failure:
@@ -87,6 +90,18 @@ jobs:
       - run: cargo test --locked --no-fail-fast
         env:
           AC_REQUIRE_X11: ${{ runner.os == 'Linux' && '1' || '' }}
+      # What ac-proc's one-start-at-a-time rule is for shows only on a
+      # system that marks a pipe after making it, which Linux is not.
+      # This runs one of its tests again with its output shown: a line
+      # that says how many programs started around the gate inherited a
+      # pipe of another's on this runner. That happens by chance, so the
+      # count is told and not judged; the test itself, which the step
+      # above has run already, requires that none of the programs started
+      # through the gate did. It comes after the tests and whatever they
+      # did, so that it can hide nothing of them.
+      - name: Pipes inherited around the start gate (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: cargo test --locked -p ac-proc --lib -- --nocapture programs_started_together
       # The SAM sidecar's own tests: standard library only; the MLX tests
       # skip themselves without MLX.
       - run: python3 -B -m unittest

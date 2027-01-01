@@ -104,11 +104,12 @@ fn a_connected_camera_delivers_the_requested_mode() {
     assert_eq!(frames, 30, "30 frames within 20 s");
     src.stop();
     for pid in pids {
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let alive = ac_proc::Guarded::finish(
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null()),
+        )
+        .is_ok_and(|s| s.success());
         assert!(!alive, "ffmpeg {pid} outlived its source");
     }
 }

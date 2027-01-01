@@ -271,6 +271,103 @@ that farewell says that how the output ended is not known, goes to the log
 as well, and never keeps the window, since an operator who closed the window
 and left must not leave a stream connected behind a card.
 
+**A Start that could hang on a Mac, 2026-12-31.** GitHub's Mac job failed
+once in a test that starts a recording: the output stayed "starting" for its
+20 s and then could not be stopped within 12 s. The most likely cause is a
+fault of the app's, in main since the engine holds the Mac awake. It fits
+every number of that run, and the run was not made to happen again. macOS
+has no call that makes a pipe and marks it close-on-exec in one step, so the
+standard library makes the pipe and marks it with two more calls, and a
+program that another thread starts between them inherits the pipe. The
+engine started `caffeinate` in the instant in which the start's helper asked
+ffmpeg for its encoders, with `Command::output`, which reads to the end of
+the pipe and has no limit. With that pipe in `caffeinate`'s hands, the end
+comes only when the session's hold is released. Every program is now started
+through the new crate `ac-proc`. It lets one program be started at a time,
+so that no start falls between a pipe's making and its marking, and it has
+one time-limited run that takes a tool's exit as its end, not the end of its
+pipes: a tool whose pipe someone else still holds gives its whole answer. A
+start waits for another that is under way for ten seconds at most and then
+fails with words that name the start it waited for. The keep-awake hold,
+which the engine thread takes, waits a twentieth of a second: the engine
+thread composes every frame, and a start that the system does not finish (a
+first launch that it checks for seconds) must not hold it up. A hold that
+waited to no end is tried again a second later and not at the next tick, and
+the window's log says when a session that it noted as not held is held after
+all, once that hold has lasted five seconds: a `caffeinate` that ends at
+once is started again and again, and is never said to hold. No lock is held
+across a start, and a stop needs no turn: a process group is killed by a
+system call (`rustix`, the one new dependency, which also lets a run ask for
+a tool's exit without waiting on it, so that the tool keeps its process id
+until what it left behind was killed). A tool that a signal has only stopped
+counts as still running, whatever the system answers for it. The crates'
+three time-limited runs (the device listings, `-version`, ffmpeg's test
+runs) and the two questions that had no limit at all are that one run now.
+What an operator can meet that is new: an ffmpeg that does not list its
+encoders within ten seconds fails the start in words ("ffmpeg did not answer
+(-encoders): ...") instead of leaving it "starting"; an ffmpeg that hangs at
+`-h long` costs ten seconds and the measured bitrate; a tool that has
+answered and exited while something it started still holds its output has
+that program killed a second later, with a warning in the log (target
+`ac_proc`); a decoder whose start gave way to another program's for ten
+seconds fails without the advice to install ffmpeg, and the readiness check
+says of such a tool that it was not started, not that it does not run; and a
+terminal's interrupt no longer reaches ffprobe, a device listing or one of
+ffmpeg's questions, each of which now runs in a process group of its own, so
+a headless run interrupted while it probes a file on a disk that stopped
+answering ends when the probe's ten seconds are over and not at once. Clippy
+refuses `Command::spawn`, `output` and `status` everywhere else, the tests
+included (`clippy.toml`; `ac_proc::Guarded` gives a command `start`,
+`finish` and `answer` in their place), and `ac-proc`'s own code and tests
+fail the lint run when that file stops naming any of the three. The lint
+sees only code that some lint run compiles, which is why the camera test
+behind `capture-hw` is in the workflow's Mac-target run. It does not see
+`Child::wait_with_output`, which three of the app's tests use on the app
+itself, on purpose: an app that left a program behind with its output in
+hand should not pass them. Linux cannot show the race, since it marks its
+pipes as it makes them. What every system shows is the consequence, a tool
+whose output stays open after it has gone: `ac-proc`'s tests,
+`ac-output/src/abilities/tests.rs`, and a start in
+`ac-engine/src/output/tests.rs`. `ac-proc`'s
+`programs_started_together_inherit_nothing_of_each_others` asks programs
+what they inherited: it tells (with `--nocapture`, as the workflow's Mac job
+does in a step after its tests) how many of those started around the gate
+inherited a pipe of another's, and requires that none started through it
+did. On Linux that second half passes whatever the gate does. The gate does
+not reach a program that a library starts by itself. On a Mac none of the
+app's libraries does (their sources were searched: the file dialog and the
+link opener can, on Linux only). The run covers that case all the same: the
+answer is taken at the tool's exit, two seconds later than otherwise, and a
+warning in the log (target `ac_proc`) names the tool and says that a process
+outside its process group holds its output. A run keeps the first mebibyte
+of each output and says when that is not all (`Finished::cut`, and a
+warning); a test's `answer` fails then, so that the beginning of an output
+is not compared for the whole, and it fails when an output was still open a
+second after the tool's exit, whether the kill of the tool's group then
+ended it (`Finished::leftover`: most likely the tool left a program of its
+own running, which is concluded from when the pipe ended, not seen) or not
+even that (`Finished::held`), which `Command::output` used to wait for.
+`run`, `status`, `finish` and `answer` give their program nothing to read
+and a process group of its own. A terminal's interrupt does not reach such a
+program, so a tool that a test started runs to its own end when the test run
+is interrupted. Not covered: sockets, which have the same gap (the app's one
+socket is the encoder's sound input, whose writer ends it by a shutdown that
+the reader sees whoever else holds the socket); `ac_proc::alone` runs a
+closure with a start's turn, for code that ever has to make a pipe or a
+socket by hand. A test that keeps the turn for long holds up every start of
+its test program, so those tests are test programs of their own
+(`ac-proc/tests/turn.rs`, `ac-output/tests/keep_awake_turn.rs`). Two tests
+keep it for a fraction of a second inside shared test programs (the engine's
+retry rule, the run's own hold): every stand-in there waits twenty seconds
+for its turn, and a new test that started a program with the hold's own
+twentieth of a second would fail now and then, beside them or beside any
+start on a busy machine. A detector sidecar that the system no longer knows
+as the app's child is not signalled by its id, as no tool is
+(`ac_proc::not_ours`); after any other failure of that question the child is
+still the app's, and is killed. A session's start takes its hold before it
+launches the helper that starts ffmpeg, so that the engine thread does not
+meet that start (no test can tell that order from the other).
+
 Left out, and next: an Apply in Sources or Settings starts the engine anew,
 and the output's last state, note and list are gone from the window with the
 old one (the log keeps them, and stderr has how an output ended that the
@@ -299,7 +396,28 @@ ends by itself when its inputs close (1.5 s as measured, recording
 complete); one stuck on a drive stays. And on a drive that reports a failed
 write only when the file is closed (some network shares) a recording can end
 with its index and still have lost data: neither ffmpeg nor the check waits
-for that.
+for that. The keep-awake hold is still a start on the engine thread: its
+wait for a turn is a twentieth of a second at most, but the start itself and
+the kill that ends a hold have no limit of their own there; a thread of its
+own for the hold would take both away. A headless run whose own hold could
+not be taken says so at its start and never takes it back, though the engine
+goes on trying for each session: only the window has the notes that say when
+a session is held after all. That a tool left a program running is concluded
+from when its pipe ended; a look at the pipe itself, whether anyone still
+holds it, would make it a fact. A quit while a file on a disk that stopped
+answering is probed waits for the probe's limit, since nothing ends a probe
+early. And the test of a source whose frames stop
+(`ac-engine/tests/alignment.rs`) waits for five of its clip's sixty frames
+to be shown, which a machine with six times as many busy loops as processors
+did not manage in 1 run of 30; it says what the source showed when that
+happens again. Two of the stream tests (`ac-output/tests/stream.rs`: an
+ingest that goes silent, an RTMPS ingest that never answers its handshake)
+fail about every second run on a timer that keeps time to 70 ms
+(`scripts/coarse_timer.py 70`), on the code before this change as often as
+on it (3 of 6 runs there), and in no run at 34 or 50 ms: their Stop finds
+ffmpeg not finished within the finish's 8 s. Why is not read yet; ffmpeg's
+own wait on a silent ingest is no longer on such a timer (measured: 5.3 s
+against 5.2 s).
 
 ## The camera's following, 2026-12-26
 

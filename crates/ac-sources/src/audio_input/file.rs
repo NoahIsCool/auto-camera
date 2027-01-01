@@ -46,9 +46,9 @@ use ac_media::{AudioBlock, AudioInput, AudioInputInfo, AudioRing, MediaError, So
 
 use crate::audio::{SampleClock, decode_f32le};
 use crate::clock::{Clock, Timeline, WallClock};
-use crate::ffmpeg::{audio_only_args, command};
+use crate::ffmpeg::{audio_only_args, command, not_started};
 use crate::file::DEFAULT_AUDIO_QUEUE_BLOCKS;
-use crate::probe::{AudioStreamInfo, FFMPEG_ENV, FfmpegTools, probe_audio};
+use crate::probe::{AudioStreamInfo, FfmpegTools, probe_audio};
 use crate::process::{Children, END_GRACE, Respawner, Spawned, read_full};
 use crate::status::Status;
 
@@ -152,12 +152,7 @@ impl AudioFileInput {
         let first = shared
             .children
             .spawn(&mut command(&tools, &args))
-            .map_err(|e| {
-                MediaError::Open(format!(
-                    "cannot start {} (install ffmpeg or set {FFMPEG_ENV}): {e}",
-                    tools.ffmpeg.display()
-                ))
-            })?
+            .map_err(|e| not_started(&tools, "", &e))?
             .ok_or_else(|| MediaError::Open("input stopped while opening".into()))?;
         let decoder = Respawner::new(first, options.loop_playback, move || command(&tools, &args));
         let worker = Worker {

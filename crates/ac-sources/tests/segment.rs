@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use ac_core::SourceId;
 use ac_media::{SourceState, VideoFrame};
+use ac_proc::Guarded;
 use ac_sources::segment::Segment;
 use ac_sources::{
     ClipOptions, ClipReader, FfmpegTools, SourceConfig, VirtualClock, open_source_with_clock,
@@ -128,7 +129,7 @@ fn make(tools: &FfmpegTools, dir: &Path, fixture: &Fixture) -> PathBuf {
         ))
         .args(fixture.codecs)
         .arg(&path)
-        .status()
+        .finish()
         .unwrap();
     assert!(status.success(), "ffmpeg could not make {}", fixture.name);
     path
@@ -430,7 +431,7 @@ fn a_segment_past_the_end_fails_and_no_decoder_outlives_its_reader() {
         let alive = Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .finish()
             .is_ok_and(|s| s.success());
         assert!(!alive, "ffmpeg {pid} outlived its reader");
     }

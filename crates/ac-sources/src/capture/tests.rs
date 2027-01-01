@@ -7,6 +7,8 @@
 //! Every test that runs ffmpeg skips (passes with a note) when it is not
 //! installed, unless `AC_REQUIRE_FFMPEG` is set.
 
+use ac_proc::Guarded;
+
 use super::*;
 use crate::clock::WallClock;
 use crate::config::{SourceConfig, open_source};
@@ -145,7 +147,7 @@ fn fifo(name: &str) -> (Scratch, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("device.fifo");
-    let made = Command::new("mkfifo").arg(&path).status().unwrap();
+    let made = Command::new("mkfifo").arg(&path).finish().unwrap();
     assert!(made.success(), "mkfifo {}", path.display());
     (Scratch(dir), path)
 }
@@ -165,7 +167,7 @@ fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success())
 }
 
@@ -174,7 +176,7 @@ fn alive(pid: u32) -> bool {
 fn kill(pid: u32) {
     let killed = Command::new("kill")
         .args(["-KILL", &pid.to_string()])
-        .status()
+        .finish()
         .unwrap();
     assert!(killed.success(), "kill {pid}");
 }

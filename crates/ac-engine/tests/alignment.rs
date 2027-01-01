@@ -11,6 +11,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use ac_core::{ShotId, SourceId};
@@ -20,6 +21,7 @@ use ac_engine::{
     SourceView, StudioConfig, TimingView,
 };
 use ac_media::{SourceInfo, SourceState};
+use ac_proc::Guarded;
 use ac_sources::SourceConfig;
 
 use common::{WAIT, have, start, start_real_time, studio, temp_path};
@@ -173,7 +175,7 @@ fn a_source_whose_frames_stop_is_shown_stale_and_not_repeated() {
         ])
         .args(["-c:v", "mpeg4", "-q:v", "4"])
         .arg(&path)
-        .status()
+        .finish()
         .unwrap();
     assert!(made.success(), "ffmpeg could not make a clip");
     let mut config = with_source(
@@ -195,27 +197,59 @@ fn a_source_whose_frames_stop_is_shown_stale_and_not_repeated() {
     // A few of the clip's 60 frames, not a good part of them: sped up it
     // lasts half a second, of which a machine whose sleeps end 17 ms late
     // shows 26 to 31 frames and one with 34 ms 15 to 20.
-    h.wait_until(WAIT, |s| {
-        s.sources[1].presentation.is_some_and(|p| p.new >= 5)
-    })
-    .expect("the clip plays");
+    let playing = h
+        .wait_until(WAIT, |s| {
+            s.sources[1].presentation.is_some_and(|p| p.new >= 5)
+        })
+        .unwrap_or_else(|| panic!("the clip does not play: {:?}", h.snapshot().sources[1]));
+    // Every look at the engine from here to the stall: how many of the
+    // clip's frames had been shown, and how many ticks the engine had
+    // skipped.
+    let look = |s: &EngineSnapshot| {
+        let shown = s.sources[1].presentation?.new;
+        Some((shown, s.timing.skipped_ticks))
+    };
+    let looks = RefCell::new(Vec::from_iter(look(&playing)));
     let stalled = h
-        .wait_until(WAIT, |s| s.sources[1].presentation.is_some_and(|p| p.stale))
+        .wait_until(WAIT, |s| {
+            looks.borrow_mut().extend(look(s));
+            s.sources[1].presentation.is_some_and(|p| p.stale)
+        })
         .expect("the clip goes stale once its frames stop");
+    let looks = looks.into_inner();
     let clip = &stalled.sources[1];
     assert_fed_from_the_buffer(&stalled, clip);
     assert!(!clip.available, "{clip:?}");
+    // The buffer's second counts from the arrival of the newest frame,
+    // the core's age from the tick that showed it: the next tick or the
+    // one after, unless the engine fell a second behind in between and
+    // skipped ahead, which shows a frame from before the skip only after
+    // it. (Beside sixteen busy loops on four cores it does: on this clock
+    // a second lasts a quarter of one.) So the ticks that the engine
+    // skipped while the clip's last frame waited to be shown count toward
+    // the age, a period each and whatever they were skipped for: those
+    // between the last look that found the frame not shown and the first
+    // that found it shown. On a machine that keeps time there are none.
+    // (With no look from before the frame, every tick skipped up to it
+    // counts.)
+    let (last_frame, _) = *looks.last().expect("the look that found it stale");
+    let skipped_at = |look: Option<&(u64, u64)>| look.map_or(0, |(_, skipped)| *skipped);
+    let without = skipped_at(looks.iter().rev().find(|(shown, _)| *shown < last_frame));
+    let with = skipped_at(looks.iter().find(|(shown, _)| *shown == last_frame));
+    let period = Duration::from_secs_f64(stalled.timing.budget_ms / 1000.0);
+    let skipped = period * u32::try_from(with - without).expect("a few ticks");
     assert!(
         clip.frame_age
-            .is_some_and(|age| age >= Duration::from_millis(900)),
-        "stale only after about a second: {clip:?}"
+            .is_some_and(|age| age + skipped >= Duration::from_millis(900)),
+        "stale only after about a second, of which {skipped:?} were skipped before the last \
+         frame was shown: {clip:?}"
     );
     let before = counts(&stalled, 1);
     assert!(before.stale_ticks >= 1, "{before:?}");
+    // A second's worth of ticks later: however many of them the engine
+    // skipped meanwhile, every one that it ran was a stale one.
     let later = h
-        .wait_until(WAIT, |s| {
-            s.media_time >= stalled.media_time + Duration::from_secs(1)
-        })
+        .wait_until(WAIT, |s| s.tick >= stalled.tick + 30)
         .expect("the engine runs on");
     let after = counts(&later, 1);
     assert!(after.stale, "still stale: {after:?}");
@@ -224,7 +258,11 @@ fn a_source_whose_frames_stop_is_shown_stale_and_not_repeated() {
         (before.new, before.repeats),
         "nothing presented while stale"
     );
-    assert!(after.stale_ticks >= before.stale_ticks + 20, "{after:?}");
+    assert_eq!(
+        after.stale_ticks - before.stale_ticks,
+        later.tick - stalled.tick,
+        "every tick since was a stale one: {after:?}"
+    );
     assert_eq!(later.sources[1].frames, clip.frames);
     assert_eq!(later.sources[1].state, SourceState::Stopped);
     assert!(later.sources[0].available, "the stage runs on");

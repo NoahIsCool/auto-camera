@@ -21,6 +21,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
@@ -104,7 +106,7 @@ fn run_logged(args: &[&OsStr], logs: &Path) -> (ExitStatus, String, String) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .expect("the app starts");
     // Read both pipes while the app runs, so a full pipe cannot stall it.
     let read = |mut pipe: Box<dyn Read + Send>| {

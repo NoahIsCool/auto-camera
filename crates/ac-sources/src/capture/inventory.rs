@@ -16,33 +16,31 @@
 //! # Invariants
 //!
 //! * A listing never blocks a source for long: a tool that has not finished
-//!   within [`SystemInventory::timeout`] is killed and reaped, and its
-//!   listing is an error. Each pipe is read on its own thread, so a tool
-//!   that fills one pipe never stalls on the other, and at most
-//!   [`MAX_LISTING`] bytes of each are kept.
+//!   within [`SystemInventory::timeout`] is killed, and its listing is an
+//!   error. (It is waited on before the listing returns when it is gone
+//!   within a second, as a killed program is; else a thread of its own
+//!   waits for it. And before its time began, its start may have waited for
+//!   another program's, ten seconds at most: [`ac_proc::TURN`].) The tools
+//!   are run by [`ac_proc::run`]: each pipe is read on its own thread, so a
+//!   tool that fills one pipe never stalls on the other, at most
+//!   [`ac_proc::KEEP`] bytes of each are kept, and a tool that has exited
+//!   is not waited for because someone else still holds its pipe.
 //! * Nothing is cached: every call runs the tool again, because the answer
 //!   is only true until a camera is plugged or unplugged.
 
-use std::io::Read;
-use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 use ac_media::MediaError;
+use ac_proc::RunError;
 
 use crate::probe::{FFMPEG_ENV, FfmpegTools};
 
 /// Where macOS keeps `system_profiler`; named in full because an app
 /// started from Finder may not have `/usr/sbin` on its `PATH`.
 pub const SYSTEM_PROFILER: &str = "/usr/sbin/system_profiler";
-
-/// Most bytes of a tool's output kept per pipe (the listings are a few
-/// kilobytes).
-pub(crate) const MAX_LISTING: u64 = 1 << 20;
-
-/// Poll interval while waiting for a listing tool to exit.
-const LISTING_POLL: Duration = Duration::from_millis(5);
 
 /// The raw listings a unique ID is resolved from; see the module docs.
 pub trait DeviceInventory: Send + Sync {
@@ -84,9 +82,11 @@ impl DeviceInventory for SystemInventory {
         let mut cmd = Command::new(&self.system_profiler);
         cmd.args(["SPCameraDataType", "-json"]);
         let listing = run_listing(cmd, self.timeout).map_err(|e| {
-            MediaError::Open(format!(
-                "cannot list cameras with {} (capture sources need macOS): {e}",
-                self.system_profiler.display()
+            MediaError::Open(not_run(
+                "cannot list cameras with",
+                &self.system_profiler,
+                "capture sources need macOS",
+                &e,
             ))
         })?;
         if !listing.status.success() {
@@ -105,9 +105,11 @@ impl DeviceInventory for SystemInventory {
         cmd.args(["-nostdin", "-hide_banner", "-f", "avfoundation"])
             .args(["-list_devices", "true", "-i", ""]);
         let listing = run_listing(cmd, self.timeout).map_err(|e| {
-            MediaError::Open(format!(
-                "cannot list devices with {} (install ffmpeg or set {FFMPEG_ENV}): {e}",
-                self.ffmpeg.display()
+            MediaError::Open(not_run(
+                "cannot list devices with",
+                &self.ffmpeg,
+                &format!("install ffmpeg or set {FFMPEG_ENV}"),
+                &e,
             ))
         })?;
         Ok(listing.stderr)
@@ -125,76 +127,43 @@ pub(crate) struct Listing {
     pub(crate) stderr: String,
 }
 
-/// Runs `cmd` with no input, collecting both outputs, and kills it when it
-/// has not exited within `timeout`; see the module docs. The error says
-/// why in plain words.
-pub(crate) fn run_listing(mut cmd: Command, timeout: Duration) -> Result<Listing, String> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let (tx, rx) = mpsc::channel();
-    let pipes: [(bool, Option<Box<dyn Read + Send>>); 2] = [
-        (true, child.stdout.take().map(|p| Box::new(p) as _)),
-        (false, child.stderr.take().map(|p| Box::new(p) as _)),
-    ];
-    for (is_stdout, pipe) in pipes {
-        let tx = tx.clone();
-        let Some(pipe) = pipe else { continue };
-        let reader = std::thread::Builder::new()
-            .name("ac-capture-list".into())
-            .spawn(move || {
-                let mut bytes = Vec::new();
-                // A pipe that fails mid-read keeps what it gave.
-                let _ = pipe.take(MAX_LISTING).read_to_end(&mut bytes);
-                let _ = tx.send((is_stdout, bytes));
-            });
-        if let Err(e) = reader {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("cannot read its output: {e}"));
-        }
-    }
-    drop(tx);
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(LISTING_POLL),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("it did not finish within {timeout:?}"));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.to_string());
-            }
-        }
-    };
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    // The pipes close with the tool; a grandchild that kept one open is not
-    // waited for past the deadline.
-    let left = deadline.saturating_duration_since(Instant::now());
-    while let Ok((is_stdout, bytes)) = rx.recv_timeout(left.max(LISTING_POLL)) {
-        if is_stdout {
-            stdout = bytes;
-        } else {
-            stderr = bytes;
-        }
-    }
+/// Runs `cmd` with no input, collecting both outputs, and stops it when it
+/// has not exited within `timeout`; see the module docs. The error is the
+/// run's own, so that its caller can tell a tool that is not there from
+/// one that was stopped at its limit ([`not_run`] has the words).
+pub(crate) fn run_listing(mut cmd: Command, timeout: Duration) -> Result<Listing, RunError> {
+    let ran = ac_proc::run(&mut cmd, timeout)?;
     Ok(Listing {
-        status,
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        status: ran.status,
+        stdout: ran.stdout_text(),
+        stderr: ran.stderr_text(),
     })
+}
+
+/// Why the tool at `program` gave nothing, as a sentence that begins with
+/// `what` (such as "cannot run"). The `advice` on how to come by the tool
+/// is given only where the system refused to start it. A tool that was
+/// stopped at its limit is there, and so is one whose start had to give
+/// way to another program's for too long ([`ac_proc::Busy`]): advice to
+/// install it would send the reader the wrong way.
+pub(crate) fn not_run(what: &str, program: &Path, advice: &str, e: &RunError) -> String {
+    let program = program.display();
+    match e {
+        RunError::Start(io) if io.kind() != ErrorKind::ResourceBusy => {
+            format!("{what} {program} ({advice}): {io}")
+        }
+        RunError::Start(io) | RunError::Watch(io) => format!("{what} {program}: {io}"),
+        RunError::Unfinished { limit } => format!(
+            "{what} {program}: it did not finish within {} s and was stopped",
+            limit.as_secs_f64()
+        ),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     /// A shell command line.
@@ -222,17 +191,59 @@ mod tests {
     #[test]
     fn a_listing_that_hangs_is_killed_at_its_deadline() {
         let started = Instant::now();
-        let e = run_listing(sh("exec sleep 30"), Duration::from_millis(100)).unwrap_err();
-        assert!(e.contains("did not finish within 100ms"), "{e}");
+        let limit = Duration::from_millis(100);
+        let e = run_listing(sh("exec sleep 30"), limit).unwrap_err();
+        assert!(
+            matches!(e, RunError::Unfinished { limit: l } if l == limit),
+            "{e:?}"
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_words_for_a_tool_that_gave_nothing_fit_the_reason() {
+        let tool = Path::new("/opt/ff/ffmpeg");
+        let say = |e: RunError| not_run("cannot run", tool, "install ffmpeg", &e);
+        // Not there, or not to be run: how to come by it.
+        let missing = RunError::Start(ErrorKind::NotFound.into());
+        assert_eq!(
+            say(missing),
+            "cannot run /opt/ff/ffmpeg (install ffmpeg): entity not found"
+        );
+        let refused = RunError::Start(ErrorKind::PermissionDenied.into());
+        assert!(say(refused).contains("(install ffmpeg)"));
+        // There, but another program's start was in its way: no advice
+        // to install what is installed.
+        let busy = RunError::Start(
+            ac_proc::Busy {
+                program: "/usr/bin/caffeinate".into(),
+                under_way: Duration::from_secs(10),
+            }
+            .into(),
+        );
+        assert_eq!(
+            say(busy),
+            "cannot run /opt/ff/ffmpeg: the start of another program (\"/usr/bin/caffeinate\") \
+             has not finished after 10.0 s, and programs are started one at a time"
+        );
+        // There, and stopped at its limit.
+        let stopped = RunError::Unfinished {
+            limit: Duration::from_millis(2500),
+        };
+        assert_eq!(
+            say(stopped),
+            "cannot run /opt/ff/ffmpeg: it did not finish within 2.5 s and was stopped"
+        );
+        let unwatched = RunError::Watch(std::io::Error::other("no thread"));
+        assert_eq!(say(unwatched), "cannot run /opt/ff/ffmpeg: no thread");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_listing_keeps_at_most_its_cap() {
-        let script = format!("head -c {} /dev/zero", MAX_LISTING + 4096);
+        let script = format!("head -c {} /dev/zero", ac_proc::KEEP + 4096);
         let got = run_listing(sh(&script), Duration::from_secs(10)).unwrap();
-        assert_eq!(got.stdout.len() as u64, MAX_LISTING);
+        assert_eq!(got.stdout.len(), ac_proc::KEEP);
     }
 
     #[test]

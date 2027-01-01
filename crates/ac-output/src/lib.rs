@@ -207,6 +207,16 @@ pub enum OutputError {
     /// too ("; the recording is complete").
     #[error("{}{}", .0.in_words(), .0.stats.recording_words())]
     Timeout(Box<TimedOut>),
+    /// ffmpeg was started for a question the encode depends on and gave
+    /// no answer: it was still running at the question's limit, or could
+    /// not be watched.
+    #[error("ffmpeg did not answer ({question}): {why}")]
+    Unanswered {
+        /// The question, as ffmpeg's arguments (`-encoders`).
+        question: &'static str,
+        /// Why there is no answer.
+        why: String,
+    },
     /// An operating-system error while starting or talking to ffmpeg.
     #[error("output I/O: {0}")]
     Io(#[from] std::io::Error),

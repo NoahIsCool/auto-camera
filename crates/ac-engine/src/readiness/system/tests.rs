@@ -3,7 +3,15 @@
 //! standing in for ffmpeg (so no executable is written while other tests
 //! may be spawning processes) and the real ffmpeg when it is installed.
 
+use std::thread;
+use std::time::Instant;
+
+use ac_proc::Guarded;
+
 use super::*;
+
+/// How often a process that is to end is looked for.
+const POLL: Duration = Duration::from_millis(10);
 
 /// A fresh, empty scratch folder for one test.
 fn scratch(name: &str) -> PathBuf {
@@ -14,11 +22,15 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `sh -c script`, run as a tool would be (with `-version` after it).
+/// `sh -c script`, run as a tool would be (with `-version` after it):
+/// its version, or why it does not run. It is always started.
 fn sh(script: &str, timeout: Duration) -> Result<String, String> {
     let mut command = Command::new("sh");
     command.args(["-c", script, "-version"]);
-    run_version(command, timeout)
+    run_version(command, timeout).map_err(|e| match e {
+        NoVersion::Tool(why) => why,
+        NoVersion::NotStarted(why) => panic!("not started: {why}"),
+    })
 }
 
 #[test]
@@ -123,7 +135,43 @@ fn a_tool_runs_when_it_prints_a_version_and_exits_zero() {
     let msg = SystemInspector::default()
         .version(Path::new("/no/such/dir/ffmpeg"))
         .unwrap_err();
-    assert_eq!(msg, "not found");
+    assert_eq!(msg, NoVersion::Tool("not found".into()));
+}
+
+#[test]
+fn a_tool_whose_start_gave_way_to_another_programs_was_not_started() {
+    // What `ac_proc` says of a start that waited its ten seconds for
+    // another program's. Nothing is known of the tool then, so this is
+    // told apart from every way in which a tool does not run.
+    let busy = ac_proc::Busy {
+        program: "/usr/bin/caffeinate".into(),
+        under_way: Duration::from_secs(10),
+    };
+    let second = Duration::from_secs(1);
+    assert_eq!(
+        no_version(RunError::Start(busy.into()), second),
+        NoVersion::NotStarted(
+            "the start of another program (\"/usr/bin/caffeinate\") has not finished after \
+             10.0 s, and programs are started one at a time"
+                .into()
+        )
+    );
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let denied_says = denied.to_string();
+    for (e, why) in [
+        (
+            RunError::Start(std::io::ErrorKind::NotFound.into()),
+            "not found",
+        ),
+        (RunError::Start(denied), denied_says.as_str()),
+        (RunError::Watch(std::io::Error::other("lost")), "lost"),
+        (
+            RunError::Unfinished { limit: second },
+            "`-version` did not finish within 1 s and was stopped",
+        ),
+    ] {
+        assert_eq!(no_version(e, second), NoVersion::Tool(why.into()));
+    }
 }
 
 #[test]
@@ -145,7 +193,7 @@ fn ends(pid: &str) -> bool {
     while Instant::now() < deadline {
         let out = Command::new("ps")
             .args(["-o", "stat=", "-p", pid])
-            .output()
+            .answer()
             .expect("ps runs");
         let stat = String::from_utf8_lossy(&out.stdout);
         if stat.trim().is_empty() || stat.trim_start().starts_with('Z') {
@@ -179,19 +227,23 @@ fn a_wrapper_is_stopped_at_the_deadline_with_what_it_started() {
     assert!(msg.contains("did not finish"), "{msg}");
     let pid = fs::read_to_string(&pid_file).unwrap();
     assert!(ends(pid.trim()), "the wrapper's child {pid} was killed");
-    // A tool that exits at once but leaves a child holding its output is
-    // not waited for either.
+    // A tool that printed its version and exited at once has run, though
+    // it leaves a child holding its output: the child is not waited for,
+    // and is killed with the rest of what the tool started.
     let started = Instant::now();
-    let msg = sh(
+    let version = sh(
         &format!(
             "echo 'ffmpeg version 7.1'; sleep 30 & echo $! > '{}'",
             pid_file.display()
         ),
-        timeout,
-    )
-    .unwrap_err();
-    assert!(msg.contains("did not finish"), "{msg}");
-    assert!(started.elapsed() < Duration::from_secs(3));
+        Duration::from_secs(20),
+    );
+    assert_eq!(version, Ok("ffmpeg version 7.1".into()));
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "waited {:?}",
+        started.elapsed()
+    );
     let pid = fs::read_to_string(&pid_file).unwrap();
     assert!(ends(pid.trim()), "the tool's child {pid} was killed");
     fs::remove_dir_all(&dir).unwrap();

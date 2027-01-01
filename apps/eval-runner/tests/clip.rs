@@ -16,6 +16,7 @@ use std::time::Duration;
 use ac_core::{Extent, QueryId, Rect, SourceId};
 use ac_engine::config::StudioConfig;
 use ac_eval::trace::parse_trace;
+use ac_proc::Guarded;
 use ac_sources::{FfmpegTools, VirtualClock};
 use ac_vision::{Detection, PassRecord};
 use eval_runner::{Detections, RunOptions, Runner};
@@ -63,7 +64,7 @@ fn make_clip(tools: &FfmpegTools, dir: &Path) -> PathBuf {
         .args(["-f", "lavfi", "-i", "testsrc=s=64x36:r=10:d=4"])
         .args(["-c:v", "mpeg4", "-q:v", "2"])
         .arg(&path)
-        .status()
+        .finish()
         .unwrap();
     assert!(status.success(), "ffmpeg could not make the fixture");
     path

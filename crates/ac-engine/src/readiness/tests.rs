@@ -17,6 +17,8 @@ struct Fake {
     texts: HashMap<PathBuf, String>,
     /// Tools that run, with their version line.
     versions: HashMap<PathBuf, String>,
+    /// Tools that were not started, with the reason.
+    not_started: HashMap<PathBuf, String>,
     /// Programs on `PATH`.
     on_path: HashMap<String, PathBuf>,
     /// Folders that refuse new files.
@@ -70,12 +72,15 @@ impl Inspect for Fake {
         }
     }
 
-    fn version(&self, tool: &Path) -> Result<String, String> {
+    fn version(&self, tool: &Path) -> Result<String, NoVersion> {
         self.ran.borrow_mut().push(tool.into());
+        if let Some(why) = self.not_started.get(tool) {
+            return Err(NoVersion::NotStarted(why.clone()));
+        }
         self.versions
             .get(tool)
             .cloned()
-            .ok_or_else(|| "not found".into())
+            .ok_or_else(|| NoVersion::Tool("not found".into()))
     }
 
     fn find_program(&self, name: &str) -> Option<PathBuf> {
@@ -179,6 +184,24 @@ fn a_synthetic_studio_needs_only_the_output_ffmpeg() {
     assert!(
         p.starts_with("output.ffmpeg: /bin/ffmpeg does not run: not found"),
         "{p}"
+    );
+}
+
+#[test]
+fn a_tool_that_was_not_started_is_not_said_to_be_missing() {
+    // Another program's start was in its way for too long. Nothing is
+    // known of the tool then, and advice to install it would send the
+    // reader the wrong way.
+    let why = "the start of another program (\"/usr/bin/caffeinate\") has not finished after \
+               10.0 s, and programs are started one at a time";
+    let mut fake = Fake::default();
+    fake.not_started.insert("/bin/ffmpeg".into(), why.into());
+    let r = check_build(&synthetic(""), &fake, false);
+    assert_eq!(
+        only_problem(&r),
+        format!(
+            "output.ffmpeg: /bin/ffmpeg was not started, so whether it runs is not known: {why}"
+        )
     );
 }
 

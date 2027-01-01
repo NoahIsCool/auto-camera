@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use ac_core::{Extent, QueryId};
+use ac_proc::Guarded;
 use ac_sidecar::{DetectorConfig, HostConfig, HostError, HostState, SamHost, SidecarService};
 use ac_vision::{Detector, PromptQuery, VisionError};
 
@@ -42,7 +43,7 @@ fn have_python() -> bool {
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .finish()
         .is_ok_and(|s| s.success());
     if !ok {
         eprintln!("skipped: python3 3.10 or newer is not on PATH");

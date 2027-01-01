@@ -352,13 +352,25 @@ impl OutputController {
         self.config_for(&wanted)
             .validate()
             .map_err(|e| CommandError::Output(e.to_string()))?;
-        self.launch(&wanted, false).map_err(CommandError::Output)?;
+        // The hold comes before the helper exists. The helper begins by
+        // starting ffmpeg, and programs are started one at a time
+        // (`ac_proc`): a hold taken after the launch would have this
+        // thread wait for that start, and give the hold up for a second
+        // when the system is slow over it. No test can tell the two
+        // orders apart; either is correct, and this one keeps the wait
+        // off the engine thread.
+        self.awake.hold(self.ticks);
+        if let Err(why) = self.launch(&wanted, false) {
+            // No session began: the hold goes again, unless an earlier
+            // one still waits to be started anew.
+            self.awake.check(self.live(), self.ticks);
+            return Err(CommandError::Output(why));
+        }
         // The operator's Start begins a show, and its list of files.
         self.parts.begin_show();
         // A restart that waited is replaced by this start.
         self.wanted = Some(wanted);
         self.recovery = None;
-        self.awake.hold(self.ticks);
         Ok(CommandReply::OutputStarting)
     }
 

@@ -86,11 +86,11 @@ use ac_media::{
     AudioBlock, LatestFrame, MediaError, SourceInfo, SourceState, VideoFrame, VideoSource,
 };
 
-use crate::ffmpeg::command;
+use crate::ffmpeg::{command, not_started};
 use crate::frame_rate::FrameRate;
 use crate::logs::{StderrTail, TAIL_FIRST, TAIL_OPENING};
 use crate::pool::FramePool;
-use crate::probe::{FFMPEG_ENV, FfmpegTools};
+use crate::probe::FfmpegTools;
 use crate::process::{Children, END_GRACE, Spawned, read_full};
 use crate::status::{Status, lock};
 
@@ -293,12 +293,7 @@ impl CaptureSource {
         let spawned = shared
             .children
             .spawn_keeping(&mut command(tools, &args), Some(shared.tail.clone()))
-            .map_err(|e| {
-                MediaError::Open(format!(
-                    "cannot start {} to capture {device} (install ffmpeg or set {FFMPEG_ENV}): {e}",
-                    tools.ffmpeg.display()
-                ))
-            })?
+            .map_err(|e| not_started(tools, &format!(" to capture {device}"), &e))?
             .ok_or_else(|| MediaError::Open("source stopped while opening".into()))?;
         let mut source = Self {
             info,

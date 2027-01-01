@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use ac_proc::Guarded;
+
 /// The app built with these tests.
 const APP: &str = env!("CARGO_BIN_EXE_auto-camera");
 
@@ -96,7 +98,7 @@ fn tools() -> Option<Tools> {
             c.arg(arg)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
+                .finish()
                 .is_ok()
         };
         runs(&t.xvfb, "-help") && runs(&t.xdotool, "version")
@@ -146,7 +148,7 @@ impl Display {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .start()
             .expect("Xvfb starts");
         let mut out = BufReader::new(server.stdout.take().expect("a piped output"));
         // Read on a thread, so that a server that neither names a display
@@ -231,7 +233,7 @@ impl Window {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join(SAID)).expect("a file for the app's words"))
-            .spawn()
+            .start()
             .expect("the app starts");
         let mut w = Self {
             app,
@@ -278,7 +280,7 @@ impl Window {
         let out = c
             .args(args)
             .env("DISPLAY", &self.display.name)
-            .output()
+            .answer()
             .expect("xdotool runs");
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
@@ -363,7 +365,7 @@ impl Drop for Window {
         if self.app.try_wait().ok().flatten().is_none() {
             let _ = Command::new("kill")
                 .args(["-TERM", &self.app.id().to_string()])
-                .status();
+                .finish();
             if self.exit_within(Duration::from_secs(15)).is_none() {
                 let _ = self.app.kill();
                 let _ = self.app.wait();

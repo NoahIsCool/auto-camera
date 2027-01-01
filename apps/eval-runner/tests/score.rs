@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use ac_eval::consistency::Report;
 use ac_eval::trace::{TraceRecord, parse_confidences, parse_trace};
+use ac_proc::Guarded;
 use ac_vision::parse_pass_log;
 
 /// The runner built with these tests.
@@ -62,7 +63,7 @@ fn run(program: &str, args: &[&OsStr]) -> (Option<i32>, String, String) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .expect("the command starts");
     // Read both pipes while it runs, so a full pipe cannot stall it.
     let read = |mut pipe: Box<dyn Read + Send>| {

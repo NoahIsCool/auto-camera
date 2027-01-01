@@ -60,10 +60,10 @@ use ac_media::{
 
 use crate::audio::{AudioQueue, AudioWorker, SampleClock};
 use crate::clock::{Clock, Timeline, WallClock};
-use crate::ffmpeg::{audio_args, command, output_size, video_args};
+use crate::ffmpeg::{audio_args, command, not_started, output_size, video_args};
 use crate::frame_rate::FrameRate;
 use crate::pool::FramePool;
-use crate::probe::{FFMPEG_ENV, FfmpegTools, ProbeInfo, probe};
+use crate::probe::{FfmpegTools, ProbeInfo, probe};
 use crate::process::{Children, END_GRACE, Respawner, Spawned, read_full};
 use crate::status::{CloseOnDrop, Status, VideoProgress};
 
@@ -245,13 +245,7 @@ impl FileSource {
             .shared
             .children
             .spawn(&mut command(&tools, &args))
-            .map_err(|e| {
-                MediaError::Open(format!(
-                    "cannot start {} for {what} (install ffmpeg or set {}): {e}",
-                    tools.ffmpeg.display(),
-                    FFMPEG_ENV
-                ))
-            })?;
+            .map_err(|e| not_started(&tools, &format!(" for {what}"), &e))?;
         let first = first.ok_or_else(|| MediaError::Open("source stopped while opening".into()))?;
         Ok(Respawner::new(first, looping, move || {
             command(&tools, &args)
