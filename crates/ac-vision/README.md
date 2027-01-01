@@ -335,6 +335,13 @@ matcher does not know ("worship leader", "bass player") is still its own
 object and needs `score_threshold`, because its other words may name
 something to see.
 
+A pass hands over its *faint* boxes beside what it found (`Detector::see`):
+what the same rules find with every threshold halved, less what was found
+(`src/matching/faint.rs`, `OwlConfig::keep`). They are no instances. The
+subject store lets one say that a subject found before is still where it
+was, so that a guitar whose score dips under 0.3 as its player turns is not
+taken off the list and put back a moment later.
+
 An object is a person's when at least 45% of the smaller of the two boxes
 lies inside the other: a guitar mostly inside its player, or a drummer mostly
 inside a drum kit larger than they are. For objects smaller than the person,

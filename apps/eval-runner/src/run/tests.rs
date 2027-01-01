@@ -463,3 +463,122 @@ fn a_trace_without_its_confidences_is_the_cores_record() {
     assert!(!out.trace.lines().next().unwrap().contains("confidence"));
     assert!(out.trace.lines().nth(1).unwrap().contains("confidence"));
 }
+
+/// [`studio`] at 30 fps with one subject: nobody crosses its path, so its
+/// tracker holds it for as long as it is believed.
+fn solo() -> StudioConfig {
+    let mut config = studio(30.0);
+    config.sources[0].input = SourceConfig::Synthetic {
+        width: 160,
+        height: 90,
+        fps: 30.0,
+        subjects: 1,
+    };
+    config
+}
+
+/// `log` with the detection of every pass from pass `from` on made a
+/// faint box (the detector sees the subject only faintly from then on),
+/// or left out (it does not see it at all).
+fn missed_from(log: &str, from: usize, faintly: bool) -> String {
+    let mut passes = parse_pass_log(log).unwrap();
+    for pass in passes.iter_mut().skip(from) {
+        let mut missed = pass.detections.remove(0);
+        missed.score = 0.2;
+        if faintly {
+            pass.faint.push(missed);
+        }
+    }
+    passes.iter().map(PassRecord::to_json_line).collect()
+}
+
+/// The states of the subjects on the last tick of a run, in id order.
+fn states_at_the_end(o: &Outcome) -> Vec<TrackState> {
+    let records = parse_trace(&o.trace).unwrap();
+    let last = &records.last().unwrap().sources[0];
+    last.subjects.iter().map(|s| s.state).collect()
+}
+
+/// A pass's faint boxes come through a replay as they were recorded, are
+/// counted in the report, and speak for the subject that the detector
+/// sees only faintly after its tenth pass: it is tracked to the end. Not
+/// seen at all it is lost, and until the detector's silence is believed
+/// the two replays are the same run.
+#[test]
+fn a_replay_hands_on_the_faint_boxes_of_its_log() {
+    let config = solo();
+    let live = run(&config, &Detections::Live, &seconds(8.0));
+    let passes = parse_pass_log(&live.log).unwrap();
+    assert!(passes.len() >= 40, "{}", passes.len());
+    assert!(
+        passes
+            .iter()
+            .all(|p| p.detections.len() == 1 && p.faint.is_empty())
+    );
+    let s = &live.report.sources[0];
+    assert_eq!((s.faint, s.glimpses), (0, 0), "a detector without any");
+    assert_eq!(states_at_the_end(&live), [TrackState::Tracking]);
+
+    let faint_log = missed_from(&live.log, 10, true);
+    let faintly = run(&config, &replay(&faint_log), &seconds(8.0));
+    assert_eq!(faintly.log, faint_log, "byte for byte");
+    let s = &faintly.report.sources[0];
+    let faint_passes = (passes.len() - 10) as u64;
+    assert_eq!((s.misses, s.errors), (0, 0));
+    assert_eq!(s.faint, faint_passes);
+    assert_eq!(s.glimpses, faint_passes, "each speaks for the subject");
+    assert_eq!(states_at_the_end(&faintly), [TrackState::Tracking]);
+
+    let missed_log = missed_from(&live.log, 10, false);
+    let missed = run(&config, &replay(&missed_log), &seconds(8.0));
+    let s = &missed.report.sources[0];
+    assert_eq!((s.faint, s.glimpses), (0, 0));
+    assert_eq!(states_at_the_end(&missed), [TrackState::Lost]);
+    // The first pass more than three seconds after the last that found
+    // the subject is the one that is believed: the runs part within a
+    // few ticks of its frame.
+    let found_last = passes[9].pts;
+    let believed = passes
+        .iter()
+        .map(|p| p.pts)
+        .find(|&pts| pts > found_last + Duration::from_secs(3))
+        .expect("a pass three seconds later");
+    let tick = (believed.as_secs_f64() * 30.0).round() as usize;
+    let a = parse_trace(&faintly.trace).unwrap();
+    let b = parse_trace(&missed.trace).unwrap();
+    let first = first_difference(&a, &b).expect("the runs part");
+    assert!(
+        (tick..=tick + 12).contains(&first),
+        "they part at tick {first}, and the pass believed is about tick {tick}"
+    );
+}
+
+/// Each source's report counts its own faint boxes and glimpses: of two
+/// cameras on one scene, the detector sees the second one's subject only
+/// faintly after its tenth pass.
+#[test]
+fn each_sources_report_counts_its_own_glimpses() {
+    let mut config = solo();
+    let mut second = config.sources[0].clone();
+    second.id = "cam2".into();
+    config.sources.push(second);
+    let live = run(&config, &Detections::Live, &seconds(4.0));
+    let of = |source: &str| -> String {
+        let key = format!("\"source\":\"{source}\"");
+        live.log
+            .lines()
+            .filter(|l| l.contains(&key))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    let passes = parse_pass_log(&of("cam2")).unwrap().len() as u64;
+    assert!(passes >= 20, "{passes}");
+    let log = of("cam") + &missed_from(&of("cam2"), 10, true);
+
+    let out = run(&config, &replay(&log), &seconds(4.0));
+
+    let (first, second) = (&out.report.sources[0], &out.report.sources[1]);
+    assert_eq!((first.faint, first.glimpses), (0, 0));
+    assert_eq!((second.faint, second.glimpses), (passes - 10, passes - 10));
+    assert_eq!((second.misses, second.errors), (0, 0));
+}

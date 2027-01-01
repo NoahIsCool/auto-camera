@@ -62,6 +62,7 @@ impl Rig {
                 .detector
                 .detect(&request.frame, &request.queries)
                 .map_err(|e| e.to_string()),
+            faint: Vec::new(),
             latency: Duration::ZERO,
         }
     }

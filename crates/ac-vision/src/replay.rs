@@ -29,6 +29,12 @@
 //! line carries `version`, [`PASS_LOG_VERSION`]; a line of another version
 //! is refused rather than misread. Readers ignore fields they do not know.
 //!
+//! A pass that had faint boxes ([`Seen::faint`]) has them in a second
+//! list, `faint`, of the same shape as `detections`; a line without the
+//! key had none. The version is the same with and without it: a build
+//! from before faint boxes reads such a log as what its passes found,
+//! which is what it would have made of those passes itself.
+//!
 //! # Answering by PTS
 //!
 //! A request on a frame is answered with the pass of the frame's source
@@ -50,7 +56,8 @@
 //! A hit answers with the recorded detections of the queries asked for,
 //! through [`sanitize_detections`], so the answer honours the detector
 //! contract like any model's; a query the recorded pass did not look for
-//! gets no detections.
+//! gets no detections. [`Detector::see`] answers with the recorded faint
+//! boxes as well, checked the same way.
 //!
 //! # Invariants
 //!
@@ -68,7 +75,7 @@ use ac_core::{QueryId, SourceId};
 use ac_media::VideoFrame;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Detection, Detector, PromptQuery, sanitize_detections};
+use crate::api::{Detection, Detector, PromptQuery, Seen, sanitize_detections};
 use crate::error::VisionError;
 
 /// Version of the detection log format that this crate writes and reads.
@@ -91,6 +98,13 @@ pub struct PassRecord {
     pub queries: Vec<QueryId>,
     /// What it found, in the detector's order.
     pub detections: Vec<Detection>,
+    /// Its faint boxes ([`Seen::faint`]), in the detector's order. Left
+    /// out of a line when there are none, and read as none where a line
+    /// has no such key: a log written before faint boxes reads as it
+    /// always did, and a build from before them reads a newer log as what
+    /// the passes found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faint: Vec<Detection>,
 }
 
 impl PassRecord {
@@ -110,7 +124,14 @@ impl PassRecord {
             pts,
             queries,
             detections,
+            faint: Vec::new(),
         }
+    }
+
+    /// The same record with the pass's `faint` boxes.
+    pub fn with_faint(mut self, faint: Vec<Detection>) -> Self {
+        self.faint = faint;
+        self
     }
 
     /// The record as one line of JSON Lines: compact JSON and a final `\n`.
@@ -259,8 +280,12 @@ impl Detector for ReplayDetector {
         frame: &VideoFrame,
         queries: &[PromptQuery],
     ) -> Result<Vec<Detection>, VisionError> {
+        Ok(self.see(frame, queries)?.found)
+    }
+
+    fn see(&mut self, frame: &VideoFrame, queries: &[PromptQuery]) -> Result<Seen, VisionError> {
         if queries.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Seen::default());
         }
         let pass = (frame.source == self.source)
             .then(|| self.find(frame.pts))
@@ -269,7 +294,10 @@ impl Detector for ReplayDetector {
                 id: frame.source.clone(),
                 pts: frame.pts,
             })?;
-        Ok(sanitize_detections(pass.detections.clone(), queries))
+        Ok(Seen {
+            found: sanitize_detections(pass.detections.clone(), queries),
+            faint: sanitize_detections(pass.faint.clone(), queries),
+        })
     }
 }
 

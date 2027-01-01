@@ -23,7 +23,10 @@ Without the feature, a config with `kind = "owl"` fails at start with a
 message saying so. A prompt about people picks the people holding the object
 it names, so "a person playing guitar" frames guitarists, not guitars; a
 prompt about a thing ("a guitar", "the lectern") frames the thing, with or
-without anyone at it (see "Prompts" in the crate README).
+without anyone at it (see "Prompts" in the crate README). What two passes
+have found is kept while the detector still sees it faintly: a box of its
+prompt under the threshold, down to half of it, where the subject stands.
+Such a box never makes or moves a subject.
 
 ## The SAM 3.1 sidecar
 

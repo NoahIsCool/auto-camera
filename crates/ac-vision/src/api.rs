@@ -22,6 +22,13 @@
 //!   object.
 //! * Results describe the frame that was passed in; the caller keeps the
 //!   frame's source, sequence number and PTS alongside them.
+//! * A detector may hand over its *faint* boxes beside what it found
+//!   ([`Seen`]): boxes that scored under their query's threshold and that
+//!   the query would have found at a lower one. They obey every rule
+//!   above, and they are no instances. Nothing is made, moved or framed
+//!   from a faint box; its one use is to say that something an earlier
+//!   pass found is still where it was on a pass that did not find it.
+//!   What a pass found is the same with and without them.
 
 use std::time::Duration;
 
@@ -84,6 +91,27 @@ pub struct Detection {
     pub extent: Extent,
 }
 
+/// What one detector pass saw on a frame: what it found, and the faint
+/// boxes besides (module docs).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    /// Every instance found: what [`Detector::detect`] returns.
+    pub found: Vec<Detection>,
+    /// The faint boxes: under their query's threshold, and no instances.
+    /// A query has none of its found boxes among them.
+    pub faint: Vec<Detection>,
+}
+
+impl Seen {
+    /// A pass that found `found` and has no faint boxes to give.
+    pub fn only(found: Vec<Detection>) -> Self {
+        Self {
+            found,
+            faint: Vec::new(),
+        }
+    }
+}
+
 /// An open-vocabulary detector.
 ///
 /// Implementations may be slow (hundreds of milliseconds); callers run them
@@ -102,6 +130,19 @@ pub trait Detector: Send {
         frame: &VideoFrame,
         queries: &[PromptQuery],
     ) -> Result<Vec<Detection>, VisionError>;
+
+    /// One pass over `frame`: every instance of every query, as
+    /// [`Detector::detect`] finds them, and the faint boxes of the same
+    /// pass ([`Seen`]).
+    ///
+    /// A detector with no faint boxes to give (a script, a model behind a
+    /// service that thresholds its own answers) needs only
+    /// [`Detector::detect`]: this returns its answer and nothing faint.
+    /// One that has them gives both here from a single run of its model,
+    /// and `found` is then what its `detect` returns.
+    fn see(&mut self, frame: &VideoFrame, queries: &[PromptQuery]) -> Result<Seen, VisionError> {
+        self.detect(frame, queries).map(Seen::only)
+    }
 }
 
 /// The tracker's estimate of one subject on one frame.
@@ -238,5 +279,61 @@ mod tests {
     fn sanitize_with_no_queries_returns_nothing() {
         let out = sanitize_detections(vec![det("a", Rect::new(0.1, 0.1, 0.2, 0.2), 0.5)], &[]);
         assert!(out.is_empty());
+    }
+
+    /// A detector that knows only how to detect: a box for every query,
+    /// or an error when it is down.
+    struct Plain {
+        /// Whether every pass fails.
+        down: bool,
+    }
+
+    impl Detector for Plain {
+        fn name(&self) -> &str {
+            "plain"
+        }
+
+        fn detect(
+            &mut self,
+            _: &VideoFrame,
+            queries: &[PromptQuery],
+        ) -> Result<Vec<Detection>, VisionError> {
+            if self.down {
+                return Err(VisionError::Model("down".into()));
+            }
+            let found = |q: &PromptQuery| det(&q.id.0, Rect::new(0.1, 0.1, 0.2, 0.2), 0.9);
+            Ok(queries.iter().map(found).collect())
+        }
+    }
+
+    #[test]
+    fn a_detector_that_only_detects_sees_what_it_finds_and_nothing_faint() {
+        let frame = VideoFrame::new(
+            ac_core::SourceId("cam".into()),
+            1,
+            std::time::Duration::ZERO,
+            2,
+            2,
+            std::sync::Arc::from(vec![0u8; 16]),
+        )
+        .unwrap();
+        let queries = [
+            PromptQuery::new("a", "person"),
+            PromptQuery::new("b", "guitar"),
+        ];
+        let mut plain = Plain { down: false };
+        let found = plain.detect(&frame, &queries).unwrap();
+        assert_eq!(found.len(), 2);
+        let seen = plain.see(&frame, &queries).unwrap();
+        assert_eq!(seen.found, found);
+        assert!(seen.faint.is_empty());
+        assert_eq!(seen, Seen::only(found));
+        // Its error is the pass's error.
+        let mut down: Box<dyn Detector> = Box::new(Plain { down: true });
+        assert!(matches!(
+            down.see(&frame, &queries),
+            Err(VisionError::Model(_))
+        ));
+        assert_eq!(Seen::default(), Seen::only(Vec::new()));
     }
 }

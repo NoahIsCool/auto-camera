@@ -375,6 +375,7 @@ fn shared_studio(pass: Duration, secs: f64) -> (Vec<AlarmCause>, Vec<DiscoverySt
                     .map_err(|e| e.to_string()),
                 queries: req.queries.iter().map(|q| q.id.clone()).collect(),
                 frame: req.frame,
+                faint: Vec::new(),
                 latency: pass,
             })
             .collect();

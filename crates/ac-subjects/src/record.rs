@@ -218,6 +218,11 @@ pub struct SubjectRecord {
     pub last_seen: Duration,
     /// PTS of the latest detection that matched the subject.
     pub last_detected: Duration,
+    /// PTS of the latest detector pass that did not find the subject and
+    /// had a faint box of one of its queries where it stood
+    /// ([`crate::associate`], the `glimpses` submodule); `None` while no
+    /// pass has.
+    pub last_glimpsed: Option<Duration>,
     /// PTS at which the subject became lost, while it is lost.
     pub lost_since: Option<Duration>,
     /// The silence of a fast tracker lost the subject, and the detector
@@ -294,6 +299,7 @@ impl SubjectRecord {
             created_at: pts,
             last_seen: pts,
             last_detected: pts,
+            last_glimpsed: None,
             lost_since: None,
             followed: false,
             scores: OwnScores::of(pts, f64::from(score)),
@@ -401,6 +407,14 @@ impl SubjectRecord {
     /// slot like any visible one.
     pub fn is_set_aside(&self) -> bool {
         self.hidden && !self.subject.pinned && !self.protected
+    }
+
+    /// PTS of the latest detector pass that spoke for the subject's being
+    /// where its box is: the latest that found it or glimpsed it
+    /// ([`Self::last_detected`], [`Self::last_glimpsed`]).
+    pub fn last_vouched(&self) -> Duration {
+        self.last_glimpsed
+            .map_or(self.last_detected, |g| g.max(self.last_detected))
     }
 
     /// True when the subject answers `query`, as primary query or alias.

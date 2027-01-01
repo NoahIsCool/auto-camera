@@ -373,6 +373,7 @@ impl Twins {
                     queries: req.queries.iter().map(|q| q.id.clone()).collect(),
                     frame: req.frame,
                     outcome: Ok(found),
+                    faint: Vec::new(),
                     latency: Duration::ZERO,
                 });
             }

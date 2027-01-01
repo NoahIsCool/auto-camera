@@ -127,6 +127,10 @@ pub struct DiscoveryResult {
     pub queries: Vec<QueryId>,
     /// The detections, or the detector's error message.
     pub outcome: Result<Vec<Detection>, String>,
+    /// The boxes the pass scored under their thresholds, which are no
+    /// detections ([`ac_vision::Seen::faint`]): empty for a failed pass
+    /// and for a detector that gives none.
+    pub faint: Vec<Detection>,
     /// Processing time of the detector pass.
     pub latency: Duration,
 }
@@ -336,9 +340,9 @@ impl DiscoveryWorker {
                         break;
                     }
                     let started = Instant::now();
-                    let outcome = match &mut detector {
+                    let seen = match &mut detector {
                         Ok(detector) => catch_unwind(AssertUnwindSafe(|| {
-                            detector.detect(&request.frame, &request.queries)
+                            detector.see(&request.frame, &request.queries)
                         }))
                         .unwrap_or_else(|_| {
                             Err(ac_vision::VisionError::Model("detector panicked".into()))
@@ -346,11 +350,16 @@ impl DiscoveryWorker {
                         .map_err(|e| e.to_string()),
                         Err(message) => Err(message.clone()),
                     };
+                    let (outcome, faint) = match seen {
+                        Ok(seen) => (Ok(seen.found), seen.faint),
+                        Err(message) => (Err(message), Vec::new()),
+                    };
                     let result = DiscoveryResult {
                         source: index,
                         frame: request.frame,
                         queries: request.queries.into_iter().map(|q| q.id).collect(),
                         outcome,
+                        faint,
                         latency: started.elapsed(),
                     };
                     if results.send(result).is_err() {

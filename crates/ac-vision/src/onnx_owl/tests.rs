@@ -10,7 +10,8 @@
 //! ([`tiled_config`]) check that every view reaches the session with its own
 //! pixels and that its boxes come back mapped and merged. What a tile does
 //! to real subjects (the edge rule, the merge of one subject seen twice) is
-//! tested without a session in `crate::owl::pass`.
+//! tested without a session in `crate::owl::pass`. The faint boxes of a
+//! pass are in [`faint`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use super::*;
 use crate::owl::tiles::{Tiles, Tiling};
 use crate::owl::{CLIP_MEAN, CLIP_STD, PAD_VALUE, sigmoid};
 
+mod faint;
 mod tiled;
 
 /// The folder of the synthetic graphs, or `None` (with a note) when they are

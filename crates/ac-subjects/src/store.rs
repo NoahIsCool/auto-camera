@@ -57,6 +57,9 @@
 //! a few detector passes. When a pass does not find it where it was but
 //! finds its kind near by, it moves there
 //! ([`crate::associate`], re-identification): nothing else follows it.
+//! A pass that glimpses it where it is (a faint box there: the `glimpses`
+//! submodule of [`crate::associate`]) has observed it as far as this
+//! clock goes, since nothing else ever will.
 //!
 //! A tracker that reports is believed about where its subject is, but
 //! not against the detector. It follows a patch of the picture, and
@@ -298,12 +301,19 @@ impl SubjectStore {
                 self.retire(id, RetireReason::QueryRemoved, &mut events);
                 continue;
             }
-            let window = if rec.tracker_running {
-                self.config.lost_after
+            // A tracker's reports are its subject's observations; where
+            // none runs, the detector's word is all there is, a glimpse
+            // included.
+            let (window, seen) = if rec.tracker_running {
+                (self.config.lost_after, rec.last_seen)
             } else {
-                self.config.lost_after_untracked
+                let glimpsed = rec.last_glimpsed.unwrap_or_default();
+                (
+                    self.config.lost_after_untracked,
+                    rec.last_seen.max(glimpsed),
+                )
             };
-            let lost_at = rec.last_seen.saturating_add(window);
+            let lost_at = seen.saturating_add(window);
             if rec.is_tracking() && pts >= lost_at {
                 // A tracker's silence says where the subject was only
                 // while the detector backed the tracker.

@@ -94,6 +94,7 @@ impl Studio {
                         .map_err(|e| e.to_string()),
                     queries: req.queries.iter().map(|q| q.id.clone()).collect(),
                     frame: req.frame,
+                    faint: Vec::new(),
                     latency: PASS,
                 })
                 .collect();
@@ -306,6 +307,7 @@ fn a_late_answer_does_not_free_the_slot_of_a_newer_request() {
                     queries: vec![QueryId("person".into())],
                     frame: old.frame,
                     outcome: Err("hung".into()),
+                    faint: Vec::new(),
                     latency: Duration::ZERO,
                 });
                 second = Some((now, req));

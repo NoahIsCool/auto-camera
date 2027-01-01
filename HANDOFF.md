@@ -5,6 +5,70 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## Faint boxes keep a found subject, 2027-01-01
+
+**Why.** Read tick by tick (`stand16.py` on the replays of the stage
+clips), most spells in which an object's shot had no picture began with the
+detector going silent on a thing its tracker still held: after three seconds
+without a finding the engine stops believing the tracker, and a second later
+the subject is lost. Two more recordings of each clip with lower thresholds
+showed what the detector saw in those passes. People who score at the floor
+of the person scale had a "person" box at their place in 71 to 74 % of the
+passes at 0.15 and above, and in 93 to 94 % at 0.08 and above. Things found
+at the floor of the object scale (median score 0.30 to 0.35) were found in 6
+to 9 % of the passes between their first and last finding and had a box at
+0.1 or above in 72 to 96 %. Guitars found firmly (median 0.5 and above) had
+a box in 93 to 99 % of the passes without the faint ones and in 95 to 99 %
+with them: little to gain there. And where the detector misses the person
+who walks on in the walk-on clip there is nothing at all (a box in 160 of
+1,197 passes, 8 of them faint): this change does nothing for that case.
+
+**What is built.** A detector pass gives two lists (`ac_vision::Seen`, from
+`Detector::see`): what it found, exactly as before, and its *faint* boxes,
+which are what the same rules find with every threshold lowered to its keep
+floor (half the threshold: `ac-vision/src/matching/faint.rs`), less what was
+found. Nothing is made, moved, recovered or framed from a faint box. The
+subject store lets one speak for a subject that is tracking and confirmed
+(found by two passes, or taken up by the operator), that the pass did not
+find, and on whose box on the pass's frame it lies: the pass has *glimpsed*
+the subject (`ac-subjects/src/associate/glimpses.rs`). A glimpse sets one
+time on the record and is no event. Two rules count it as the detector's
+word: the engine's, which stops believing a tracker that the detector no
+longer backs (`ac-engine/src/vision.rs`, "Detections vouch for existence"),
+and the clock of a subject on which no tracker runs. A faint box that lies
+mostly inside a box its own prompt found on the same pass is nobody's
+glimpse: it is a part of that thing, and it would keep a twin whose tracker
+has drifted onto somebody.
+
+**Where it reaches.** Only the ONNX detector gives faint boxes; the scripted
+detector and the SAM sidecar answer as before and have none. The detection
+log carries them under a key of their own (`faint`) that is left out when a
+pass has none: a log without them is written byte for byte and replayed tick
+for tick as before, an older build reads a newer log as what the passes
+found, and the log's version stays 1. The eval runner's report counts, per
+source, the faint boxes of the passes it applied and the glimpses. There is
+no key for the keep fraction in the studio file, since nobody has to set it
+(`OwlConfig::keep`: 0.5, and at least 0.25).
+
+**Tests.** 61 new ones: the matcher's (14: the faint pass is the same rules
+over again, and what is found depends neither on the boxes under the
+thresholds nor on the keep fraction), the store's (22, one of them over 40
+random scenes of 12 passes each: a glimpse changes nothing but its own
+time), the engine's (13), the log's and the trait's (6), four through a real
+ONNX session on the fixture graphs, and two replays (a subject seen only
+faintly is tracked to the end of a run that loses it otherwise; each source
+counts its own). 81 faults planted by hand in the change each fail a test.
+
+**Limits.** A subject whose thing has left stays for as long as its tracker
+reports it with confidence *and* faint boxes of its prompt keep turning up
+on its box; on the recordings a faint box lay at a place in two to three of
+the ten passes after its last finding. A thing whose score hovers at the
+threshold is kept from its second finding on: whether such things are what
+the prompt names, the recordings cannot say. A subject that is only
+glimpsed is not put back on its thing as a finding puts it: its tracker
+alone says where it is. Not yet measured on whole runs: replays of the three
+clips, base against new, come next, and the keep fraction follows from them.
+
 ## The newest ffmpeg and the Mac checks, 2026-12-30
 
 **With ffmpeg 9.1 the app had no output.** ffmpeg 9.1 refuses a queue

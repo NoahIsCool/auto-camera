@@ -9,7 +9,8 @@
 //!   and runs [`SubjectStore::tick`] at that PTS.
 //! * **Every accepted detection batch** goes to
 //!   [`SubjectStore::ingest_detections`] with the PTS of the frame it was
-//!   computed on.
+//!   computed on, and the faint boxes of its pass then to
+//!   [`SubjectStore::ingest_glimpses`].
 //! * **Tracker events** from the store are executed at once:
 //!   `NeedsTrackerStart` seeds the tracker on the frame the box was observed
 //!   on (the detection frame when it is still at hand, else the newest frame)
@@ -48,6 +49,18 @@
 //!   for ever: after [`MAX_STRETCH`] times `max_undetected` without a
 //!   detection the subject is unvouched however few passes there were (a
 //!   detector that was down for a minute has not vouched for anyone).
+//!
+//!   A pass that does not find a subject may still have a *faint* box
+//!   of one of its prompts where the subject's box is: one that scored
+//!   under its threshold ([`ac_vision::Seen`]). That pass has *glimpsed*
+//!   the subject, and for this rule a glimpse is the detector's word
+//!   like a detection: what counts is the later of the two
+//!   ([`ac_subjects::SubjectRecord::last_vouched`]). A model's score for
+//!   one thing moves from pass to pass, and a thing found at its
+//!   threshold is under it as often as over it, without having left the
+//!   stage each time. A glimpse does nothing else: it moves no box and
+//!   starts no tracker, and a faint box where no subject stands is
+//!   nothing at all (`ac_subjects::associate`, "glimpses").
 //!
 //!   The store keeps the slot of a lost subject for nobody when its
 //!   tracker held it to the end and the detector had found it lately
@@ -130,6 +143,26 @@ pub struct VisionStats {
     /// Track observations withheld because the detector stopped seeing the
     /// subject.
     pub unvouched_observations: u64,
+    /// Times a pass that did not find a subject glimpsed it: had a faint
+    /// box of one of its prompts where it stood.
+    pub glimpses: u64,
+}
+
+/// The store's form of those `detections` that are of `live_queries`.
+fn of_live(
+    detections: &[ac_vision::Detection],
+    live_queries: &[QueryId],
+) -> Vec<ac_subjects::Detection> {
+    detections
+        .iter()
+        .filter(|d| live_queries.contains(&d.query))
+        .map(|d| ac_subjects::Detection {
+            query: d.query.clone(),
+            bbox: d.bbox,
+            score: d.score,
+            extent: d.extent,
+        })
+        .collect()
 }
 
 /// Identity and tracking state of one source; see the module docs.
@@ -173,19 +206,20 @@ impl SourceVision {
     }
 
     /// True when the detector still vouches for `id`: no batch was applied
-    /// yet, or the subject was detected within `max_undetected` of the
-    /// newest batch, or one of the [`VOUCHING_BATCHES`] newest batches
-    /// found it and that was at most [`MAX_STRETCH`] times `max_undetected`
-    /// before the newest (module docs, "Detections vouch for existence").
+    /// yet, or the subject was detected or glimpsed within `max_undetected`
+    /// of the newest batch, or one of the [`VOUCHING_BATCHES`] newest
+    /// batches found or glimpsed it and that was at most [`MAX_STRETCH`]
+    /// times `max_undetected` before the newest (module docs, "Detections
+    /// vouch for existence").
     fn vouched(&self, id: SubjectId) -> bool {
         let (Some(&newest), Some(r)) = (self.batches.first(), self.store.record(id)) else {
             return true;
         };
-        let undetected = newest.saturating_sub(r.last_detected);
+        let undetected = newest.saturating_sub(r.last_vouched());
         let in_a_recent_batch = self
             .batches
             .last()
-            .is_some_and(|&oldest| r.last_detected >= oldest);
+            .is_some_and(|&oldest| r.last_vouched() >= oldest);
         undetected <= self.max_undetected
             || (in_a_recent_batch && undetected <= self.max_undetected * MAX_STRETCH)
     }
@@ -289,16 +323,7 @@ impl SourceVision {
         detections: &[ac_vision::Detection],
         live_queries: &[QueryId],
     ) -> Vec<StoreEvent> {
-        let dets: Vec<ac_subjects::Detection> = detections
-            .iter()
-            .filter(|d| live_queries.contains(&d.query))
-            .map(|d| ac_subjects::Detection {
-                query: d.query.clone(),
-                bbox: d.bbox,
-                score: d.score,
-                extent: d.extent,
-            })
-            .collect();
+        let dets = of_live(detections, live_queries);
         self.stats.detection_batches += 1;
         if self.batches.first().is_none_or(|&newest| seen.pts > newest) {
             self.batches.insert(0, seen.pts);
@@ -307,6 +332,30 @@ impl SourceVision {
         let events = self.store.ingest_detections(seen.pts, &dets);
         let frames: Vec<&VideoFrame> = std::iter::once(seen).chain(newest).collect();
         self.execute(&events, &frames);
+        events
+    }
+
+    /// Applies what a detector pass saw on `seen` (the newest frame is
+    /// `newest`): its detections as [`Self::on_detections`] does, and then
+    /// its `faint` boxes, each of which may speak for one subject that
+    /// the pass did not find and that stands where the box is
+    /// ([`SubjectStore::ingest_glimpses`]; module docs, "Detections vouch
+    /// for existence"). Only boxes of `live_queries` count, in both
+    /// lists. Returns the events of the detections: a glimpse is none.
+    pub fn on_seen(
+        &mut self,
+        seen: &VideoFrame,
+        newest: Option<&VideoFrame>,
+        found: &[ac_vision::Detection],
+        faint: &[ac_vision::Detection],
+        live_queries: &[QueryId],
+    ) -> Vec<StoreEvent> {
+        let events = self.on_detections(seen, newest, found, live_queries);
+        if !faint.is_empty() {
+            let (found, faint) = (of_live(found, live_queries), of_live(faint, live_queries));
+            let glimpsed = self.store.ingest_glimpses(seen.pts, &found, &faint);
+            self.stats.glimpses += glimpsed.len() as u64;
+        }
         events
     }
 

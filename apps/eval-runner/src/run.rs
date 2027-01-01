@@ -164,6 +164,12 @@ pub struct SourceReport {
     pub errors: u64,
     /// Passes of this source in the replayed log; `None` for a live run.
     pub recorded: Option<usize>,
+    /// Faint boxes that the applied passes handed over beside their
+    /// detections (`ac_vision::Seen`).
+    pub faint: u64,
+    /// Times an applied pass glimpsed a subject that it did not find: a
+    /// faint box of one of the subject's prompts lay where it stood.
+    pub glimpses: u64,
 }
 
 /// A run set up and ready to go; see the module docs.
@@ -243,6 +249,8 @@ impl Runner {
                     misses: 0,
                     errors: 0,
                     recorded: recorded(&e.id, detections),
+                    faint: 0,
+                    glimpses: 0,
                 })
                 .collect(),
         };
@@ -335,6 +343,7 @@ impl Runner {
             for pass in &out.applied {
                 if let Some(i) = ids.iter().position(|id| *id == pass.source) {
                     self.report.sources[i].applied += 1;
+                    self.report.sources[i].faint += pass.faint.len() as u64;
                 }
                 if let Some(log) = log.as_deref_mut() {
                     log.write_all(pass.to_json_line().as_bytes())?;
@@ -363,6 +372,9 @@ impl Runner {
         if let Some(log) = log {
             log.flush()?;
         }
+        for (i, source) in self.report.sources.iter_mut().enumerate() {
+            source.glimpses = self.core.vision_stats(i).map_or(0, |v| v.glimpses);
+        }
         Ok(self.report)
     }
 
@@ -371,23 +383,27 @@ impl Runner {
     fn answer(&mut self, i: usize, request: DiscoveryRequest) -> DiscoveryResult {
         let stats = &mut self.report.sources[i];
         stats.requests += 1;
-        let outcome = match self.detectors.get_mut(i).and_then(Option::as_mut) {
-            Some(detector) => detector.detect(&request.frame, &request.queries),
+        let seen = match self.detectors.get_mut(i).and_then(Option::as_mut) {
+            Some(detector) => detector.see(&request.frame, &request.queries),
             None => Err(VisionError::Model("this source has no detector".into())),
         };
-        let outcome = outcome.map_err(|e| {
-            match e {
-                VisionError::NotRecorded { .. } => stats.misses += 1,
-                _ => stats.errors += 1,
+        let (outcome, faint) = match seen {
+            Ok(seen) => (Ok(seen.found), seen.faint),
+            Err(e) => {
+                match e {
+                    VisionError::NotRecorded { .. } => stats.misses += 1,
+                    _ => stats.errors += 1,
+                }
+                (Err(e.to_string()), Vec::new())
             }
-            e.to_string()
-        });
+        };
         let latency = self.period * u32::try_from(self.latency_ticks).unwrap_or(u32::MAX);
         DiscoveryResult {
             source: i,
             frame: request.frame,
             queries: request.queries.into_iter().map(|q| q.id).collect(),
             outcome,
+            faint,
             latency,
         }
     }

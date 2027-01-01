@@ -140,6 +140,12 @@
 //! by it, and phase 8 may lose one that only the second would have
 //! found. The engine hands over one whole answer per frame, in order.
 //!
+//! A pass may also have *faint* boxes, under its thresholds. They are no
+//! part of a batch and go through none of these phases: after the batch
+//! they may say of a subject it did not find that something is still
+//! where the subject stands, and that is all they do (the `glimpses`
+//! submodule, [`SubjectStore::ingest_glimpses`]).
+//!
 //! A matched detection is authoritative. If it overlaps the subject's current
 //! box by less than `reseed_iou`, the fast tracker drifted: the box jumps to
 //! the detection and the tracker is restarted there. Otherwise the detection
@@ -179,6 +185,7 @@ use crate::store::SubjectStore;
 pub mod admit;
 pub mod bystanders;
 pub mod given_up;
+mod glimpses;
 mod one_thing;
 mod places;
 mod reidentify;

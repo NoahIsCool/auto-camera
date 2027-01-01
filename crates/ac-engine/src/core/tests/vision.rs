@@ -46,6 +46,7 @@ fn stale_discovery_results_are_dropped() {
             frame,
             queries: vec![QueryId("person".into())],
             outcome: Ok(dets.clone()),
+            faint: Vec::new(),
             latency: Duration::ZERO,
         });
     }
@@ -54,6 +55,7 @@ fn stale_discovery_results_are_dropped() {
         frame: old,
         queries: vec![QueryId("person".into())],
         outcome: Err("model crashed".into()),
+        faint: Vec::new(),
         latency: Duration::ZERO,
     });
     rig.step();

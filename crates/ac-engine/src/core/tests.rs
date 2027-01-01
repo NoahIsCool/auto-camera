@@ -216,6 +216,7 @@ impl Rig {
                 frame: req.frame.clone(),
                 queries: req.queries.iter().map(|q| q.id.clone()).collect(),
                 outcome,
+                faint: Vec::new(),
                 latency: Duration::ZERO,
             });
         }

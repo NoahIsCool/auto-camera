@@ -128,7 +128,7 @@ impl EngineCore {
             d.matches.insert(id.clone(), feedback);
         }
         s.vision
-            .on_detections(&r.frame, s.frame.as_ref(), &detections, &live);
+            .on_seen(&r.frame, s.frame.as_ref(), &detections, &r.faint, &live);
     }
 
     /// Issues discovery requests for sources that are due and not

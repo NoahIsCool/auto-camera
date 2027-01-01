@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use ac_core::QueryId;
 
 use crate::error::VisionError;
-use crate::matching::MatchParams;
+use crate::matching::{MIN_KEEP, MatchParams};
 use crate::owl::OWL_MAX_TOKENS;
 use crate::owl::tiles::Tiling;
 
@@ -116,6 +116,11 @@ pub struct OwlConfig {
     /// finds small and distant subjects at one more inference per tile
     /// ([`crate::owl::tiles`]). On ([`Tiling::Auto`]) by default.
     pub tiles: Tiling,
+    /// How far under its threshold a box is still handed over as faint
+    /// ([`crate::Seen`]): down to the threshold times this, from
+    /// [`MIN_KEEP`] to 1. At 1 a pass has no faint boxes
+    /// ([`crate::matching`], "Faint boxes").
+    pub keep: f32,
 }
 
 impl Default for OwlConfig {
@@ -138,6 +143,7 @@ impl Default for OwlConfig {
             person_threshold: matching.person_threshold,
             min_overlap: matching.min_overlap,
             tiles: Tiling::Auto,
+            keep: matching.keep,
         }
     }
 }
@@ -156,7 +162,8 @@ impl OwlConfig {
             && unit(self.person_threshold)
             && self.min_overlap > 0.0
             && self.min_overlap <= 1.0
-            && !self.person_prompt.trim().is_empty();
+            && !self.person_prompt.trim().is_empty()
+            && (MIN_KEEP..=1.0).contains(&self.keep);
         if ok {
             Ok(())
         } else {
