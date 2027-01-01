@@ -289,12 +289,12 @@ fn a_slow_detectors_three_misses_count_from_the_last_glimpse() {
     assert!(v.stats().unvouched_observations > 0, "the third miss");
 }
 
-/// A faint box inside a box that its prompt found on the same pass is a
-/// part of that thing and speaks for nobody: the pass finds a group
-/// around where the performer stands, not the performer, and boxes them
-/// faintly. Without the group the same faint box is their glimpse.
+/// A box that the pass found around the whole group passes nobody over:
+/// the performer stands inside it, the pass did not find them, and the
+/// faint box on them is their glimpse, as it is when the pass found
+/// nothing. (Who is passed over is the store's rule and tested there.)
 #[test]
-fn a_faint_box_inside_what_the_pass_found_vouches_for_no_one() {
+fn a_performer_inside_a_group_the_pass_found_is_still_glimpsed() {
     let group = ac_vision::Detection {
         bbox: Rect::new(85.0 / 320.0, 30.0 / 180.0, 60.0 / 320.0, 120.0 / 180.0),
         ..walker_seen(100)
@@ -310,32 +310,75 @@ fn a_faint_box_inside_what_the_pass_found_vouches_for_no_one() {
             &[faint("person", 100)],
             &person(),
         );
-        v
+        let rec = v.store().record(ID).unwrap();
+        assert_eq!(rec.last_detected, pts(30), "the pass did not find them");
+        (rec.last_glimpsed, v.stats().glimpses)
     };
-    let v = run(&[]);
-    assert_eq!(v.stats().glimpses, 1);
-
-    let v = run(std::slice::from_ref(&group));
-    let rec = v.store().record(ID).unwrap();
-    assert_eq!(rec.last_detected, pts(30), "the pass did not find them");
-    assert_eq!(rec.last_glimpsed, None);
-    assert_eq!(v.stats().glimpses, 0);
+    assert_eq!(run(&[]), (Some(pts(60)), 1));
+    assert_eq!(run(std::slice::from_ref(&group)), (Some(pts(60)), 1));
 }
 
-/// A pass's glimpses are taken after its detections. The pass that finds
-/// the performer a little to one side has a faint box on the other side
-/// of where they were, mostly outside where it found them: no glimpse of
-/// someone the pass found.
+/// A box that a pass found of a prompt that is gone says nothing, as a
+/// faint box of it says nothing: the performer answers "person" and
+/// "singer", and a "singer" box found on them under the store's floor
+/// speaks for them only while that prompt is still there.
+#[test]
+fn a_found_box_of_a_prompt_that_is_gone_says_nothing() {
+    let both = [QueryId("person".into()), QueryId("singer".into())];
+    let as_singer = |score: f32| ac_vision::Detection {
+        query: QueryId("singer".into()),
+        score,
+        ..walker_seen(100)
+    };
+    let run = |live: &[QueryId]| {
+        let mut v = vision();
+        for seq in 0..=60 {
+            let frame = walker_frame(seq, 100);
+            v.on_frame(&frame);
+            if seq == 0 || seq == 30 {
+                let found = [walker_seen(100), as_singer(0.9)];
+                v.on_seen(&frame, Some(&frame), &found, &[], &both);
+            }
+            if seq == 60 {
+                v.on_seen(&frame, Some(&frame), &[as_singer(0.32)], &[], live);
+            }
+        }
+        let rec = v.store().record(ID).unwrap();
+        assert_eq!(rec.last_detected, pts(30), "the pass did not find them");
+        v.stats().glimpses
+    };
+    assert_eq!(run(&both), 1, "while the prompt is there its box speaks");
+    assert_eq!(run(&person()), 0);
+}
+
+/// A pass's glimpses are taken after its detections. The performer's
+/// tracker has strayed thirty pixels from where the passes found them.
+/// The pass at frame 60 finds them there again, which puts the subject
+/// back, and has a faint box where the tracker had strayed to. That box
+/// lay on the subject's box until the detection was applied, and it is no
+/// glimpse: the pass found them.
 #[test]
 fn a_subject_the_pass_found_is_not_glimpsed_by_it() {
-    let mut v = missed_after_two(2, 29, never, &person());
-    let frame = walker_frame(60, 100);
+    let mut v = vision();
+    for seq in 0..60u64 {
+        let frame = walker_frame(seq, 100 + seq.saturating_sub(30) as usize);
+        v.on_frame(&frame);
+        if seq == 0 || seq == 30 {
+            v.on_seen(&frame, Some(&frame), &[walker_seen(100)], &[], &person());
+        }
+    }
+    let frame = walker_frame(60, 130);
     v.on_frame(&frame);
-    let (found, aside) = (walker_seen(112), faint("person", 88));
-    let was = v.store().get(ID).unwrap().bbox;
-    assert!(aside.bbox.iou(&was) > 0.3, "where the performer was");
-    let shared = aside.bbox.intersection(&found.bbox).unwrap().area();
-    assert!(shared / aside.bbox.area() < 0.5, "no part of the finding");
+    let strayed = v.store().get(ID).unwrap().bbox;
+    let (found, aside) = (walker_seen(100), faint("person", 130));
+    assert!(
+        aside.bbox.iou(&strayed) > 0.3,
+        "where the tracker strayed to"
+    );
+    assert!(
+        found.bbox.iou(&strayed) < 0.3,
+        "not where the pass finds them"
+    );
 
     v.on_seen(&frame, Some(&frame), &[found], &[aside], &person());
 

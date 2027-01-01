@@ -58,14 +58,30 @@
 //! tracker has strayed, and a glimpse there would only keep the strayed
 //! tracker believed.
 //!
-//! A faint box that lies mostly inside a box its own query found on the
-//! same pass is nobody's glimpse ([`PART`]). It is a part of that thing
-//! (the model also boxes a head and shoulders as "a person") or a second
-//! box on it, and the thing was found. Without this rule it could keep
-//! another subject believed: a twin whose tracker has drifted onto
-//! somebody, which the missing detections are there to remove. What was
-//! found is what the store took as found: a box under its floor is no
-//! whole that another could be a part of.
+//! A subject that the pass *passed over* is not glimpsed: one on whose
+//! own box, on the pass's frame, the pass found a box of one of its
+//! prompts (overlap of `match_iou` or more) without finding the subject.
+//! The detector has then spoken about that very place and its word went
+//! to another. This subject is a twin whose tracker has drifted onto
+//! somebody, or a leftover of the subject that was found, and the missing
+//! detections are there to remove it; a faint box on it is most likely a
+//! part of what was found (the model also boxes a head and shoulders as
+//! "a person") or a second box on it. What was found is what the store
+//! took as found: a box under its floor went to nobody and passes nobody
+//! over. And overlap alone counts here, not the nearness that makes one
+//! place of two narrow boxes for a detection: two microphones that stand
+//! beside each other are two things, and that one of them was found says
+//! nothing against the other.
+//!
+//! Where a found box only holds the subject's box inside it (a box around
+//! the whole group with someone in it, a big thing with a smaller one of
+//! its prompt in front of it), nothing was found at the subject's place,
+//! and the faint box on it is its glimpse. The rule before this one read
+//! the faint box instead of the subject: no glimpse from a box that lay
+//! mostly inside a box its prompt had found. It could not tell these
+//! cases from a twin, and on a stage recording it turned away 37 of the
+//! 41 faint boxes that lay on a "guitar" subject the pass had not found:
+//! a small guitar box inside a bigger one that was a subject of its own.
 //!
 //! One faint box is one thing, and a subject needs one glimpse. So the
 //! boxes of a pass are assigned to the subjects one to one, all prompts
@@ -85,15 +101,16 @@
 //!   where that is the thing itself, turned away or half hidden, keeping
 //!   the subject is right, and where it is not, the subject outlives its
 //!   thing by some passes.
-//! * The rule of parts is blunt. A subject whose box lies inside a bigger
-//!   box that its prompt found on the pass (someone half hidden behind the
-//!   speaker, a person inside a box around the whole group, a small thing
-//!   inside a bigger one that is tracked by itself) is not glimpsed by the
-//!   faint box on it, since that box is a part of the bigger one to this
-//!   rule. Geometry alone does not tell such a subject from the drifted
-//!   twin the rule is for. On one of three stage recordings it turned
-//!   away 37 of the 41 faint boxes that lay on a "guitar" subject the
-//!   pass had not found.
+//! * A subject that is a part of something found as a whole, with a box
+//!   that overlaps the whole by less than the gate (a tracker that has
+//!   shrunk onto somebody's head, a box on a guitar's body), is not
+//!   passed over, and faint boxes on that part keep it believed. Geometry
+//!   does not tell it from a small thing in front of a bigger one. It is
+//!   kept on the detector's own word: two passes found it as a thing at
+//!   a place of its own.
+//! * Two subjects whose boxes overlap by the gate or more pass each other
+//!   over: while one of them is found and the other only seen faintly,
+//!   the other is not glimpsed, as a twin would not be.
 //! * A faint box says nothing about where its subject is. A subject that
 //!   walks is followed by its tracker, glimpsed or not.
 //! * Whether a tracker's loss of a subject counts as *followed*
@@ -108,6 +125,8 @@
 //!   floor, nothing changes, whatever else the pass found.
 //! * A faint box glimpses at most one subject, and a subject is glimpsed
 //!   by at most one box of a pass.
+//! * No subject is glimpsed by a pass that found a box of one of its
+//!   prompts on its box and did not find the subject itself.
 //! * Who is glimpsed does not depend on what the prompts are called.
 //! * A box speaks no less for scoring more: one that the pass found under
 //!   the store's floor glimpses whom it would glimpse as a faint box.
@@ -125,11 +144,6 @@ use crate::observation::{Detection, sanitize};
 use crate::record::SubjectRecord;
 use crate::store::SubjectStore;
 
-/// The fraction of a faint box's area inside a box its query found on the
-/// same pass from which it is a part of that thing, or a second box on it
-/// (module docs).
-const PART: f64 = 0.5;
-
 /// A faint box that may be a glimpse.
 #[derive(Debug, Clone, Copy)]
 struct Faint<'a> {
@@ -141,28 +155,11 @@ struct Faint<'a> {
     extent: Extent,
 }
 
-/// True when `bbox` lies mostly inside `whole` ([`PART`]); false for a
-/// box without an area.
-fn part_of(bbox: &Rect, whole: &Rect) -> bool {
-    let area = bbox.area();
-    let shared = bbox.intersection(whole).map_or(0.0, |i| i.area());
-    // Written so that a NaN is no part.
-    area > 0.0 && shared / area >= PART
-}
-
 /// The boxes of a pass that may be glimpses, as handed over and the faint
 /// ones first. They are the `faint` boxes and the boxes that the pass
 /// `found` under the store's `floor`, which were no detections to the
-/// store ([`super`], phase 1); of them those with a score and a box, less
-/// the parts of what the same query found at or above the floor.
+/// store ([`super`], phase 1); of them those with a score and a box.
 fn open<'a>(found: &'a [Detection], faint: &'a [Detection], floor: f32) -> Vec<Faint<'a>> {
-    // What phase 1 took as found. Written so that a NaN is not.
-    let taken = |d: &&Detection| d.score >= floor && d.score <= 1.0;
-    let wholes: Vec<(&QueryId, Rect)> = found
-        .iter()
-        .filter(taken)
-        .filter_map(|f| Some((&f.query, sanitize(&f.bbox)?)))
-        .collect();
     let under = found.iter().filter(|d| d.score < floor);
     faint
         .iter()
@@ -170,16 +167,23 @@ fn open<'a>(found: &'a [Detection], faint: &'a [Detection], floor: f32) -> Vec<F
         // A score is a probability; written so that a NaN is dropped.
         .filter(|d| d.score >= 0.0 && d.score <= 1.0)
         .filter_map(|d| {
-            let bbox = sanitize(&d.bbox)?;
-            let part = wholes
-                .iter()
-                .any(|(query, whole)| **query == d.query && part_of(&bbox, whole));
-            (!part).then_some(Faint {
+            Some(Faint {
                 query: &d.query,
-                bbox,
+                bbox: sanitize(&d.bbox)?,
                 extent: d.extent,
             })
         })
+        .collect()
+}
+
+/// What the store took as found on a pass (phase 1): the boxes of `found`
+/// at or above its `floor`, each with its query.
+fn taken(found: &[Detection], floor: f32) -> Vec<(&QueryId, Rect)> {
+    found
+        .iter()
+        // Written so that a NaN is not.
+        .filter(|d| d.score >= floor && d.score <= 1.0)
+        .filter_map(|f| Some((&f.query, sanitize(&f.bbox)?)))
         .collect()
 }
 
@@ -190,9 +194,9 @@ impl SubjectStore {
     ///
     /// Call it after [`SubjectStore::ingest_detections`] for the same
     /// pass, with that pass's detections as `found`, all of them: a
-    /// subject is only glimpsed by a pass that did not find it, a faint
-    /// box that is a part of what its query found is nobody's glimpse,
-    /// and a box found under the store's floor speaks as a faint one.
+    /// subject is only glimpsed by a pass that did not find it, one that
+    /// the pass passed over is not glimpsed at all, and a box found under
+    /// the store's floor speaks as a faint one.
     pub fn ingest_glimpses(
         &mut self,
         pts: Duration,
@@ -207,11 +211,21 @@ impl SubjectStore {
         let may = |r: &&SubjectRecord| {
             r.is_tracking() && !r.orphaned && r.confirmed && r.last_detected < pts
         };
+        let wholes = taken(found, self.config.min_score);
+        // Passed over: a box of one of its prompts was found on the
+        // subject's own box, and the pass did not find the subject.
+        let passed_over = |r: &SubjectRecord, at: &Rect| {
+            wholes
+                .iter()
+                .any(|(query, whole)| r.answers(query) && at.iou(whole) >= gate)
+        };
         let subjects: Vec<(SubjectId, Rect)> = self
             .subjects
             .values()
             .filter(may)
-            .map(|r| (r.id(), r.box_at(pts)))
+            .map(|r| (r, r.box_at(pts)))
+            .filter(|(r, at)| !passed_over(r, at))
+            .map(|(r, at)| (r.id(), at))
             .collect();
         // Every pair's cost once: the assignment asks for each many times.
         let costs: Vec<Option<f64>> = boxes
