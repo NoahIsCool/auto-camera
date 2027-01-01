@@ -27,6 +27,15 @@
 //! Ctrl-C sends it (the recording is finished and whole up to the
 //! signal, and the output says nothing else).
 //!
+//! Releases of ffmpeg differ in what they do when told to end. Most
+//! finish their file and exit. Releases 7.0 to 7.1.1, and 8.0, take no
+//! notice of one signal where they run without a terminal's input, as
+//! the app's ffmpeg does: they go on to the show's end, and only their
+//! exit then is a failure's. The test that signals the real ffmpeg takes
+//! what that one does, and one more gives the app a stand-in that takes
+//! no notice ([`ffmpeg_that_goes_on`]), so that this case is run on
+//! every machine whatever ffmpeg it has.
+//!
 //! These are claims about a show that runs in real time, and a machine
 //! that keeps the engine off the CPU cannot give one. The app counts when
 //! that happened (ticks started late or skipped, frames the encoder's
@@ -713,15 +722,74 @@ fn a_sound_delay_moves_the_sound_against_the_picture_in_the_stream_and_the_file(
     }
 }
 
+/// Writes an ffmpeg for the app into `dir` that is the real one, except
+/// that its encoder (the run that reads `pipe:0`) takes no notice of a
+/// `SIGTERM`, whatever the real ffmpeg does with one, and exits with 255
+/// once the show has ended if it was sent one: what releases 7.0 to
+/// 7.1.1, and 8.0, do, on every machine.
+///
+/// The encoder's process is then a shell with the real ffmpeg beside it.
+/// The shell writes its own id down ([`said_pid`]) once a signal finds it
+/// ready, counts the signal, waits for its ffmpeg, and exits with 255 if
+/// it was signalled and with ffmpeg's own status otherwise.
+///
+/// A shell gives what it starts beside itself an empty input in place of
+/// its own, so the program is handed on as a descriptor of its own (3).
+/// A trapped signal ends the shell's `wait` early, so the shell waits
+/// again for as long as its ffmpeg is there.
+///
+/// There is no such stand-in for an ffmpeg that ends when told to: one
+/// that takes no notice can only be brought to finish its file by the
+/// end of every input, and its sound comes on a connection of its own
+/// to the app, which nothing outside the two can close.
+fn ffmpeg_that_goes_on(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("ffmpeg-that-goes-on");
+    let script = "#!/bin/sh\n\
+                  case \" $* \" in *' -i pipe:0 '*) ;; *) exec ffmpeg \"$@\" ;; esac\n\
+                  told=0\n\
+                  trap 'told=1' TERM\n\
+                  exec 3<&0\n\
+                  ffmpeg \"$@\" <&3 3<&- &\n\
+                  encoder=$!\n\
+                  echo $$ > \"$0.pid\"\n\
+                  while :; do\n\
+                  wait \"$encoder\"\n\
+                  code=$?\n\
+                  kill -0 \"$encoder\" 2>/dev/null || break\n\
+                  done\n\
+                  [ \"$told\" = 1 ] && exit 255\n\
+                  exit \"$code\"\n";
+    std::fs::write(&path, script).expect("the stand-in is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the stand-in is made executable");
+    path
+}
+
+/// The process id that the encoder of `stand_in` wrote down
+/// ([`ffmpeg_that_goes_on`]), once it has: its shell's, which is the
+/// app's ffmpeg to the app. Nothing until the whole line is there.
+fn said_pid(stand_in: &Path) -> Vec<String> {
+    let mut file = stand_in.as_os_str().to_owned();
+    file.push(".pid");
+    let said = std::fs::read_to_string(file).unwrap_or_default();
+    said.strip_suffix('\n')
+        .filter(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
+}
+
 /// A show of twenty seconds whose encoder is sent `signal` six seconds
-/// in. The output comes back on the stream and in a second file, and the
-/// summary and the log name both files with how each ended: the first as
-/// `first_end` says, in a word and in the log's words, with at least
-/// `first_s` seconds in it.
-fn an_encoder_stops_mid_show(name: &str, signal: &str, first_end: (&str, &str), first_s: f64) {
-    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(show) = show(name) else { return };
-    let app = start(&show, 20);
+/// in: the real ffmpeg, or the stand-in `ffmpeg` that the app is given
+/// for it ([`ffmpeg_that_goes_on`]). Returns the app's exit code and its
+/// summary once the show is over.
+fn signal_the_encoder_mid_show(
+    show: &Show,
+    signal: &str,
+    ffmpeg: Option<&Path>,
+) -> (Option<i32>, serde_json::Value) {
+    let app = start_with(show, 20, ffmpeg);
     // Six seconds on air: a start of five seconds counts as a show under
     // way.
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -729,7 +797,10 @@ fn an_encoder_stops_mid_show(name: &str, signal: &str, first_end: (&str, &str), 
     while pids.is_empty() {
         assert!(Instant::now() < deadline, "the encoder never started");
         std::thread::sleep(Duration::from_millis(200));
-        pids = encoders_of(&show.record);
+        pids = match ffmpeg {
+            None => encoders_of(&show.record),
+            Some(stand_in) => said_pid(stand_in),
+        };
     }
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(pids.len(), 1, "one ffmpeg records: {pids:?}");
@@ -738,7 +809,20 @@ fn an_encoder_stops_mid_show(name: &str, signal: &str, first_end: (&str, &str), 
         .finish()
         .expect("kill");
     assert!(sent.success());
-    let (code, summary) = finish(app, Duration::from_secs(120));
+    finish(app, Duration::from_secs(120))
+}
+
+/// What `show` came to when its encoder ended mid-show, from the app's
+/// exit code and summary: the output came back on the stream and in a
+/// second file, and the summary and the log name both files with how
+/// each ended: the first as `first_end` says, in a word and in the log's
+/// words, with at least `first_s` seconds in it.
+fn the_output_came_back(
+    show: Show,
+    (code, summary): (Option<i32>, serde_json::Value),
+    first_end: (&str, &str),
+    first_s: f64,
+) {
     assert_eq!(code, Some(0), "{summary}");
     assert_eq!(summary["ok"], true, "a restarted output is ok: {summary}");
     let output = &summary["output"];
@@ -783,8 +867,97 @@ fn an_encoder_stops_mid_show(name: &str, signal: &str, first_end: (&str, &str), 
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What the output's note quotes of ffmpeg's last errors, when `note` is
+/// the one for an ffmpeg that exited with 255 over a recording and a
+/// stream it had finished: nothing, or the errors after a colon. `None`
+/// for any other note.
+///
+/// What ffmpeg wrote is the machine's: nothing where the show went well,
+/// but on GitHub's virtual Macs every encode of the system's own encoder
+/// begins with a line about the machine's video driver, which a show of
+/// twenty seconds still has among its last errors when it ends.
+fn said_at_a_bad_exit(note: &str) -> Option<&str> {
+    let said = note
+        .strip_prefix(
+            "The recording is complete. As it finished, ffmpeg exited with exit status: 255",
+        )?
+        .strip_suffix(". The last moments of the stream may not have gone out.")?;
+    (said.is_empty() || said.starts_with(": ")).then_some(said)
+}
+
+#[test]
+fn a_bad_exits_note_is_read_with_and_without_words_of_ffmpegs() {
+    let note = |said: &str| {
+        format!(
+            "The recording is complete. As it finished, ffmpeg exited with exit status: \
+             255{said}. The last moments of the stream may not have gone out."
+        )
+    };
+    assert_eq!(said_at_a_bad_exit(&note("")), Some(""));
+    // As a virtual Mac of GitHub's had it.
+    let driver = ": IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver";
+    assert_eq!(said_at_a_bad_exit(&note(driver)), Some(driver));
+    // Another status, other words, a note cut short, no note.
+    assert_eq!(said_at_a_bad_exit(&note("").replace("255", "1")), None);
+    assert_eq!(said_at_a_bad_exit(&note(" and more")), None);
+    assert_eq!(said_at_a_bad_exit(&note("5")), None);
+    let whole = note("");
+    assert_eq!(said_at_a_bad_exit(&whole[..whole.len() - 1]), None);
+    assert_eq!(
+        said_at_a_bad_exit("The recording is complete. ffmpeg did not finish within 8 s."),
+        None
+    );
+    assert_eq!(said_at_a_bad_exit(""), None);
+}
+
+/// What `show` came to when its encoder took no notice of the signal,
+/// from the app's exit code and summary: a show like any other, whole
+/// and in sync in its one file and its one connection, but for what the
+/// output says of ffmpeg's exit, which was a failure's once the show had
+/// ended.
+fn the_show_went_on(show: Show, (code, summary): (Option<i32>, serde_json::Value)) {
+    assert_eq!(code, Some(0), "{summary}");
+    assert_eq!(summary["ok"], true, "{summary}");
+    let output = &summary["output"];
+    let load = Load::of(&summary);
+    assert_eq!(output["state"], "finished", "{output}");
+    assert_eq!(output["restarts"], 0, "{output}");
+    let whole = [file("program.mp4", "complete", false)];
+    assert_eq!(listed(output), whole, "{output}");
+    load.check_frames(output, "went on");
+    assert_eq!(output["stream"]["outages"], 0, "{output}");
+    // The signal was counted: ffmpeg's exit says so, and the output
+    // passes it on beside a recording that it read as complete. Most
+    // ffmpegs wrote no error on the way, and then none may be quoted.
+    assert_eq!(output["exit_code"], 255, "{output}");
+    let note = output["finish_note"].as_str().unwrap_or_default();
+    let said = said_at_a_bad_exit(note).unwrap_or_else(|| panic!("the note: {output}"));
+    assert!(
+        said.is_empty() || !output["last_error"].is_null(),
+        "{said:?} is quoted, and ffmpeg wrote no error: {output}"
+    );
+    let Show {
+        dir,
+        receiver,
+        record,
+        ..
+    } = show;
+    assert_eq!(recordings(&dir), std::slice::from_ref(&record), "one file");
+    let log = log_of(&dir);
+    let line = format!("recording {}: complete", record.display());
+    assert!(log.contains(&line), "no {line:?} in:\n{log}");
+    assert!(!log.contains("stopped unexpectedly"), "{log}");
+    let received = receiver.finish();
+    assert_eq!(received.len(), 1, "one connection: {received:?}");
+    check_file(&record, 19.0, &load);
+    check_file(&received[0], 19.0, &load);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_file() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(show) = show("killed") else { return };
     // As an out-of-memory kill would. The killed encoder's file is whole
     // up to its last fragment. A fragment ends at each keyframe (every
     // 2 s by default), so of the six seconds or more on air at least
@@ -793,17 +966,41 @@ fn an_encoder_killed_mid_show_comes_back_on_the_stream_and_in_a_second_whole_fil
     // seconds of program fitted in ffmpeg's write buffer, and a crash
     // lost all of it.
     let cut = "stops where the output stopped unexpectedly: its last moments may be missing";
-    an_encoder_stops_mid_show("killed", "KILL", ("cut", cut), 3.0);
+    let ended = signal_the_encoder_mid_show(&show, "KILL", None);
+    the_output_came_back(show, ended, ("cut", cut), 3.0);
 }
 
 #[test]
-fn an_encoder_told_to_end_mid_show_leaves_a_finished_file_and_comes_back() {
-    // As someone's `killall ffmpeg` would: ffmpeg finishes its file and
-    // exits as from a failure. The output is started again all the same,
-    // and the first file is whole up to there: nothing of the six seconds
-    // on air is missing but what the encoder had not yet been given.
-    let whole = "complete up to where the output stopped unexpectedly";
-    an_encoder_stops_mid_show("ended", "TERM", ("complete", whole), 5.0);
+fn an_encoder_told_to_end_mid_show_leaves_finished_files_and_the_show_goes_on() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(show) = show("ended") else { return };
+    // As someone's `killall ffmpeg` would. What ffmpeg does then depends
+    // on its release (see the module docs), and this test takes what the
+    // one at hand does. Most finish their file and exit as from a
+    // failure: the output is started again all the same, and the first
+    // file is whole up to there, so that nothing of the six seconds on
+    // air is missing but what the encoder had not yet been given. The
+    // others take no notice, and the show is in its one file.
+    let ended = signal_the_encoder_mid_show(&show, "TERM", None);
+    if ended.1["output"]["restarts"] == 0 {
+        eprintln!("note: this ffmpeg took no notice of the signal; the show went on");
+        the_show_went_on(show, ended);
+    } else {
+        let whole = "complete up to where the output stopped unexpectedly";
+        the_output_came_back(show, ended, ("complete", whole), 5.0);
+    }
+}
+
+#[test]
+fn an_encoder_that_takes_no_notice_when_told_to_end_records_the_whole_show() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(show) = show("goes-on") else { return };
+    // The other case, on every machine whatever its ffmpeg does: nothing
+    // is lost and nothing is started again; only ffmpeg's exit at the
+    // end of the show is a failure's, and the output says so.
+    let ffmpeg = ffmpeg_that_goes_on(&show.dir);
+    let ended = signal_the_encoder_mid_show(&show, "TERM", Some(&ffmpeg));
+    the_show_went_on(show, ended);
 }
 
 /// A show of a minute that a signal ends 8 s in: `SIGTERM` to the app
