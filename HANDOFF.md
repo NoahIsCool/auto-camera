@@ -406,6 +406,35 @@ opens an MPEG-TS file unless `GCONV_PATH=/nonexistent` is set
 (`docs/testing.md`): two tests of `ac-sources/tests/segment.rs` fail without
 it. What Homebrew or a Linux distribution installs is not of that kind.
 
+**What a restart forgot of the output, 2027-01-01.** The engine keeps how
+its last output session ended until the next start, and the Output card, the
+header and the window's farewell read it there. An Apply in Sources or
+Settings starts another engine, which has had no session: the card went
+blank the moment an operator who had just stopped a show changed a prompt
+for the next one, and with it went where the recording is, the list of the
+show's files and the note of a finish that needs a look. A window closed
+after such an Apply said no farewell of an end that nobody had read, since
+its engine knew of none. Now the app of the studio that is stopped hands on
+how its output had ended (`ui/recall.rs`, `Recalled::of`: only an output
+that finished, or failed with no restart pending), and the app of the studio
+that starts lays it over every snapshot it reads while its own engine's
+output has had no session (`Recalled::over`), for its frames and for its own
+shutdown. What is laid over is the session's own (state, destinations, note,
+files, statistics, loudness, frames); the mute, the sound offset and whether
+the machine is held awake stay the running engine's. The operator's next
+Start ends it, as it ends what an engine keeps of its own. The witness of
+what the frames showed goes over with it, without the time the restart took,
+so the five seconds of a reading count across a restart as one. The end is
+handed on as well when the change does not start and the old studio runs
+again; when neither starts it goes with the rest of what the window held,
+and the stopped app has said it on stderr if it was unread. Tests: the rule
+alone (6, `ui/recall/tests.rs`), two apps with a real recording between them
+(4, `ui/app/tests/recall.rs`: shown, said word for word if unread, not said
+when read before and after together, gone at the next Start) and through the
+window's Apply (3, `ui/shell/tests/recalled.rs`). Planted faults: 33 of 33
+caught. Not carried: the engine's alarms of that output, which the new
+engine never raised, and anything at all across a relaunch of the app.
+
 Left out, and next: an Apply in Sources or Settings starts the engine anew,
 and the output's last state, note and list are gone from the window with the
 old one (the log keeps them, and stderr has how an output ended that the

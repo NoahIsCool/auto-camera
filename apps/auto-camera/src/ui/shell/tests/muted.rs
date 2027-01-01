@@ -47,7 +47,7 @@ fn shows(h: &mut Harness<'_, Shell>, muted: bool) {
 }
 
 /// Applies a frame rate of `fps` in the Settings panel.
-fn apply_fps(h: &mut Harness<'_, Shell>, fps: u32) {
+pub(super) fn apply_fps(h: &mut Harness<'_, Shell>, fps: u32) {
     h.get_by_label(header::SETTINGS).click();
     h.run_steps(2);
     h.state_mut().settings.as_mut().unwrap().output.fps = fps;

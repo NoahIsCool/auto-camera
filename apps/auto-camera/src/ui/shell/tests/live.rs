@@ -44,7 +44,7 @@ pub(super) fn recording(handle: &EngineHandle, dir: &Path) {
 }
 
 /// Stops the output and waits until the recording is finished.
-fn stopped(handle: &EngineHandle) {
+pub(super) fn stopped(handle: &EngineHandle) {
     handle.send(EngineCommand::StopOutput).unwrap();
     handle
         .wait_until(Duration::from_secs(20), |s| {

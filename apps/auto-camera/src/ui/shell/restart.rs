@@ -40,6 +40,18 @@
 //! the trouble card starts unmuted, as one does after a relaunch, with a
 //! button that says so.
 //!
+//! And the engine alone knew how its output had ended: the note of the
+//! finish, the show's recording files, the last statistics. An operator
+//! who stops a show and then changes a prompt for the next one has not
+//! asked for the Output card to forget where the recording is. So the
+//! app of the stopped studio hands that end to the app of the one that
+//! starts, changed or old, with what its frames had shown of it
+//! ([`crate::ui::recall`]); it shows there until the operator's next
+//! Start, as it would have in an engine that was never restarted. When
+//! neither studio starts it goes with the rest of what the window held:
+//! the stopped app has said it on stderr if the operator had not read it
+//! ([`crate::ui::farewell`]).
+//!
 //! What the change itself rewrote wins over what was carried: a stream
 //! address or a recording file just stored in Settings shows in the Output
 //! panel instead of what had been typed there, since the operator has just
@@ -84,6 +96,8 @@
 //!   file's config as it reads now.
 //! * A studio whose program sound was muted is muted after [`apply`],
 //!   changed or not, for as long as it has program sound.
+//! * A studio whose output had ended shows that end after [`apply`],
+//!   changed or not, until its output is started.
 
 use std::path::Path;
 
@@ -95,7 +109,9 @@ use crate::show::{self, ShowTarget};
 use crate::signals::QuitSignal;
 use crate::ui::app::Exported;
 use crate::ui::console::Typed;
+use crate::ui::farewell::Witness;
 use crate::ui::notices::warnings_notice;
+use crate::ui::recall::Recalled;
 
 /// What a restarted studio says when the engine it replaces had stopped
 /// and so gave no show: what the operator had built in the window could not
@@ -207,8 +223,9 @@ pub(super) fn apply(
             },
             path.display()
         );
-        old.parts
+        (old.parts, old.app.recall())
     });
+    let (previous, recall) = previous.unzip();
     let show = match (show, &previous) {
         (Some(show), _) => show,
         (None, Some(old)) => old.show.clone().map(|target| ShowTarget {
@@ -240,6 +257,9 @@ pub(super) fn apply(
             if muted && new.parts.config.output.audio_source.is_some() {
                 new.app.mute();
             }
+            if let Some(recall) = recall {
+                new.app.recalling(recall);
+            }
             let lost = lost.then(|| NOT_CARRIED.to_owned());
             let said = said.into_iter().chain(saved.note).chain(lost);
             let said = said.chain(notes).collect();
@@ -251,8 +271,9 @@ pub(super) fn apply(
         }
         Err(e) => {
             let (change, restored) = put_back(path, &saved, e);
-            let resumed =
-                previous.map(|old| resume(old, carried.as_ref(), typed, muted, &shell.quit));
+            let resumed = previous.zip(recall).map(|(old, recall)| {
+                resume(old, carried.as_ref(), typed, muted, recall, &shell.quit)
+            });
             Err(match resumed {
                 None => Refused::Kept(format!("the studio did not start: {change}")),
                 Some(Ok(studio)) => {
@@ -358,13 +379,15 @@ fn put_back(path: &Path, saved: &Saved, why: String) -> (String, bool) {
 
 /// Starts the studio of `old` again as the operator had it: its config
 /// with the show the engine `carried` laid over it, its console with
-/// what they had `typed`, and its program sound `muted` if it was. The
-/// error says why it did not start.
+/// what they had `typed`, its program sound `muted` if it was, and how
+/// its output had ended as its app gave it to `recall`. The error says
+/// why it did not start.
 fn resume(
     mut old: Parts,
     carried: Option<&Show>,
     typed: Option<Typed>,
     muted: bool,
+    recall: (Recalled, Witness),
     quit: &QuitSignal,
 ) -> Result<Studio, String> {
     if let Some(show) = carried {
@@ -379,6 +402,7 @@ fn resume(
     if muted {
         studio.app.mute();
     }
+    studio.app.recalling(recall);
     Ok(studio)
 }
 

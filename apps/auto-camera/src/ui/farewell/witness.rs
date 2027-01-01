@@ -129,6 +129,15 @@ impl Witness {
         self.latest = on_screen.then_some(now);
     }
 
+    /// This witness for the window's next studio, when a restart replaces
+    /// the one whose frames it saw: what it has seen shown stays seen,
+    /// and the time the restart takes, in which no frame of either
+    /// studio was drawn, is not counted.
+    pub fn carried(mut self) -> Self {
+        self.latest = None;
+        self
+    }
+
     /// True when the frames have shown `out`, as it stands, as the end
     /// of the output for [`READ_AFTER`] or longer in all.
     pub fn has_read(&self, out: &OutputView) -> bool {

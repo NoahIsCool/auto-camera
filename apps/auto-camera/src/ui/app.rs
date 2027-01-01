@@ -30,6 +30,15 @@
 //! runs and does not answer still holds it, so restarting that one would
 //! throw the operator's work away behind their back.
 //!
+//! A restart also takes how the output ended, which the stopped engine
+//! alone knew ([`OperatorApp::recall`]), and gives it to the app of the
+//! studio that starts ([`OperatorApp::recalling`]). That app lays it over
+//! every snapshot it reads, for a frame and for its own shutdown, until
+//! its engine's output has a session of its own ([`super::recall`]): the
+//! Output card goes on saying where the show's recording is, and the
+//! farewell of a window closed later still knows what its operator has
+//! read of that end, before the restart and after.
+//!
 //! An output session the engine cannot hold awake (no `caffeinate` on this
 //! platform, or one that cannot start or ends early) is noted on stderr and
 //! in the log each time the output view turns to it, and so is a hold that
@@ -70,6 +79,7 @@ use super::close_guard;
 use super::console::{Console, Typed};
 use super::farewell::{self, Farewell, Witness};
 use super::notices::notice_for;
+use super::recall::Recalled;
 use super::save::ShowSaver;
 use crate::awake::{self, SessionNotes};
 use crate::show::ShowTarget;
@@ -132,6 +142,13 @@ pub struct OperatorApp {
     export_wait: Duration,
     /// What the frames showed of the output's end, for the farewell.
     witness: Witness,
+    /// How the output ended in the engine that this app's engine
+    /// replaced, laid over each snapshot read here until the output has a
+    /// session of its own.
+    recalled: Recalled,
+    /// What the studio that replaces this one recalls of its output:
+    /// how it had ended when this app was shut down.
+    ended: Recalled,
     /// Where a farewell goes whose words the log has already
     /// ([`Self::shutdown`]): stderr; tests collect them.
     stderr: Box<dyn FnMut(&str)>,
@@ -167,6 +184,8 @@ impl OperatorApp {
             now: Box::new(Instant::now),
             export_wait: EXPORT_WAIT,
             witness: Witness::default(),
+            recalled: Recalled::default(),
+            ended: Recalled::default(),
             stderr: Box::new(|line| eprintln!("auto-camera: {line}")),
             shutdown_wait: SHUTDOWN_TIMEOUT,
         }
@@ -304,6 +323,23 @@ impl OperatorApp {
         self.console.retype(typed, stream, recording);
     }
 
+    /// What the studio that replaces this one takes over of its output,
+    /// once this app was shut down: how the output had ended, if it had
+    /// ([`Recalled`]), and what this app's frames showed of that end.
+    pub fn recall(&mut self) -> (Recalled, Witness) {
+        let witness = std::mem::take(&mut self.witness).carried();
+        (std::mem::take(&mut self.ended), witness)
+    }
+
+    /// Takes over what the app of the studio this one replaces gave with
+    /// [`Self::recall`]: until this engine's output has a session, every
+    /// snapshot read here shows how the output ended there, and the
+    /// witness goes on from what the operator had read of it.
+    pub fn recalling(&mut self, (recalled, witness): (Recalled, Witness)) {
+        self.recalled = recalled;
+        self.witness = witness;
+    }
+
     /// The engine's handle, for tests that drive the engine behind the
     /// window.
     #[cfg(test)]
@@ -348,9 +384,14 @@ impl OperatorApp {
     /// that ended, from its watcher; of one that had not ended when the
     /// engine was given up it has these. `None` when no engine was left
     /// to stop, and when there is nothing new to say of its output.
+    ///
+    /// The output is the one the frames showed: an engine that had no
+    /// session of its own ends with the end it recalled, so what is said
+    /// here and what the next studio recalls ([`Self::recall`]) are of
+    /// the show the operator stopped before the restart.
     pub fn shutdown(&mut self) -> Option<Farewell> {
         let engine = self.engine.take()?;
-        let before = self.handle.snapshot();
+        let before = self.recalled.over(self.handle.snapshot());
         let (last, unstopped) = match engine.shutdown_within(self.shutdown_wait) {
             Ok(report) => (report.final_snapshot, None),
             Err(e) => {
@@ -363,6 +404,8 @@ impl OperatorApp {
                 (self.handle.snapshot(), Some(e.to_string()))
             }
         };
+        let last = self.recalled.over(last);
+        self.ended = Recalled::of(&last.output);
         let farewell = farewell::of(&before, &last, unstopped.as_deref(), &self.witness);
         let said = farewell.as_ref();
         let open = said.is_some_and(|said| said.open);
@@ -384,8 +427,9 @@ impl OperatorApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let raised = self.poll();
-        // Read after the replies arrived (see the module docs).
-        let snap = self.handle.snapshot();
+        // Read after the replies arrived (see the module docs), with
+        // the end of an output recalled from before a restart.
+        let snap = self.recalled.over(self.handle.snapshot());
         if self.pending.is_empty() {
             self.console.answered(snap.tick + 1);
         }
