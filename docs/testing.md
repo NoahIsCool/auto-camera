@@ -193,6 +193,16 @@ sudo apt-get install -y xvfb xdotool libgl1-mesa-dri libglx-mesa0 libxkbcommon-x
 AC_REQUIRE_X11=1 cargo test -p auto-camera --test x11_window
 ```
 
+A card of the side panel is tested in a window of its own without an egui
+panel (`ui/fixtures.rs`, `side`). A panel is as wide as its contents were
+one frame before, so a test that reads a panel's width reads the frame
+before; that window says on every frame what width its card took. Each
+card is drawn at every panel width from 300 to 420 points in quarters of a
+point: text that wraps misses its width by fractions of a point, which
+only some widths show. A headless window draws its very first frame in
+egui's own look (the app's comes with the console's first frame), so
+sizes are read from the second frame on.
+
 ## Fuzzing
 
 `fuzz/` holds cargo-fuzz targets for everything that parses outside input:

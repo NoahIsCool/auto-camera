@@ -390,8 +390,8 @@ impl Window {
     /// with a click on the Output card's Start. Returns its file once
     /// that holds something.
     ///
-    /// The card ends the side panel, so Start is the first thing that a
-    /// click meets on its way up the panel from the window's bottom;
+    /// The card is the side panel's foot, so Start is the first thing that
+    /// a click meets on its way up the panel from the window's bottom;
     /// where exactly is the layout's to say. The clicks therefore go up
     /// in steps smaller than the button, and only until the file is
     /// there; a sweep that a window not yet ready swallowed is made

@@ -2,7 +2,7 @@
 //!
 //! [`Console`] owns the window's own state (textures, the T-bar, the forms,
 //! the close guard, the status bar's notice and alarms). Given a snapshot it
-//! draws one frame (status bar, side panels, monitors, multiview, and the
+//! draws one frame (status bar, side panel, monitors, multiview, and the
 //! guard's question when one is open) and returns the commands the operator
 //! asked for. It never talks to the engine: [`super::app::OperatorApp`]
 //! feeds it snapshots, the notices of the replies that arrived and word
@@ -91,15 +91,17 @@
 //! What such a window owes its operator depends on what they can have
 //! read ([`super::farewell`]), so the console says of every frame
 //! whether what the Output panel says of the output's end was in sight
-//! in it ([`Console::end_in_sight`]): drawn within the side panel, which
-//! scrolls, and with no form over the console.
+//! in it ([`Console::end_in_sight`]): drawn at the foot of the side
+//! panel (`side`), which scrolls within itself only when those words
+//! are more than its share of the panel, and with no form over the
+//! console.
 
 use ac_core::ShotId;
 use ac_engine::{Alarms, EngineCommand, EngineSnapshot, PromptReader, StudioConfig};
 use eframe::egui::{self, Ui};
 
 use super::alarms;
-use super::areas::{self, Ask};
+use super::areas::Ask;
 use super::close_guard::{self, CloseGuard, Question, Verdict};
 use super::header;
 use super::keys;
@@ -112,10 +114,7 @@ use super::switching::{self, SwitchState};
 use super::textures::Textures;
 use super::theme;
 
-/// The side panel's width as the window opens, in points.
-const SIDE_WIDTH: f32 = 360.0;
-/// The narrowest the operator can drag the side panel.
-const SIDE_MIN_WIDTH: f32 = 300.0;
+mod side;
 
 /// The frame of the header and the status bar: the panel colour with a
 /// little more room than egui's default.
@@ -181,6 +180,10 @@ pub struct Console {
     /// The newest frame had what the Output panel says of the output's
     /// end in sight ([`Self::end_in_sight`]).
     end_in_sight: bool,
+    /// The height that the content of the side panel's foot had on the
+    /// newest frame, in points, which places the foot on the next one
+    /// (`side`); `None` before the first frame.
+    foot: Option<f32>,
 }
 
 /// What the operator has typed into the console's forms and no engine
@@ -226,6 +229,7 @@ impl Console {
             blocked: false,
             closing: false,
             end_in_sight: false,
+            foot: None,
         }
     }
 
@@ -279,8 +283,8 @@ impl Console {
 
     /// Whether the newest frame had what the Output panel says of how
     /// the output ended in sight: its state, the note of the finish and
-    /// the files, all within the side panel they scroll in, and no form
-    /// open over the console ([`Self::block`]).
+    /// the files, none scrolled out of the side panel's foot, and no
+    /// form open over the console ([`Self::block`]).
     pub fn end_in_sight(&self) -> bool {
         self.end_in_sight
     }
@@ -425,36 +429,7 @@ impl Console {
                 let notice = notice.as_ref().map(|(text, error)| (text.as_str(), *error));
                 panels::status_bar(ui, snap, paused, notice);
             });
-        egui::Panel::right("side")
-            .default_size(SIDE_WIDTH)
-            .min_size(SIDE_MIN_WIDTH)
-            .resizable(true)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER)),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    commands.extend(theme::section(ui, "Director", |ui| {
-                        panels::director(ui, snap, suggested.as_ref())
-                    }));
-                    commands.extend(theme::section(ui, "Prompts", |ui| {
-                        panels::queries(ui, snap, &mut self.query_form, &self.prompts)
-                    }));
-                    commands.extend(theme::section_with(
-                        ui,
-                        "Subjects",
-                        |ui| areas::open_button(ui, snap, &mut self.asked),
-                        |ui| panels::subjects(ui, snap),
-                    ));
-                    let (asked, in_sight) = theme::section(ui, "Output", |ui| {
-                        panels::output(ui, snap, &mut self.output_form, &mut self.guard)
-                    });
-                    commands.extend(asked);
-                    self.end_in_sight = in_sight && !self.blocked;
-                });
-            });
+        commands.extend(self.side(ui, snap, suggested.as_ref()));
         let central = egui::Frame::central_panel(ui.style())
             .fill(theme::BACKGROUND)
             .inner_margin(16);

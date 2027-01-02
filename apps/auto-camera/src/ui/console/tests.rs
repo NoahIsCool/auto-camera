@@ -4,14 +4,16 @@
 //! snapshots come from a real engine core ([`crate::ui::fixtures`]), so
 //! these run anywhere `cargo test` does. Here each test sets the snapshot
 //! the window draws and checks the commands it sends; [`switching`] sends
-//! them to a live core instead, to see what goes on air, and [`marking`]
-//! checks what the console asks of the form that marks areas to ignore.
+//! them to a live core instead, to see what goes on air, [`marking`]
+//! checks what the console asks of the form that marks areas to ignore,
+//! and [`side_panel`] where the side panel's parts stand.
 
 mod alarms;
 mod in_sight;
 mod marking;
 mod operator;
 mod settle;
+mod side_panel;
 mod studio;
 mod switching;
 
@@ -130,6 +132,15 @@ fn viewport_commands(h: &Harness<'_, Window>) -> Vec<ViewportCommand> {
 /// True when the shortcuts are paused, as the status bar says.
 fn paused<S>(h: &Harness<'_, S>) -> bool {
     h.query_by_label(keys::PAUSED).is_some()
+}
+
+/// The text field on the row of the label `label`, as the forms of the
+/// side panel lay their fields out.
+fn field<'h, S>(h: &'h Harness<'_, S>, label: &str) -> egui_kittest::Node<'h> {
+    let row = h.get_by_label(label).rect();
+    h.get_all_by_role(Role::TextInput)
+        .find(|field| field.rect().y_range().contains(row.center().y))
+        .unwrap_or_else(|| panic!("no field beside {label}"))
 }
 
 /// [`snapshot`] with the output running.
@@ -373,40 +384,42 @@ fn a_focused_drag_value_pauses_space_and_enter() {
 
 #[test]
 fn a_focused_text_field_pauses_every_shortcut_until_escape() {
-    let mut h = window(nine_tiles());
-    // The query's name field (the first one) gets the keys, each as a
-    // press and as text, the way a keyboard sends them.
-    h.get_all_by_role(Role::TextInput)
-        .next()
-        .expect("a field")
-        .focus();
-    h.run();
-    assert!(paused(&h));
-    for (key, text) in [(Key::Num1, "1"), (Key::Space, " "), (Key::Num9, "9")] {
-        h.key_press(key);
-        h.event(egui::Event::Text(text.into()));
+    // The recording's field at the foot of the side panel, and the name
+    // of a new query once its form is unfolded.
+    for label in ["Record", "Name"] {
+        let mut h = window(nine_tiles());
+        if label == "Name" {
+            h.get_by_label(crate::ui::panels::ADD).click();
+            h.run();
+        }
+        // The field gets the keys, each as a press and as text, the way
+        // a keyboard sends them.
+        field(&h, label).focus();
         h.run();
+        assert!(paused(&h), "{label}");
+        for (key, text) in [(Key::Num1, "1"), (Key::Space, " "), (Key::Num9, "9")] {
+            h.key_press(key);
+            h.event(egui::Event::Text(text.into()));
+            h.run();
+        }
+        let console = &h.state().console;
+        let typed = [&console.output_form.record_path, &console.query_form.name];
+        assert_eq!(typed[usize::from(label == "Name")], "1 9", "{label}");
+        // Enter ends the edit, and is not also a take.
+        press(&mut h, Key::Enter);
+        assert_eq!(sent(&mut h), [], "{label}");
+        assert!(!paused(&h), "{label}");
+        // Back in the field, Escape gives the keyboard back.
+        field(&h, label).focus();
+        h.run();
+        assert!(paused(&h), "{label}");
+        press(&mut h, Key::Escape);
+        assert!(!paused(&h), "{label}");
+        assert!(!field(&h, label).is_focused(), "{label}");
+        press(&mut h, Key::Num2);
+        let second = h.state().snap.shots[1].id.clone();
+        assert_eq!(sent(&mut h), [EngineCommand::SetPreview { shot: second }]);
     }
-    assert_eq!(h.state().console.query_form.name, "1 9");
-    // Enter ends the edit, and is not also a take.
-    press(&mut h, Key::Enter);
-    assert_eq!(sent(&mut h), []);
-    assert!(!paused(&h));
-    // Back in the field, Escape gives the keyboard back.
-    h.get_all_by_role(Role::TextInput).next().unwrap().focus();
-    h.run();
-    assert!(paused(&h));
-    press(&mut h, Key::Escape);
-    assert!(!paused(&h));
-    assert!(
-        !h.get_all_by_role(Role::TextInput)
-            .next()
-            .unwrap()
-            .is_focused()
-    );
-    press(&mut h, Key::Num2);
-    let second = h.state().snap.shots[1].id.clone();
-    assert_eq!(sent(&mut h), [EngineCommand::SetPreview { shot: second }]);
 }
 
 #[test]

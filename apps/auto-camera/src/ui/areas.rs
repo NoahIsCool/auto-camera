@@ -494,9 +494,9 @@ fn wide_shot<'a>(snap: &'a EngineSnapshot, id: &SourceId) -> Option<&'a ShotView
 /// the studio's cameras have, into a `ui` that is laid out from the
 /// right: the rest of the Subjects panel's heading row
 /// ([`theme::section_with`]). The button is as high as that row's text,
-/// so that it costs the side panel no height, where the Output card's
-/// Start must stay in sight; the count is left out where the row has no
-/// room for it. A press is noted in `asked`, for the form to open on the
+/// so that it costs the side panel no height, which a show needs for the
+/// subjects themselves; the count is left out where the row has no room
+/// for it. A press is noted in `asked`, for the form to open on the
 /// first camera. Nothing for a studio without a camera.
 pub fn open_button(ui: &mut Ui, snap: &EngineSnapshot, asked: &mut Option<Ask>) {
     let Some(first) = snap.sources.first() else {

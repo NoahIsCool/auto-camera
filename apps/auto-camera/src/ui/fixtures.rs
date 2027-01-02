@@ -13,6 +13,10 @@ use ac_engine::{
 use ac_media::SourceInfo;
 use ac_output::{EncoderChoice, EncoderStats, Progress};
 use ac_sources::SourceConfig;
+use eframe::egui;
+use egui_kittest::Harness;
+
+use super::theme;
 
 /// A one-source studio ("stage", synthetic) with one query ("speaker upper
 /// body", framed by its shot words).
@@ -132,3 +136,101 @@ pub fn recording(path: &str) -> OutputView {
         ..OutputView::default()
     }
 }
+
+/// The console's side panel as the window opens, in points wide.
+pub const SIDE_OPEN: f32 = 360.0;
+/// The narrowest the operator can drag the console's side panel.
+pub const SIDE_NARROW: f32 = 300.0;
+
+/// What a [`side`] harness draws from and reads of a frame.
+pub struct Side<S> {
+    /// What the card draws from and writes to.
+    pub state: S,
+    /// The width of the panel that the card is drawn in, in points. A
+    /// test that sets it has the next frame draw the card in a panel that
+    /// wide, as if the operator had dragged its edge.
+    pub width: f32,
+    /// The width that the card took of the newest frame: the panel's,
+    /// unless something in it did not wrap and ran past the panel's edge.
+    /// An egui panel is from then on as wide as that.
+    pub panel: f32,
+    /// The left and the right edge of the card's contents on the newest
+    /// frame.
+    pub inner: egui::Rangef,
+    /// The window has the app's theme, so the card is drawn.
+    themed: bool,
+}
+
+/// A window with one card, drawn by `draw` under the heading `title`, in
+/// the room that the console's side panel gives its cards: at the
+/// window's right, `width` wide, from top to bottom. The window has the
+/// app's theme, so its sizes are a real window's, and it draws nothing
+/// before it has: a harness draws one frame as it is built, in egui's own
+/// fonts and sizes.
+///
+/// The room is not an egui panel. A panel takes the width that its
+/// contents had on the frame before, so what a card did to it would show
+/// a frame late and stay; here every frame says what the card made of
+/// the width it was given ([`Side::panel`]), and a test can go through
+/// many widths in one window.
+pub fn side<S: 'static>(
+    state: S,
+    title: &'static str,
+    width: f32,
+    mut draw: impl FnMut(&mut egui::Ui, &mut S) + 'static,
+) -> Harness<'static, Side<S>> {
+    let state = Side {
+        state,
+        width,
+        panel: 0.0,
+        inner: egui::Rangef::NOTHING,
+        themed: false,
+    };
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .build_ui_state(
+            move |ui, side: &mut Side<S>| {
+                if !side.themed {
+                    return;
+                }
+                let mut room = ui.max_rect();
+                room.min.x = room.max.x - side.width;
+                let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                theme::section(&mut panel, title, |ui| {
+                    side.inner = ui.max_rect().x_range();
+                    draw(ui, &mut side.state);
+                });
+                side.panel = panel.min_rect().width();
+            },
+            state,
+        );
+    theme::apply(&h.ctx);
+    h.state_mut().themed = true;
+    h.run();
+    h
+}
+
+/// The panel widths that a test goes through to see a card at every
+/// one: from the narrowest the operator can drag the side panel to
+/// `to`, in steps of a quarter of a point. (egui's text layout lets a
+/// row of text run up to half a point past the width it wraps at, and
+/// rounds that width to a whole point: two steps fall into every such
+/// half.)
+pub fn widths(to: f32) -> impl Iterator<Item = f32> {
+    let steps = ((to - SIDE_NARROW) * 4.0).floor() as u16;
+    (0..=steps).map(|step| SIDE_NARROW + f32::from(step) / 4.0)
+}
+
+/// Draws the card of `h` in a panel `width` wide and checks that it took
+/// no more: that all it says wrapped within the panel.
+pub fn draw_at<S>(h: &mut Harness<'_, Side<S>>, width: f32) {
+    h.state_mut().width = width;
+    h.step();
+    assert_eq!(h.state().panel, width, "the card took more than its panel");
+}
+
+/// How far text that reads on through a wrapping row ([`theme::flowing`])
+/// stays from the right end of the room that the row has, in points: a
+/// row without the reserve has text nearer than that, or past the end,
+/// at one width in a few.
+pub const FLOW_CLEAR: f32 = 0.5;

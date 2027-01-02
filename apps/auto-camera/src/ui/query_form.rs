@@ -154,7 +154,8 @@ impl QueryForm {
 
 /// Draws the form and returns the `AddQuery` command when Add was clicked.
 pub fn show(ui: &mut Ui, form: &mut QueryForm, prompts: &PromptReader) -> Option<EngineCommand> {
-    let width = (ui.available_width() - super::panels::FIELD_LABEL).max(120.0);
+    // The fields fill the card past their labels: each takes all that
+    // its cell has.
     egui::Grid::new("query-form")
         .num_columns(2)
         .spacing([10.0, 6.0])
@@ -163,14 +164,14 @@ pub fn show(ui: &mut Ui, form: &mut QueryForm, prompts: &PromptReader) -> Option
             ui.add(
                 egui::TextEdit::singleline(&mut form.name)
                     .hint_text("Speaker")
-                    .desired_width(width),
+                    .desired_width(f32::INFINITY),
             );
             ui.end_row();
             ui.label(RichText::new("Prompt").weak());
             ui.add(
                 egui::TextEdit::singleline(&mut form.prompt)
                     .hint_text("speaker upper body")
-                    .desired_width(width),
+                    .desired_width(f32::INFINITY),
             )
             .on_hover_text(PROMPT_HINT);
             ui.end_row();

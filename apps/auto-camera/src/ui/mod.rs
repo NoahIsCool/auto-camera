@@ -30,11 +30,12 @@
 //! [`theme`], installed as the window opens; the header bar ([`header`])
 //! carries the tally lamps (ON AIR, REC, the director's mode) and the
 //! studio clock, and [`controls`] the switcher's transition block. The
-//! program's sound is [`sound`]: the header's Mute button, and on the
-//! output card the sound offset in words above the loudness meter
-//! ([`meter`]). The output card also lists the files of a show whose
-//! output stopped by itself, with how each ended, and says when a part
-//! of the show is in no file ([`recordings`]). A window that is closed
+//! program's sound is [`sound`]: the header's Mute button, and in the
+//! output's statistics the sound offset in words above the loudness
+//! meter ([`meter`]). The output's controls ([`output`]) stay at the foot
+//! of the side panel, and also list the files of a show whose output
+//! stopped by itself, with how each ended, and say when a part of the
+//! show is in no file ([`recordings`]). A window that is closed
 //! in mid-show says how the output ended, and stays up to say it when
 //! that needs a look ([`farewell`]).
 //!
@@ -99,6 +100,7 @@ mod layout;
 mod meter;
 mod multiview;
 mod notices;
+mod output;
 mod output_form;
 mod panels;
 mod picker;
@@ -109,6 +111,7 @@ mod save;
 mod settings;
 mod shell;
 mod sound;
+mod subjects;
 mod switching;
 mod text;
 mod textures;

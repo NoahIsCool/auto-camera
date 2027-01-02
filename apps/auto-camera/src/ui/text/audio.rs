@@ -1,4 +1,4 @@
-//! The program audio input's lines in the output panel.
+//! The program audio input's lines in the output's statistics.
 //!
 //! # Theory
 //!
@@ -39,16 +39,16 @@ use ac_media::SourceState;
 
 use super::Tone;
 
-/// The program audio input's line for the output panel, and its tone. While
-/// it runs, the drift correction of its blocks, plain, whatever notice it
-/// reports ([`drift_notice`]): "Soundboard drift correction -37.3 ppm · 1
-/// reset · 2 steps made up" (below zero for a board whose clock runs
-/// fast; 0.0 while its blocks pass as they are; steps are the silence put
-/// in, or audio cut, for a step in its timestamps). While it does not run,
-/// its state and error instead, as no correction is being applied:
-/// "Soundboard offline: `<why>`" in amber, weak while it starts. While it is
-/// not heard for its rate, its error alone, in amber: "Soundboard runs at
-/// 96000 Hz; the output was started at 48000 Hz: not heard until the
+/// The program audio input's line for the output's statistics, and its
+/// tone. While it runs, the drift correction of its blocks, plain, whatever
+/// notice it reports ([`drift_notice`]): "Soundboard drift correction -37.3
+/// ppm · 1 reset · 2 steps made up" (below zero for a board whose clock
+/// runs fast; 0.0 while its blocks pass as they are; steps are the silence
+/// put in, or audio cut, for a step in its timestamps). While it does not
+/// run, its state and error instead, as no correction is being applied:
+/// "Soundboard offline: `<why>`" in amber, weak while it starts. While it
+/// is not heard for its rate, its error alone, in amber: "Soundboard runs
+/// at 96000 Hz; the output was started at 48000 Hz: not heard until the
 /// output is restarted". `None` while program audio is not an audio
 /// input's.
 pub fn drift_line(snap: &EngineSnapshot) -> Option<(String, Tone)> {

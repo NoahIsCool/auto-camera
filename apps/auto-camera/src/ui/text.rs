@@ -558,9 +558,9 @@ pub fn stream_tone(stream: &StreamHealth) -> Tone {
     }
 }
 
-/// The stream's line and tone for the output panel while a session that
-/// streams is live; `None` otherwise (once ffmpeg has exited the stream is
-/// down by definition, and the session's state says why).
+/// The stream's line and tone for the output's statistics while a session
+/// that streams is live; `None` otherwise (once ffmpeg has exited the
+/// stream is down by definition, and the session's state says why).
 pub fn stream_status(output: &OutputView) -> Option<(String, Tone)> {
     if !matches!(output.state, OutputState::Running | OutputState::Stopping) {
         return None;
@@ -569,7 +569,7 @@ pub fn stream_status(output: &OutputView) -> Option<(String, Tone)> {
     Some((stream_line(&stream), stream_tone(&stream)))
 }
 
-/// Where the output goes, for the output panel.
+/// Where the output goes, for the output's statistics.
 pub fn destinations(output: &OutputView) -> String {
     let mut parts = Vec::new();
     if let Some(u) = &output.rtmp_url {

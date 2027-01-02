@@ -231,7 +231,8 @@ What is not corrected: blocks within a dead band of 2 ppm pass through bit
 for bit, as a file input on the engine's clock always does; a source's
 embedded audio is never resampled, and drift of the video itself (a camera
 against the engine) is not corrected; drift beyond 1000 ppm is left to the
-fills and cuts. The window's output panel shows the program input's
+fills and cuts. The output's statistics in the window show the program
+input's
 correction (below zero for a board whose clock runs fast), its resets and
 the steps made up, with the trouble a running input delivered through
 (a device's discontinuities) on a weak line under it. While the input is
@@ -339,7 +340,8 @@ it is seen. Below zero the picture is put later instead, in whole frames,
 and the sound makes up the rest (the pictures held may take 1 GB of memory
 at most, which only a program beyond 4K at 60 frames a second reaches).
 The delay applies from the output's
-start; the window's monitors are not delayed, and the output card names a
+start; the window's monitors are not delayed, and the output's
+statistics name a
 delay that is set. Mute is not delayed: it silences the output at once,
 and the sound that returns afterwards is delayed like the rest.
 

@@ -1,6 +1,6 @@
 //! The program's sound in the window: the Mute button of the header, and
-//! on the output card the sound offset in words and the loudness meter
-//! (spec M12).
+//! in the output's statistics the sound offset in words and the loudness
+//! meter (spec M12).
 //!
 //! # Theory
 //!
@@ -31,12 +31,12 @@
 //! name.
 //!
 //! The sound offset is set once for a venue, in Settings, and applies from
-//! the output's start. The output card says it in words whenever it is not
-//! zero ([`offset_line`]), because a forgotten offset is otherwise
-//! invisible: the picture and the sound of the monitors here are not
-//! delayed, only the output's are. The card also says [`MUTED`] above the
-//! meter, which reads the silence that goes out and would otherwise look
-//! like a dead input.
+//! the output's start. The output's statistics say it in words whenever
+//! it is not zero ([`offset_line`]), because a forgotten offset is
+//! otherwise invisible: the picture and the sound of the monitors here
+//! are not delayed, only the output's are. They also say [`MUTED`] above
+//! the meter, which reads the silence that goes out and would otherwise
+//! look like a dead input.
 //!
 //! # Invariants
 //!
@@ -59,7 +59,7 @@ pub const MUTE: &str = "Mute";
 /// The button's label while the program is muted.
 pub const MUTED_KEY: &str = "Muted";
 
-/// What the output card says while the program is muted.
+/// What the output's statistics say while the program is muted.
 pub const MUTED: &str = "Muted: the stream and the recording get silence";
 
 /// The button's hover text while the program's sound goes out.
@@ -92,8 +92,8 @@ const OFFSET_HOVER: &str = "The sound delay set in Settings, under Sound. It app
 /// that it keeps its place when its label changes.
 const KEY_SIZE: egui::Vec2 = egui::vec2(64.0, 26.0);
 
-/// The sound offset `ms` in words, for the output card: nothing when
-/// there is none.
+/// The sound offset `ms` in words, for the output's statistics: nothing
+/// when there is none.
 pub fn offset_line(ms: i32) -> Option<String> {
     match ms {
         0 => None,
@@ -130,9 +130,15 @@ pub fn mute_button(ui: &mut Ui, out: &OutputView) -> Option<EngineCommand> {
         .then_some(EngineCommand::MuteProgram { muted: !out.muted })
 }
 
-/// Draws the output card's sound for `out`: for a studio with program
-/// sound, that it is muted and its offset, each only when so; then the
-/// loudness meter of a session that measured one.
+/// Whether [`show`] has anything to draw for `out`.
+pub fn says(out: &OutputView) -> bool {
+    let sound = out.has_sound && (out.muted || offset_line(out.audio_delay_ms).is_some());
+    sound || out.loudness.is_some()
+}
+
+/// Draws the output statistics' sound for `out`: for a studio with
+/// program sound, that it is muted and its offset, each only when so;
+/// then the loudness meter of a session that measured one.
 pub fn show(ui: &mut Ui, out: &OutputView) {
     if out.has_sound {
         if out.muted {
