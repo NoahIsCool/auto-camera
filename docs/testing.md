@@ -139,6 +139,11 @@ every run:
   passes) is claimed of a run whose engine reports no late and no
   skipped tick. Beside busy loops the engine ran 42 to 60 ticks in
   those 2 s, and said so (`apps/auto-camera/tests/trace.rs`).
+- What the program's meter reads of a tone is held to the silence that
+  the run's sound pacer counted: the tone's own level, a twentieth of a
+  decibel either way, where it filled in none, and exactly as much less
+  as the counted silence makes it where a machine kept the sound
+  waiting (`ac-engine/tests/loudness.rs`).
 
 The tests of one binary run at once in one process, so the name of a
 temporary file must not hang on the time. A Mac's wall clock moves in

@@ -4,13 +4,22 @@
 //! is given. Skipped when ffmpeg is not installed.
 //!
 //! The engine runs in real time ([`start_real_time`]), not on the tests'
-//! sped-up clock. Whatever silence the pacer fills in is in the reading,
-//! and the test allows a third of a second of it in the first three. Sped
-//! up four times, a machine whose sleeps end 25 ms late is 100 ms late to
-//! the engine, which is all the pacer rides out: the reading was 0.56 dB
-//! short in one run of three with such sleeps, and short in both runs with
-//! 50 ms. In real time it holds with sleeps up to 100 ms late
-//! (`scripts/coarse_timer.py`).
+//! sped-up clock. Sped up four times, a machine whose sleeps end 25 ms
+//! late is 100 ms late to the engine, which is all the pacer rides out:
+//! the pacer then fills in silence, and did in one run of three with
+//! such sleeps. In real time it takes sleeps 100 ms late
+//! (`scripts/coarse_timer.py`; none with 70), or a machine that stands
+//! still for longer, as one of GitHub's did for a third of a second.
+//!
+//! Silence that the pacer fills in is in what the encoder is given, so
+//! it is in the reading, and the pacer counts it. The readings are
+//! therefore held to what the tone reads with the silence that this run
+//! counted ([`Paced`]): to the tone's own level, a twentieth of a decibel
+//! either way, on a machine that keeps time, and to exactly as much less
+//! as the counted silence makes it on one that does not. A fixed
+//! allowance would be loose on the first machine and still fail on the
+//! second. A run that is silence for a third of its first three seconds
+//! says too little of the meter and fails with that as its reason.
 
 mod common;
 
@@ -52,14 +61,89 @@ fn tone_clip(seconds: u32) -> PathBuf {
     path
 }
 
+/// The meter's and the clip's sample rate, in Hz.
+const RATE: f64 = 48_000.0;
+
+/// How far a reading may be from what the paced audio must read, in dB.
+/// A clean tone reads within 0.01 dB of its level; the rest is for the
+/// moments the weighting filters take to settle where silence meets the
+/// tone.
+const TOLERANCE: f64 = 0.05;
+
+/// The most silence a run may have counted by the time its short-term
+/// window is full, in seconds: more says too little of the meter.
+const MOST_SILENCE: f64 = 1.0;
+
 /// Asserts that the `what` reading of `snap` is within `tol` of `want`.
 fn near(snap: &EngineSnapshot, what: &str, got: Option<f64>, want: f64, tol: f64) {
+    between(snap, what, got, want - tol, want + tol);
+}
+
+/// Asserts that the `what` reading of `snap` is from `low` to `high`.
+fn between(snap: &EngineSnapshot, what: &str, got: Option<f64>, low: f64, high: f64) {
     let got = got.unwrap_or_else(|| panic!("no {what} reading: {:?}", snap.output));
     assert!(
-        (got - want).abs() <= tol,
-        "{what}: {got} vs {want}: {:?}",
-        snap.output.loudness
+        low <= got && got <= high,
+        "{what}: {got} is not from {low} to {high}: {:?}",
+        snap.output
     );
+}
+
+/// What the clip's tone reads over a stretch of which the share `silent`
+/// (0 to 1) is silence, in LUFS: the tone's level less the power that
+/// the silence takes out of the mean.
+fn level(silent: f64) -> f64 {
+    TONE_DBFS + 10.0 * (1.0 - silent).log10()
+}
+
+/// What a session's pacer had given the encoder when a snapshot was
+/// taken, in seconds.
+#[derive(Debug, Clone, Copy)]
+struct Paced {
+    /// Everything: the clip's sound and the silence.
+    all: f64,
+    /// The silence among it.
+    silence: f64,
+}
+
+impl Paced {
+    /// What the pacer of `snap` counts. The meter must have measured
+    /// exactly that much: its timeline is the encoder's.
+    fn of(snap: &EngineSnapshot) -> Self {
+        let out = &snap.output;
+        let stats = out.audio.expect("the session paces audio");
+        let frames = stats.pushed + stats.silence;
+        let measured = out.loudness.expect("a reading").measured.as_secs_f64();
+        assert_eq!((measured * RATE).round() as u64, frames, "{out:?}");
+        Self {
+            all: frames as f64 / RATE,
+            silence: stats.silence as f64 / RATE,
+        }
+    }
+
+    /// The least and the most that the short-term reading may be: its
+    /// window is the last three seconds, and of the silence only what
+    /// came before those can be outside it.
+    fn short_term(self) -> (f64, f64) {
+        /// The short-term window, in seconds.
+        const WINDOW: f64 = 3.0;
+        let most = self.silence.min(WINDOW);
+        let least = (self.silence - (self.all - WINDOW).max(0.0)).max(0.0);
+        (
+            level(most / WINDOW) - TOLERANCE,
+            level(least / WINDOW) + TOLERANCE,
+        )
+    }
+
+    /// The least and the most that the integrated reading may be. It is
+    /// the mean over blocks of 400 ms that begin every 100 ms, so a
+    /// moment of silence is in at most four of them; the gate only takes
+    /// the quietest blocks out, which raises the mean.
+    fn integrated(self) -> (f64, f64) {
+        let blocks = ((self.all / 0.1).floor() - 3.0).max(1.0);
+        let silent = (4.0 * self.silence / (0.4 * blocks)).min(1.0);
+        (level(silent) - TOLERANCE, TONE_DBFS + TOLERANCE)
+    }
 }
 
 #[test]
@@ -102,8 +186,15 @@ fn the_snapshot_meters_the_program_audio() {
         })
         .expect("the meter fills its short-term window");
     let reading = live.output.loudness.unwrap();
-    near(&live, "short-term", reading.short_term, TONE_DBFS, 0.5);
-    near(&live, "integrated", reading.integrated, TONE_DBFS, 0.5);
+    let paced = Paced::of(&live);
+    assert!(
+        paced.silence < MOST_SILENCE,
+        "the machine kept the sound waiting: {paced:?} is too much silence to read the meter by"
+    );
+    let (low, high) = paced.short_term();
+    between(&live, "short-term", reading.short_term, low, high);
+    let (low, high) = paced.integrated();
+    between(&live, "integrated", reading.integrated, low, high);
     near(&live, "sample peak", reading.sample_peak, TONE_DBFS, 0.05);
     let (tp, sp) = (reading.true_peak.unwrap(), reading.sample_peak.unwrap());
     assert!(tp >= sp && tp < TONE_DBFS + 3.0, "{tp} vs {sp}");
@@ -131,7 +222,8 @@ fn the_snapshot_meters_the_program_audio() {
     // The session's readings stay, final, after it ends.
     let last = done.output.loudness.expect("the session's readings");
     assert!(last.measured >= reading.measured);
-    near(&done, "integrated", last.integrated, TONE_DBFS, 0.5);
+    let (low, high) = Paced::of(&done).integrated();
+    between(&done, "integrated", last.integrated, low, high);
     let report = engine.shutdown().unwrap();
     assert_eq!(report.final_snapshot.output.loudness, Some(last));
     let _ = std::fs::remove_file(&record);

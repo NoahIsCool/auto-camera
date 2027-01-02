@@ -5,6 +5,39 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## The meter test on a machine that stalls, 2027-01-02
+
+GitHub's macOS test job failed once on pull request 80, in a test that the
+change did not touch: `ac-engine/tests/loudness.rs` read -20.55 LUFS
+short-term from a tone at -20, and allowed half a decibel. That reading is
+the tone with 0.35 s of silence in its first three seconds. The machine had
+stood still for about that long, the sound pacer filled the gap as it is
+built to, and the test allowed a third of a second of it. The one re-run
+passed.
+
+The test now holds each reading to the silence that its own run counted
+(`AudioPacerStats::silence`): the tone's level, 0.05 dB either way, where
+the pacer filled in none, and exactly as much less as the counted silence
+makes it otherwise (least and most, for the silence that can lie outside
+the short-term window, and for the gate of the integrated reading). It also
+requires that the meter measured every frame the pacer gave the encoder,
+silence included. So it is ten times tighter than before on a machine that
+keeps time and does not fail on one that stalls; only a run whose first
+three seconds are a third silence fails, as too little to read the meter
+by, which is what the sound-input tests allow of their captures.
+
+Measured here: no silence with sleeps up to 70 ms late and beside sixteen
+busy loops; 0.04 to 1.04 s of it in fifteen runs with sleeps 100 to 250 ms
+late (`scripts/coarse_timer.py`). Fourteen of those counted under a second,
+and every reading of theirs lay within its bounds, in eight within 0.01 dB
+of what the tone reads with all of the silence inside the window; the
+fifteenth failed as too silent. The old allowance would have failed ten of
+the fifteen. (The old note that the test held with sleeps 100 ms late was
+wrong: one run of three there counted 0.34 s.) Two faults planted in the
+meter's path fail the test: a meter that reads 0.2 dB high, which the old
+allowance let pass, and one that is given half the silence, which shows on
+a late timer.
+
 ## Areas of a picture to ignore, 2027-01-01 and 02
 
 **The gap.** The specification's requirements for a first version name
@@ -3050,10 +3083,11 @@ bit, and they were one rounding step apart in one score. It compares up
 to rounding now.
 
 When sidecar files change, also run their unit tests and Ruff checks. Known
-load-sensitive tests include the restarted-receiver stream test, real-time
-loudness test and camera alignment checks. Investigate an idle rerun and an
-unchanged-main comparison before declaring a regression; do not weaken their
-assertions to accommodate contention.
+load-sensitive tests include the restarted-receiver stream test and camera
+alignment checks (the real-time loudness test was one until its readings
+followed the silence that its run counted, see the top of this file).
+Investigate an idle rerun and an unchanged-main comparison before declaring
+a regression; do not weaken their assertions to accommodate contention.
 
 ## Roadmap record
 
