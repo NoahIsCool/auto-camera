@@ -5,6 +5,191 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## A press counts for the shot that was seen, 2027-01-02
+
+A double click on a tile could put another shot on air. The multiview draws
+the shots that exist, in the engine's order, as large as they all fit: a
+subject that leaves takes its tiles out of the order and every later tile
+stands a place earlier, a subject found on an earlier camera moves every
+later tile on, and a count or a room that changes fits them all anew. egui
+gives a click to the tile that it finds under the pointer, so the second
+click of a double click went to whatever stood there by then, and "Cut now"
+names the shot of the tile that took it. Reproduced before anything was
+changed: nine tiles, a double click on the fifth, the subject of the fourth
+leaving between the two clicks, and the window sent `CutTo` for another
+shot. A single click or a number key within a hand's reach of such a move
+staged another shot the same way, and Space after it cut to that shot: the
+fence around Cut knows what the operator saw on preview, not what they saw
+on a tile.
+
+`ui/places.rs` keeps the layouts of the last moment (`MOMENT`, a quarter of
+a second: about the time in which a hand on its way cannot be called back),
+each with the room of the window that it was shown in. A press counts only
+for a shot that stood at its place, or carried its number, through the whole
+moment before it:
+
+- A press is judged where and when its own button goes down
+  (`Places::button`, `press::Aim`): at a tile whose shot stood there through
+  the moment, at a place where a tile moved or went within it, at something
+  that floats over the tiles (a menu, a question, a form), or beside them.
+  egui names a tile when the button is let go, and the click counts if its
+  press was aimed at that tile's shot.
+- Neither instant is known exactly, so each is taken on its safe side. A
+  layout is seen from the frame after the one that drew it, and a press is
+  as old as the frame before the one that brought it. A window that stood
+  still only lengthens the moment, and a console that has just opened takes
+  no press for its tiles in its first moment.
+- A number key counts for the shot that carried the number through the
+  moment; a number whose tile has just gone counts for nothing.
+- Space, Enter, CUT, AUTO and Accept within a moment of a press that did not
+  count take nothing: "3, Space" was meant for the shot that 3 did not
+  stage. A click on CUT, AUTO or Accept is judged by its press as well. A
+  press that counts ends that wait if it was made after the press that did
+  not count (`Places::misses`): a click whose button was down before a key
+  did not count leaves the key's wait standing.
+- A click that no tile answers did not count either, and is said and
+  followed like one that a tile refused (`Places::drawn`): a press where a
+  tile had just gone, or on a tile whose shot left while the button was down
+  (egui forgets such a press).
+- A change of the tiles' room is a move. An alarm that comes up over the
+  status bar takes the foot of the list: a press there a moment later was
+  aimed at a tile and lands on the alarm; and when the alarm goes, a press
+  aimed at its Acknowledge lands on a tile. Both do nothing on the tiles.
+
+Four things that egui does shape the rest, each reproduced in a window test
+before it was closed.
+
+egui counts the clicks that every button makes at one place as one row,
+whatever took them. A double click on a button of a tile's menu (the first
+click closes the menu, the second finds the tile under it) was "Cut now" for
+that tile, a press of the wheel and a click the same, and a double click
+half a second after a click only staged, as the third of a triple click. So
+which click follows which is `Places`' own count of the primary button's
+releases: the second click of a row on one tile cuts, if the click before it
+was that tile's and counted. A click that follows one on something afloat
+does nothing and nothing is said of it, nor of the clicks after it in that
+row (it is the rest of a double click on the menu). One that follows a click
+which did not count, or one aimed elsewhere, does nothing either, and each
+such click is said and sets the wait anew: whoever presses again at once, as
+the status bar asks, is told again, and a click on its own (three tenths of
+a second after the last) is the operator's choice.
+
+egui looks for the widget of every press that a frame brings where the
+frame's last event left the pointer. A window that stood still while the
+operator clicked and moved on (a busy machine) gave that click to whatever
+the pointer came to: another tile, or CUT, which then put on air what
+preview held before. So each press is aimed where its own button went down,
+a click that egui reports on another tile is refused, and a click on CUT,
+AUTO or Accept in a frame that brought a click whole and went on from it
+takes nothing (`Told::astray`, `Places::take_clicked`).
+
+egui reports one click a frame. Of "let go of a tile, click CUT" in one
+frame it drops the tile's click, and CUT took the old preview; of "click a
+tile, move off the tiles, Space" it gives the click to nothing. A press on a
+tile whose click went either way did nothing (`Told::lost`): it is said, and
+the take that came with it takes nothing. And what a frame presses after it
+lets go of a click follows that click, though the click is judged only as
+the frame is drawn (`Places::refuse`): "let go of a tile that had moved,
+press CUT" in one frame, with CUT let go a third of a second later, took the
+old preview.
+
+And egui gives a press under a hover text to the hover text, which is to
+nothing. A tile's hover text lies over the top of the tile below it; it goes
+when the pointer leaves its tile, so it takes a frame that brings the
+pointer and the press together. Such a press is aimed by the layouts like
+any other (`press::Over::Hint`), and when no tile answers for its click it
+is said and followed.
+
+Keys and buttons are weighed in the order in which they came
+(`Console::frame`). A key that follows a release of the button in its frame
+waits for that click's verdict: its command is sent after the click's, with
+what the click staged as the preview seen (`console/seen.rs`), and a take is
+dropped when the click did not count. "Click a tile, Space" in one frame
+cuts that tile; before, the Space was sent first and cut the old preview.
+
+A press that does not count does nothing, and the status bar says "the shots
+had just moved, so that press did nothing: press again". A tile that was
+fitted anew and is still under the pointer takes its click as ever.
+Scrolling is not a move (places are compared where the tiles would stand
+with the multiview scrolled to its top), but tiles that egui itself pulls
+back into view, because their list became shorter than it was scrolled, have
+moved. A click made through the accessibility tree, or with Space or Enter
+on a focused tile, names its tile and always counts.
+
+Known and left:
+
+- In a frame that stood still, a click or a press can still reach a control
+  that is not fenced: egui gives it to what the pointer came to. Fenced are
+  the tiles, CUT, AUTO and Accept. Not the T-bar, whose lever jumps to such
+  a click and follows such a press, and so starts or completes a transition
+  to what preview holds; nor Pin, Hide, Acknowledge, Start, the director's
+  mode. The cure for all of them at once is to hand egui one press a frame:
+  cut a frame's events after a button event that the pointer moves on from,
+  and before a press under a hover text, and hold the rest for the next
+  frame (`eframe::App::raw_input_hook`). That is the next change.
+- Two clicks on one tile that reach the window together, after it stood
+  still for longer than a double click takes, are a double click to egui and
+  cut, though they may have been made further apart: whoever clicks again
+  because nothing happened puts the shot on air. To come after the next
+  change: a double click only where both clicks were surely made within
+  egui's time of each other, by the time of the frame before the one that
+  brought the first.
+- A take while the button is still down on a tile comes before that tile's
+  click and takes what preview holds, as when nothing has moved.
+- A tile's menu is not fenced: a secondary click lands on the tile that is
+  there, and a menu whose tile goes closes under the hand. Nor is a tile
+  that has the keyboard's focus when its shot leaves.
+- The notice says "the shots had just moved" for every press that did not
+  count, whatever kept it from counting. It is 65 characters long, and a
+  status bar that wraps for it is a line higher and moves the tiles by that
+  line; the status bar is to keep its height (next).
+- A frame that brings a click which does not count, then a number that
+  counts, then a take: the number is staged and the take is dropped. On the
+  careful side on purpose.
+- A take on a console that has just opened is not held for a moment.
+- The moves themselves remain: tiles that kept their place for a subject's
+  life, with holes where one left, would take most of them away, at the
+  price of a grid with holes. Not built; it wants a look at a real show.
+
+Tests: `ui/places/tests.rs` on layouts handed in by hand (30 tests), and
+`ui/console/tests/places.rs` with `places/after.rs` (44), which press with
+the pointer itself at a place and at a time. Things about the harness that
+cost time there. Each event that one of its own methods queues (a move, a
+press, a release; a key down, a key up) is given a frame of its own, a
+quarter of a second after the one before unless the test has set the time,
+which then holds for all of them; events pushed into its input share one
+frame, which is how a window that stood still is made. Its `click()` is a
+pointer's click, three such frames; `click_accesskit()` is the accessibility
+action. egui takes a press of a key that it has not seen released for a
+repeat, which the shortcuts ignore. A window is drawn until nothing asks for
+another frame while it is built, about a second by its own clock, so its
+first tiles have stood when a test begins. A frame timed before the one
+before it panics in egui's history of the pointer. `layer_id_at` answers
+with the background layer for the window's own panels. An alarm's row is
+laid out on the second frame after its snapshot. And a press is as old as
+the frame before it: a test that jumps a second ahead and presses has
+pressed right after the frame it jumped from.
+
+How it came to this, for whoever plants faults next. The first version
+judged a click when egui reported it, at its release. Its 54 planted faults
+were caught but for four, and a fresh reader still found ten faults in it.
+The second judged a click by its press; 114 of its 116 planted faults were
+caught, and a second fresh reader found five more faults, the window that
+stood still above all. The third is the one above. Writing its list of
+faults, line by line, found the dropped click and the room; 179 of its 187
+planted faults were caught at once and the rest after six more tests; and a
+third fresh reader then proved five more faults with failing tests: which
+press a wait follows, the press in the frame that lets go of a refused
+click, the third quick click after a move (dropped without a word, and Space
+took the old preview), the hover text, and the lever and Accept in a frame
+that stood still. Four are closed above and the lever is the next change.
+The list as it stands has 216 faults (`mutQ-run.py` in the handover folder):
+its run caught 213, two of the others showed assertions that were missing
+and one was a fault of the list's own that did not build. All 216 fail a
+test now, and one more is recorded as changing nothing (before the first
+frame there is no layout to make seen). Planted faults test the tests; only
+a reading tests the design, and every reading so far has found something.
+
 ## The side panel keeps its controls and its width, 2027-01-02
 
 Two faults of the operator window's side panel, both found by looking at a
@@ -61,23 +246,24 @@ short of it, by an estimate of their labels' width.
 The headless window tests had not seen the wide panel because their
 fixture's prompt is "speaker upper body": every test window had a side panel
 620 points wide, in a 1100 wide window too. They run on a 360 wide one now.
-Two things about test windows cost time here. A harness draws one frame as
-it is built, and the console installs the app's look on its first frame
-(`theme::ensure`), so that frame is in egui's own style and every later one
-in the app's. And a panel shows what its contents did one frame late,
-without asking for that frame: a test that draws once and reads the panel's
-width reads the frame before. So the cards are tested in a window without an
-egui panel (`fixtures::side`), whose `panel` is the width that the card took
-on the frame just drawn; `draw_at` fails when that is not the width given.
-Each card is swept over 481 widths (300 to 420 points in quarters), the
-queries' card also with half a point more between its button and its text,
-and `console/tests/side_panel.rs` drags the panel's edge at two pixels a
-point and sees the panel stay where it was put.
+Two things about test windows cost time here. A harness draws frames as it
+is built, until none asks for the next at once, and the console installs the
+app's look on its first frame (`theme::ensure`), so that frame is in egui's
+own style and every later one in the app's. And a panel shows what its
+contents did one frame late, without asking for that frame: a test that
+draws once and reads the panel's width reads the frame before. So the cards
+are tested in a window without an egui panel (`fixtures::side`), whose
+`panel` is the width that the card took on the frame just drawn; `draw_at`
+fails when that is not the width given. Each card is swept over 481 widths
+(300 to 420 points in quarters), the queries' card also with half a point
+more between its button and its text, and `console/tests/side_panel.rs`
+drags the panel's edge at two pixels a point and sees the panel stay where
+it was put.
 
 Tests: `ui/output/tests.rs`, `ui/subjects/tests.rs`, `ui/panels/tests.rs`,
 `ui/console/tests/side_panel.rs`, `console/tests/in_sight.rs` and three in
-`ui/theme.rs`; the app's own tests are now 723. Faults planted one at a
-time in the six files: 153, and each fails a test. The first run of them
+`ui/theme/tests.rs`; the app's own tests are now 723. Faults planted one at
+a time in the six files: 153, and each fails a test. The first run of them
 caught 130. Of the 23 others, 17 were gaps in the tests (most in the
 output's controls and statistics, whose tests had been rewritten with the
 move), four showed code that nothing needed (taken out) and two change

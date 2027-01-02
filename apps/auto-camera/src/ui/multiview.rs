@@ -29,7 +29,12 @@
 //! ([`SwitchError::TBarHeld`](ac_switcher::SwitchError::TBarHeld)), and
 //! the window shows the refusal as a notice, so the double click only
 //! stages the shot (its first click) for the end of the transition, which
-//! the lever finishes or abandons. The right-click menu of a subject shot pins, hides or re-acquires its
+//! the lever finishes or abandons. A click counts only for the shot that
+//! the operator can have aimed at as the button went down
+//! ([`super::places`]): the tiles move when a subject comes or goes, and
+//! a double click that such a move came between would cut to whichever
+//! shot was then under the pointer.
+//! The right-click menu of a subject shot pins, hides or re-acquires its
 //! subject, or opens the form that marks areas to ignore with one drawn
 //! around that subject; a wide shot's menu opens that form on its camera
 //! ([`super::areas`]). Clicks become [`EngineCommand`]s that the caller
@@ -46,8 +51,8 @@ use ac_core::ShotId;
 use ac_director::CandidateKind;
 use ac_engine::{EngineCommand, EngineSnapshot, ShotView, SubjectView, Tally};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Painter, Rect, Sense, Stroke, StrokeKind, Ui,
-    Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Painter, PointerButton, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use super::areas::{self, Ask};
@@ -55,6 +60,7 @@ use super::keys::tile_label;
 #[cfg(doc)]
 use super::layout::MIN_TILE_WIDTH;
 use super::layout::{CAPTION, grid};
+use super::places::{Click, Place, Places};
 use super::text::{LIMITED_BADGE, shot_hover, shot_status, shot_title};
 use super::textures::Textures;
 use super::theme;
@@ -117,20 +123,18 @@ pub fn tally_color(tally: Tally) -> Option<Color32> {
     }
 }
 
-/// Commands for a click (`clicked`) or double click on the tile of `shot`.
+/// Commands for a `click` on the tile of `shot`.
 ///
-/// egui reports the first click of a double click as a click too, so a
-/// double click arrives as a preview on one frame and a cut on the next.
-/// The cut names its shot, so it is correct even if the first click was
-/// missed, and it is one command: the engine may tick between two commands
-/// of one frame.
-pub fn click_commands(shot: &ShotId, clicked: bool, double_clicked: bool) -> Vec<EngineCommand> {
-    if double_clicked {
-        vec![EngineCommand::CutTo { shot: shot.clone() }]
-    } else if clicked {
-        vec![EngineCommand::SetPreview { shot: shot.clone() }]
-    } else {
-        Vec::new()
+/// The first click of a double click is a click too, so a double click
+/// arrives as a preview on one frame and a cut on the next, or, in a
+/// window that stood still meanwhile, as the cut alone. The cut names
+/// its shot, so it needs no staging before it, and it is one command:
+/// the engine may tick between two commands of one frame.
+pub fn click_commands(shot: &ShotId, click: Click) -> Vec<EngineCommand> {
+    match click {
+        Click::Nothing => Vec::new(),
+        Click::Stage => vec![EngineCommand::SetPreview { shot: shot.clone() }],
+        Click::Cut => vec![EngineCommand::CutTo { shot: shot.clone() }],
     }
 }
 
@@ -164,29 +168,40 @@ fn subject_of<'a>(snap: &'a EngineSnapshot, shot: &ShotView) -> Option<&'a Subje
 
 /// Draws the multiview filling the space left in `ui`; returns the commands
 /// the operator's clicks asked for, and notes in `asked` a menu's wish
-/// for the form that marks areas to ignore.
+/// for the form that marks areas to ignore. A click counts only for the
+/// shot that `places` has seen where its press landed: the caller has
+/// told `places` of this frame's presses ([`Places::button`]), and this
+/// tells it where each tile is drawn.
 pub fn show(
     ui: &mut Ui,
     snap: &EngineSnapshot,
     textures: &mut Textures,
     aspect: f32,
     asked: &mut Option<Ask>,
+    places: &mut Places,
 ) -> Vec<EngineCommand> {
     let mut commands = Vec::new();
+    let now = ui.input(|i| i.time);
     if snap.shots.is_empty() {
         ui.label("No shots yet: waiting for sources.");
+        places.drawn(now, Rect::NOTHING, Vec2::ZERO, Vec2::ZERO, Vec::new());
         return commands;
     }
     let scrollbar = ui.spacing().scroll.bar_width + 4.0;
     let area = ui.available_size() - vec2(scrollbar, 2.0 * TALLY_WIDTH);
     let g = grid(snap.shots.len(), area, aspect);
-    egui::ScrollArea::vertical()
+    // The longest that egui lets the two clicks of a double click be
+    // apart.
+    let double_click = ui.options(|o| o.input_options.max_double_click_delay);
+    let shown = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_viewport(ui, |ui, viewport| {
             // Room for the tally borders, drawn outside the tiles, so the
             // scroll area does not clip them.
             ui.add_space(TALLY_WIDTH);
             let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+            let scrolled = viewport.min.to_vec2();
+            let mut layout = Vec::with_capacity(snap.shots.len());
             for (i, shot) in snap.shots.iter().enumerate() {
                 let tile = g.tile_rect(rect.min, i);
                 let picture = g.picture_rect(tile);
@@ -196,18 +211,39 @@ pub fn show(
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tile_name(i, shot))
                 });
                 draw_tile(ui, shot, i, tile, picture, textures, response.hovered());
-                commands.extend(click_commands(
-                    &shot.id,
-                    response.clicked(),
-                    response.double_clicked(),
-                ));
+                let click = if response.clicked_by(PointerButton::Primary) {
+                    let follows = response.double_clicked() || response.triple_clicked();
+                    places.click(now, &shot.id, follows.then_some(double_click))
+                } else if response.clicked() {
+                    // Through the accessibility tree, or with Space or
+                    // Enter on a tile that has the focus.
+                    places.named();
+                    Click::Stage
+                } else {
+                    Click::Nothing
+                };
+                commands.extend(click_commands(&shot.id, click));
                 response.context_menu(|ui| match shot.kind {
                     CandidateKind::Subject => subject_menu(ui, snap, shot, &mut commands, asked),
                     CandidateKind::Wide => wide_menu(ui, shot, asked),
                 });
                 response.on_hover_text(shot_hover(snap, shot));
+                layout.push(Place {
+                    rect: tile.translate(scrolled),
+                    shot: shot.id.clone(),
+                });
             }
+            // Where a tile can be pressed: the list's room, without
+            // its scroll bar.
+            (ui.clip_rect(), scrolled, layout)
         });
+    let (view, scrolled, layout) = shown.inner;
+    // A list that has become shorter than it is scrolled is pulled back
+    // into view by egui as this frame ends: the tiles will stand lower
+    // on the next one, and nobody scrolled them there.
+    let room = (shown.content_size - shown.inner_rect.size()).max(Vec2::ZERO);
+    let pulled = scrolled - scrolled.min(room);
+    places.drawn(now, view, scrolled, pulled, layout);
     commands
 }
 
@@ -389,173 +425,4 @@ fn subject_menu(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::fixtures::snapshot;
-    use crate::ui::layout::MIN_TILE_WIDTH;
-
-    #[test]
-    fn program_tally_wins_over_preview() {
-        let both = Tally {
-            program: true,
-            preview: true,
-        };
-        assert_eq!(tally_color(both), Some(PROGRAM_RED));
-        let pvw = Tally {
-            program: false,
-            preview: true,
-        };
-        assert_eq!(tally_color(pvw), Some(PREVIEW_GREEN));
-        assert_eq!(tally_color(Tally::default()), None);
-    }
-
-    #[test]
-    fn clicks_preview_and_double_clicks_cut() {
-        let s = ShotId("cam/wide".into());
-        assert!(click_commands(&s, false, false).is_empty());
-        assert_eq!(
-            click_commands(&s, true, false),
-            [EngineCommand::SetPreview { shot: s.clone() }]
-        );
-        assert_eq!(
-            click_commands(&s, true, true),
-            [EngineCommand::CutTo { shot: s.clone() }]
-        );
-        assert_eq!(
-            click_commands(&s, false, true),
-            [EngineCommand::CutTo { shot: s.clone() }],
-            "the first click was missed"
-        );
-    }
-
-    #[test]
-    fn tile_names_say_what_the_picture_shows() {
-        let mut shot = crate::ui::fixtures::subject_shot(
-            "stage/1/medium",
-            ac_engine::ShotStatus::Tracking,
-            0.81,
-        );
-        assert_eq!(
-            tile_name(1, &shot),
-            "2 Person stage/1/medium · tracking · 81%"
-        );
-        shot.limited_by_zoom = true;
-        shot.tally = Tally {
-            program: true,
-            preview: true,
-        };
-        assert_eq!(
-            tile_name(8, &shot),
-            "9 Person stage/1/medium (limited) · on program · on preview · tracking · 81%"
-        );
-        shot.tally.program = false;
-        shot.status = ac_engine::ShotStatus::Unavailable;
-        assert_eq!(
-            tile_name(9, &shot),
-            "Person stage/1/medium (limited) · on preview · no signal",
-            "no shortcut past the ninth tile"
-        );
-    }
-
-    #[test]
-    fn wides_have_no_subject() {
-        let snap = snapshot();
-        assert!(subject_of(&snap, &snap.shots[0]).is_none());
-    }
-
-    #[test]
-    fn the_multiview_renders_headless() {
-        // A full egui frame without a window: layout, painting and the
-        // texture upload path all run.
-        let ctx = egui::Context::default();
-        let mut snap = snapshot();
-        snap.shots[0].thumbnail = Some(
-            ac_media::VideoFrame::new(
-                snap.sources[0].id.clone(),
-                0,
-                std::time::Duration::ZERO,
-                4,
-                2,
-                vec![0; 32].into(),
-            )
-            .unwrap(),
-        );
-        let mut textures = Textures::default();
-        let mut commands = Vec::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            commands = show(ui, &snap, &mut textures, 16.0 / 9.0, &mut None);
-        });
-        assert!(commands.is_empty());
-        assert_eq!(textures.len(), 1);
-    }
-
-    /// Every text the frame painted, with its on-screen rectangle and the
-    /// clip rectangle it was painted under.
-    fn painted_texts(out: &egui::FullOutput) -> Vec<(String, Rect, Rect)> {
-        out.shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Text(t) => Some((
-                    t.galley.text().to_string(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                    c.clip_rect,
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_limited_badge_is_whole_on_the_narrowest_tile() {
-        // Many shots with long names in a narrow window: tiles at their
-        // minimum width, captions clipped, the badge whole.
-        let mut snap = snapshot();
-        for i in 0..12 {
-            let mut s = crate::ui::fixtures::subject_shot(
-                &format!("stage/{i}/medium_close"),
-                ac_engine::ShotStatus::Tracking,
-                0.9,
-            );
-            s.name = format!("Speaker {i} Medium close with a long name");
-            s.limited_by_zoom = true;
-            snap.shots.push(s);
-        }
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 900.0))),
-            ..Default::default()
-        };
-        let mut textures = Textures::default();
-        let out = ctx.run_ui(input, |ui| {
-            show(ui, &snap, &mut textures, 16.0 / 9.0, &mut None);
-        });
-        let texts = painted_texts(&out);
-        // Tiles scrolled out of view are clipped away entirely, and the
-        // window's bottom edge may cut the last visible row: only badges
-        // above that edge count.
-        let badges: Vec<&(String, Rect, Rect)> = texts
-            .iter()
-            .filter(|(t, rect, clip)| {
-                t == LIMITED_BADGE && clip.is_positive() && rect.max.y <= 900.0
-            })
-            .collect();
-        assert!(!badges.is_empty());
-        for (_, rect, clip) in &badges {
-            assert!(clip.contains_rect(*rect), "{rect:?} clipped by {clip:?}");
-        }
-        assert!(
-            texts.iter().all(|(t, _, _)| !t.contains("(limited)")),
-            "the caption carries no mark that could be clipped"
-        );
-        // Whatever the name, the badge takes the same room, well inside the
-        // narrowest tile.
-        let size = badges[0].1.size() + Vec2::splat(2.0 * BADGE_PAD);
-        let picture = Rect::from_min_size(pos2(0.0, 0.0), vec2(MIN_TILE_WIDTH, 68.0));
-        let badge = badge_rect(picture, badges[0].1.size());
-        assert!(picture.contains_rect(badge), "{badge:?}");
-        assert!(
-            size.x + 2.0 * BADGE_MARGIN <= MIN_TILE_WIDTH / 2.0,
-            "{size:?}"
-        );
-    }
-}
+mod tests;

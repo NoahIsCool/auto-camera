@@ -224,6 +224,31 @@ five seconds of results, or of fast looks.
 | `Enter` | auto transition (during one, queue a take of the shot staged meanwhile); refused likewise |
 | `Esc` | leave a focused field or control, so the shortcuts work again |
 
+The tiles move when a subject comes or goes. A press that is made within
+a quarter of a second of such a move was aimed at what stood there before
+it, so it does nothing, and the status bar says "the shots had just moved,
+so that press did nothing: press again". That holds for a click or a
+double click where another shot has just taken the tile or the tile has
+just gone, for a number that has just passed to another shot, and for
+`Space`, `Enter`, CUT, AUTO or Accept right after such a press. A click
+is judged where and when its button goes down, and a click that follows
+another at once, as the second click of a double click does, goes with
+the one before it: after a press that did nothing, wait a moment and
+press again. A tile that is still under the pointer takes its click as
+ever, and so does everything once the tiles have stood for that quarter
+of a second. Scrolling the tiles yourself holds nothing back.
+
+The same holds where the room of the tiles has just changed (an alarm
+that comes up under them, or goes), and when the window stood still
+while you clicked: a click that it could not give to the tile it was
+made on stages nothing, and neither CUT, AUTO, Accept, `Space` nor
+`Enter` takes anything when it followed such a click before the window
+drew again. (A window that stood still can still hand such a click to
+another control that the pointer came to rest on, the T-bar among
+them.) `Space` after a click on a tile cuts that tile, however quickly
+the two follow each other. A button that is held for most of a second,
+or dragged, makes no click, on a tile as on any button.
+
 Shortcuts are paused while a field or control has the keyboard (a prompt or
 number being edited, or a control reached with `Tab`), and the status bar
 then says "shortcuts paused"; they are also ignored on key repeat and with

@@ -27,6 +27,16 @@ fn settle(app: &mut OperatorApp, ctx: &egui::Context) {
     }
 }
 
+/// Draws the frames that let the tiles of `app`'s window stand for a
+/// third of a second by egui's own count, a sixtieth a frame: a number
+/// key counts only for a tile that has been seen for a moment
+/// ([`crate::ui::places`]).
+fn stand(app: &mut OperatorApp, ctx: &egui::Context) {
+    for _ in 0..20 {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.frame(ui));
+    }
+}
+
 /// A one-source synthetic studio at 160x90 with the monitors off.
 fn small_studio() -> StudioConfig {
     let mut config = StudioConfig::with_source(
@@ -80,6 +90,7 @@ fn frames_draw_and_shortcuts_reach_the_engine() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     };
+    stand(&mut app, &ctx);
     let input = egui::RawInput {
         events: vec![key(egui::Key::Num1)],
         ..egui::RawInput::default()
@@ -234,7 +245,7 @@ fn a_frame_drawn_before_the_engine_applies_a_key_still_cuts_the_staged_shot() {
         })
         .unwrap();
     let ctx = egui::Context::default();
-    frame_with(&mut app, &ctx, &[]);
+    stand(&mut app, &ctx);
     // Key 2 stages "b", and the next frame is drawn at once, almost
     // always from a snapshot older than the staging: the engine applies
     // commands only on its next tick.
@@ -285,7 +296,7 @@ fn a_staging_no_snapshot_shows_is_seen_until_the_engine_has_answered() {
         })
         .expect("a third wide");
     let digits = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3];
-    frame_with(&mut app, &ctx, &[]);
+    stand(&mut app, &ctx);
     frame_with(&mut app, &ctx, &[digits[mine]]);
     settle(&mut app, &ctx);
     // Once the engine has answered and a later snapshot is drawn, the
