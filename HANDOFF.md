@@ -5,6 +5,92 @@ and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
+## The side panel keeps its controls and its width, 2027-01-02
+
+Two faults of the operator window's side panel, both found by looking at a
+real window (`tests/x11_window.rs` and a virtual display), neither by a
+headless test.
+
+The output's Start and Stop were the last card of a column that scrolls.
+With four subjects listed they were under the fold of the window as it opens
+(1440 by 900), and they moved 30 points whenever a subject came or went. The
+output's controls (`ui/output.rs` `controls`: the two destinations, Start or
+Stop with the state, the note of a finish and the files of a show that
+stopped by itself) are now the panel's foot (`ui/console/side.rs`): always
+drawn, whole, in one place, with the column scrolling above. The foot is as
+high as what it holds, takes 0.6 of the panel at most and scrolls within
+itself past that. Its height follows its content a frame late (a panel is
+placed before it is drawn), so the frame on which a show ends scrolls the
+last lines out and the next shows them. What the engine says of the output
+beyond that (`statistics`) ends the column under a heading of its own, only
+while there is some. The form for a new query folds under "Add a query",
+open by default only in a studio with no query: that gives the subjects its
+170 points.
+
+The panel was as wide as its longest line. An egui panel is as wide as its
+contents were on the frame before: what does not wrap widens it, and
+contents that fill their panel, as these do, then keep it that wide. A
+query's row, a subject's row (a grid) and the held preview's row did not
+wrap. With the prompt "speaker upper body" the panel of a real window was
+570 points wide for 360 and took the monitors' room; an "on air" mark on a
+subject with a longer name did the same by fewer points. Now a query's name,
+caption and feedback stand beside its remove button and wrap there
+(`ui/panels.rs` `query`), and a subject's row (`ui/subjects.rs`) is two
+parts: Pin and Hide at the card's right edge on the first line, each as wide
+as the longer of its two labels, so no row and no press moves a button; and
+the name, the state and the mark wrapping piece by piece in what the buttons
+leave. While every row has room on one line the names share a column, as the
+grid gave them. (With two cameras the rows have no such room in the panel as
+it opens: "balcony · speaker #1" has its state under its name.) What each
+camera found for a query is a line of its own under the name
+(`panels::found`); the lines of several cameras ran on as one paragraph.
+
+Text that wrapped could still be wider than its room, by up to nine tenths
+of a point, and the panel grew by that. egui rounds the width that text
+wraps at to a whole point, up as readily as down, and allows a row half a
+point more; a label that flows through a wrapping row takes each row as it
+came out. So a card's contents have the whole points of its width
+(`theme::whole`; a panel's width has half points on a display of two pixels
+a point), and a row of flowing text keeps two points free at its end
+(`theme::flowing`, `FLOW_RESERVE`). `theme::line_height` is the height of a
+line as a label lays it out, in whole pixels, which the font's own height is
+not. The fields of the output's and of the new query's form take all that
+their cell has and so end at the card's right edge; they ended 17 points
+short of it, by an estimate of their labels' width.
+
+The headless window tests had not seen the wide panel because their
+fixture's prompt is "speaker upper body": every test window had a side panel
+620 points wide, in a 1100 wide window too. They run on a 360 wide one now.
+Two things about test windows cost time here. A harness draws one frame as
+it is built, and the console installs the app's look on its first frame
+(`theme::ensure`), so that frame is in egui's own style and every later one
+in the app's. And a panel shows what its contents did one frame late,
+without asking for that frame: a test that draws once and reads the panel's
+width reads the frame before. So the cards are tested in a window without an
+egui panel (`fixtures::side`), whose `panel` is the width that the card took
+on the frame just drawn; `draw_at` fails when that is not the width given.
+Each card is swept over 481 widths (300 to 420 points in quarters), the
+queries' card also with half a point more between its button and its text,
+and `console/tests/side_panel.rs` drags the panel's edge at two pixels a
+point and sees the panel stay where it was put.
+
+Tests: `ui/output/tests.rs`, `ui/subjects/tests.rs`, `ui/panels/tests.rs`,
+`ui/console/tests/side_panel.rs`, `console/tests/in_sight.rs` and three in
+`ui/theme.rs`; the app's own tests are now 723. Faults planted one at a
+time in the six files: 153, and each fails a test. The first run of them
+caught 130. Of the 23 others, 17 were gaps in the tests (most in the
+output's controls and statistics, whose tests had been rewritten with the
+move), four showed code that nothing needed (taken out) and two change
+nothing that can be seen: the remove button's row aligned to its top or to
+its middle (egui places the button before the text makes the row higher),
+and a subject's button as wide as its second label alone (in the app's font
+"Unpin" and "Show" are the longer ones). The list is `mutS-run.py` in the
+handover folder.
+
+Known and left: an alarm over the status bar lifts the foot by its own
+height (38 points a row; the monitors re-flow the same way), and Tab reaches
+the foot's fields before the column's (the foot is drawn first).
+
 ## The meter test on a machine that stalls, 2027-01-02
 
 GitHub's macOS test job failed once on pull request 80, in a test that the

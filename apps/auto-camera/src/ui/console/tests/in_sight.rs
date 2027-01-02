@@ -49,6 +49,17 @@ fn fold(h: &Harness<'_, Window>) -> f32 {
     alarm.top()
 }
 
+/// The top of the side panel's foot in `h`: it ends at the [`fold`] and
+/// takes its share of the panel between the header and there, which in
+/// the windows of these tests is less than its content is high.
+fn foot_top(h: &Harness<'_, Window>) -> f32 {
+    let fold = fold(h);
+    let header = h.get_by_label(header::SOURCES).rect();
+    // The header's frame ends a few points under its buttons.
+    let panel = fold - header.bottom();
+    fold - panel * super::super::side::FOOT_SHARE
+}
+
 #[test]
 fn a_window_that_shows_all_of_the_output_panel_has_the_end_in_sight() {
     let mut h = sized(ended(), vec2(1440.0, 1200.0));
@@ -65,11 +76,32 @@ fn a_window_that_shows_all_of_the_output_panel_has_the_end_in_sight() {
 }
 
 #[test]
-fn words_that_the_side_panel_cuts_off_are_not_in_sight() {
-    // The window as it opens shows the status line of this end, and
-    // not the last of its files: the side panel scrolls.
+fn the_window_as_it_opens_has_the_end_in_sight() {
+    // The controls are the side panel's foot, which is as high as what
+    // the output left: the state, the note and both files show.
     let mut h = window(ended());
     h.run();
+    let fold = fold(&h);
+    let (first, last) = (status(&h), h.get_by_label_contains(LAST).rect());
+    assert!(
+        first.top() > 0.0 && last.bottom() <= fold,
+        "{first:?}, {last:?}"
+    );
+    assert!(h.state().console.end_in_sight());
+    // The smallest window the app opens shows them too.
+    let h = sized(ended(), crate::ui::MIN_SIZE.into());
+    let last = h.get_by_label_contains(LAST).rect();
+    assert!(last.bottom() <= self::fold(&h), "{last:?}");
+    assert!(h.state().console.end_in_sight());
+}
+
+#[test]
+fn words_that_the_foot_scrolls_out_are_not_in_sight() {
+    // A window lower than the app lets its own be: the foot's share of
+    // the side panel is less than its controls and these words are
+    // tall, so the foot scrolls within itself. It shows the status line
+    // of this end, and not the last of its files.
+    let mut h = sized(ended(), vec2(1100.0, 420.0));
     let fold = fold(&h);
     let (first, last) = (status(&h), h.get_by_label_contains(LAST).rect());
     assert!(first.bottom() <= fold, "{first:?} above {fold}");
@@ -80,31 +112,25 @@ fn words_that_the_side_panel_cuts_off_are_not_in_sight() {
     h.run();
     let (first, last) = (status(&h), h.get_by_label_contains(LAST).rect());
     assert!(last.bottom() <= fold, "{last:?} above {fold}");
-    assert!(first.top() >= 0.0, "{first:?}");
+    let roof = foot_top(&h);
+    assert!(first.top() >= roof, "{first:?} under {roof}");
     assert!(h.state().console.end_in_sight());
-    // Scrolled back to the top of the panel, it is not again.
-    h.get_by_label("DIRECTOR").scroll_to_me();
+    // Scrolled back to the top of the foot, it is not again.
+    h.get_by_label("OUTPUT").scroll_to_me();
     h.run();
     assert!(!h.state().console.end_in_sight());
-    // In a window so low that the Output panel begins under the fold,
-    // nothing of it is.
-    let mut h = sized(ended(), vec2(1100.0, 420.0));
-    let top = status(&h).top();
-    assert!(top > self::fold(&h), "{top}");
+    // And in a window whose foot is lower than those words are tall,
+    // the first of them is cut off above when the last shows: never
+    // all of it.
+    let mut h = sized(ended(), vec2(1100.0, 260.0));
     assert!(!h.state().console.end_in_sight());
-    h.get_by_label_contains(LAST).scroll_to_me();
-    h.run();
-    assert!(h.state().console.end_in_sight());
-    // And in one lower than those words are tall, the first of them is
-    // cut off above when the last shows: never all of it.
-    let mut h = sized(ended(), vec2(1100.0, 200.0));
     h.get_by_label_contains(LAST).scroll_to_me();
     h.run();
     let (first, last) = (status(&h), h.get_by_label_contains(LAST).rect());
     let fold = self::fold(&h);
     assert!(last.bottom() <= fold, "{last:?} above {fold}");
-    let roof = h.get_by_label(header::SOURCES).rect().bottom();
-    assert!(first.top() < roof, "{first:?} under the header, {roof}");
+    let roof = foot_top(&h);
+    assert!(first.top() < roof, "{first:?} under the foot's top, {roof}");
     assert!(!h.state().console.end_in_sight());
 }
 

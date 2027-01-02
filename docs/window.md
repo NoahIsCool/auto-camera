@@ -98,19 +98,29 @@ while the subject is leaving the picture, 0% while the tracker is unsure
 where the subject is).
 On the right: the director (mode Off/Suggest/Auto, profile Talk/Music, the
 current suggestion and why, Accept and Skip, and Release while a shot you
-staged holds preview), the prompts (add a prompt with its
-framings, remove one), the subjects (pin, hide or show them) and the
-output (RTMP URL,
-recording path, start/stop, encoder statistics and, while it streams, the
-stream's connection: "stream connected · 3980 kbit/s", or in amber "stream
-reconnecting (attempt 2) · 1 outage" after the ingest went away). Under the prompt a live
+staged holds preview), the prompts (remove one, or unfold **Add a query**
+for a new one with its framings; it is unfolded already in a studio
+that has none), the subjects (pin, hide or show them) and, once the
+output has been started, its statistics (where it goes, frames, the
+encoder's numbers and, while it streams, the stream's connection:
+"stream connected · 3980 kbit/s", or in amber "stream reconnecting
+(attempt 2) · 1 outage" after the ingest went away). These scroll when
+the window is too low for them. The output itself does not: its RTMP
+URL, recording path, Start or Stop and its state stand at the foot of
+the panel, always in sight and always in the same place, however many
+subjects are listed above. The panel is as wide as you drag its edge
+(360 points as the window opens, 300 at its narrowest) and no card
+makes it wider: a long prompt reads on under its name, and a subject
+whose row has no room puts its state under its name, while its Pin and
+Hide buttons keep their place at the panel's right edge. Under the
+prompt a live
 line says how it reads, for example "Detector sees: a person speaking ·
 Framing: Medium, Medium close (person)", and the framing checkboxes follow
 the prompt's shot words until you tick one yourself (see
 [Prompts](prompts.md)). Under each live query, a line says what the newest
 detector pass found for it ("3 matches · best 0.71", or "no matches" in
-amber, per source when there are several), so a prompt the detector does
-not understand shows up at once. Boxes in a part of the picture that the
+amber; with several cameras, a line for each, named after it), so a
+prompt the detector does not understand shows up at once. Boxes in a part of the picture that the
 camera leaves out are named apart ("· 2 in an ignored area", see
 [Areas to ignore](#areas-to-ignore)). A tile whose preset's zoom ceiling keeps it looser
 than its size carries an amber LIMITED badge in the corner of its picture,
@@ -274,9 +284,10 @@ nothing was in it after all).
 
 A window that is closed during a show says how the output ended once the
 engine has finished it, unless the Output panel had already shown just
-that for five seconds, all of it in sight (the side panel scrolls, and
-can cut a list of files off) and with Auto Camera's window the one in
-front. After a clean finish it goes at once. After anything else (an
+that for five seconds, all of it in sight (it is at the foot of the side
+panel, where only a long list of files can be cut off) and with Auto
+Camera's window the one in front. After a clean finish it goes at once.
+After anything else (an
 output that failed, a finish with a note, a show in several files, a
 file that needs a look) it stays up on a card, "How the output ended",
 with the state, the note and the files as the Output panel gives them,

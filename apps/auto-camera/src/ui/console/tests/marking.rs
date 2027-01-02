@@ -109,12 +109,17 @@ fn the_button_says_how_many_areas_are_in_use() {
 
 #[test]
 fn the_button_costs_the_side_panel_no_height() {
-    // The Output card ends the side panel, and its Start is to stay in
-    // sight. So the button stands on the row of the Subjects heading,
-    // with the count before it, and everything below stands where it
-    // stands without them.
-    let output = |h: &Harness<'_, Window>| h.get_by_label("OUTPUT").rect().top();
+    // The side panel's column has no height to spare for a row that a
+    // show rarely needs. So the button stands on the row of the
+    // Subjects heading, with the count before it, and what follows the
+    // subjects (the output's statistics) stands where it stands without
+    // them.
+    let output = |h: &Harness<'_, Window>| {
+        let heading = crate::ui::output::STATISTICS.to_uppercase();
+        h.get_by_label(&heading).rect().top()
+    };
     let mut h = window(two_cameras());
+    h.state_mut().snap.output.state = OutputState::Running;
     h.state_mut().snap.sources[0].ignore = vec![Rect::new(0.0, 0.8, 1.0, 0.2)];
     h.run();
     let (heading, count, button) = (

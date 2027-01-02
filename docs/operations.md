@@ -100,7 +100,8 @@ paced audio the encoder gets is also metered after ITU-R BS.1770-4 and
 EBU R 128 (`crates/ac-audio`): momentary (400 ms) and short-term (3 s)
 loudness, integrated loudness over the session (gated at −70 LUFS and
 10 LU below the programme, so silence and pauses do not count), and the
-session's sample and 4× oversampled true peak. The output panel shows
+session's sample and 4× oversampled true peak. The output's statistics
+in the side panel show
 momentary and short-term as bars, integrated loudness and the true peak as
 numbers (amber above −1 dBTP), and "—" where there is no reading yet or
 the program is silent. It reads what goes out, so a muted program (the

@@ -290,7 +290,31 @@ pub fn section_with<R>(
     beside: impl FnOnce(&mut egui::Ui),
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let inner = egui::Frame::new()
+    let inner = titled(ui, title, beside, add);
+    let rect = ui.max_rect();
+    let y = ui.cursor().top();
+    ui.painter()
+        .hline(rect.x_range(), y, Stroke::new(1.0, BORDER));
+    inner
+}
+
+/// A [`section`] for the foot of a panel: no hairline under it, where
+/// the panel ends. The line over it, which parts it from what scrolls
+/// above, is its own panel's to draw.
+pub fn foot<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    titled(ui, title, |_| {}, add)
+}
+
+/// The margins, heading row and contents of a [`section_with`]. The
+/// contents have the whole points of the card's width ([`whole`]), so
+/// that what wraps in them is not wider than the card.
+fn titled<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    beside: impl FnOnce(&mut egui::Ui),
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Frame::new()
         .inner_margin(Margin {
             left: 14,
             right: 14,
@@ -309,14 +333,56 @@ pub fn section_with<R>(
             let from_right = egui::Layout::right_to_left(egui::Align::Center);
             beside(&mut ui.new_child(egui::UiBuilder::new().max_rect(room).layout(from_right)));
             ui.add_space(4.0);
-            add(ui)
+            ui.scope(|ui| {
+                ui.set_max_width(whole(ui.available_width()));
+                add(ui)
+            })
+            .inner
         })
-        .inner;
-    let rect = ui.max_rect();
-    let y = ui.cursor().top();
-    ui.painter()
-        .hline(rect.x_range(), y, Stroke::new(1.0, BORDER));
-    inner
+        .inner
+}
+
+/// The most of `width` that text can be given to wrap in, in points: the
+/// whole points of it. egui's text layout rounds the width it wraps at
+/// to a whole point, up as readily as down, so a label in a room with
+/// half a point over is laid out for the next whole one and is wider
+/// than its room by that half. (A panel's width has such halves on a
+/// display of two pixels a point.)
+pub fn whole(width: f32) -> f32 {
+    width.floor()
+}
+
+/// The height of a line of text of `style` as a label lays it out: the
+/// font's row height rounded to whole pixels, which is what the text
+/// layout makes every row, on egui's grid of sizes as a label's is.
+/// [`egui::Ui::text_style_height`] is the height before that rounding, a
+/// fraction of a point off, so a layout that puts lines on the middle of
+/// something takes this one.
+pub fn line_height(ui: &egui::Ui, style: &TextStyle) -> f32 {
+    use egui::emath::GuiRounding as _;
+    ui.text_style_height(style)
+        .round_to_pixels(ui.pixels_per_point())
+        .round_ui()
+}
+
+/// The room that a row of flowing text keeps free at its right end, in
+/// points. egui's text layout lets a row of text run past the width it
+/// wraps at: by the half point it allows itself, and by the rounding of
+/// glyphs to pixels and of the width itself to a whole point (nine tenths
+/// of a point were seen). A label that flows through a wrapping row takes
+/// each row as it came out, so without the reserve such a row is wider
+/// than its card by that much, and a panel grows to hold what is wider.
+pub const FLOW_RESERVE: f32 = 2.0;
+
+/// A row that wraps, for what reads on: widgets from left to right, and
+/// labels that break where the row ends and go on in the next, as
+/// [`egui::Ui::horizontal_wrapped`] lays them out, in the room that `ui`
+/// has less [`FLOW_RESERVE`]. So nothing in it is drawn past that room.
+pub fn flowing<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let width = (ui.available_width() - FLOW_RESERVE).max(0.0);
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+    ui.allocate_ui_with_layout(size, layout, add).inner
 }
 
 /// A button for a section's primary action, filled with the accent.
@@ -348,97 +414,4 @@ fn luminance(c: Color32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every surface text can sit on.
-    const SURFACES: [Color32; 6] = [
-        BACKGROUND,
-        PANEL,
-        SURFACE,
-        SURFACE_HOVER,
-        SURFACE_ACTIVE,
-        WELL,
-    ];
-
-    #[test]
-    fn contrast_follows_wcag() {
-        assert!((contrast(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.01);
-        assert!((contrast(TEXT, TEXT) - 1.0).abs() < 1e-6);
-        assert_eq!(contrast(TEXT, PANEL), contrast(PANEL, TEXT), "symmetric");
-    }
-
-    #[test]
-    fn text_reads_on_every_surface() {
-        for surface in SURFACES {
-            assert!(contrast(TEXT, surface) >= 7.0, "{surface:?}");
-            assert!(contrast(TEXT_STRONG, surface) >= 7.0, "{surface:?}");
-            assert!(contrast(TEXT_WEAK, surface) >= 4.5, "{surface:?}");
-            // Warnings and alarms are text too.
-            assert!(contrast(AMBER, surface) >= 4.5, "{surface:?}");
-            assert!(contrast(RED_TEXT, surface) >= 4.5, "{surface:?}");
-        }
-    }
-
-    #[test]
-    fn text_reads_on_every_signal_colour() {
-        for fill in [PROGRAM_RED, PREVIEW_GREEN, AMBER, ACCENT] {
-            let ratio = contrast(text_on(fill), fill);
-            assert!(ratio >= 4.5, "{fill:?}: {ratio}");
-        }
-        assert_eq!(text_on(PREVIEW_GREEN), ON_LIGHT);
-        assert_eq!(text_on(PROGRAM_RED), ON_DARK);
-    }
-
-    #[test]
-    fn the_tallies_stand_out_from_the_background() {
-        // Tally borders are thin lines: WCAG's 3:1 for graphics.
-        for tally in [PROGRAM_RED, PREVIEW_GREEN, AMBER] {
-            assert!(contrast(tally, BACKGROUND) >= 3.0, "{tally:?}");
-        }
-    }
-
-    #[test]
-    fn inter_is_the_face_and_falls_back_to_egui_fonts() {
-        let fonts = fonts();
-        let body = &fonts.families[&FontFamily::Proportional];
-        assert_eq!(body[0], "inter");
-        assert!(body.len() > 1, "egui's fonts cover what Inter lacks");
-        let semibold = &fonts.families[&FontFamily::Name(SEMIBOLD.into())];
-        assert_eq!(semibold[0], "inter-semibold");
-        assert_eq!(&semibold[1..], &body[1..]);
-    }
-
-    #[test]
-    fn ensure_installs_the_look_once_and_semibold_waits_for_it() {
-        let ctx = egui::Context::default();
-        let mut live = Vec::new();
-        for _ in 0..3 {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                live.push(ensure(ui.ctx()));
-                // Never panics, whether the face is live yet or not.
-                ui.label(semibold(ui, "AUTO", KEY));
-            });
-        }
-        assert_eq!(live, [false, true, true]);
-        assert_eq!(ctx.theme(), Theme::Dark);
-    }
-
-    #[test]
-    fn apply_pins_the_dark_theme_and_the_type_scale() {
-        let ctx = egui::Context::default();
-        ctx.set_theme(Theme::Light);
-        apply(&ctx);
-        assert_eq!(ctx.theme(), Theme::Dark);
-        let style = ctx.style_of(Theme::Dark);
-        assert_eq!(style.text_styles[&TextStyle::Body].size, BODY);
-        assert_eq!(style.visuals.panel_fill, PANEL);
-        assert_eq!(style.visuals.selection.bg_fill, ACCENT);
-        assert!(style.visuals.dark_mode);
-        // The fonts load: a frame lays text out in them.
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.label(semibold(ui, "CUT", KEY));
-            ui.label(caps(ui, "Director"));
-        });
-    }
-}
+mod tests;

@@ -1,29 +1,38 @@
-//! The side panels (director, queries and subjects, output) and the status
-//! bar.
+//! The director's and the queries' cards of the side panel, and the
+//! status bar. The subjects' card is [`super::subjects`], and the
+//! output's controls and statistics are [`super::output`].
 //!
 //! Each panel draws from the snapshot and returns the [`EngineCommand`]s
 //! the operator asked for; none of them talks to the engine. The only state
 //! they own is what the operator is typing ([`QueryForm`], in
-//! [`query_form`], and [`OutputForm`], in
-//! [`output_form`](super::output_form)), and the forms validate themselves
-//! into commands without a window, so the rules (a query needs a name, a
-//! prompt with something to frame and at least one framing; an output needs
-//! a destination) are tested directly. The output panel's Stop button goes
-//! through the [`CloseGuard`], which asks before a live output is stopped.
+//! [`query_form`]), and the form validates itself into a command without a
+//! window, so its rules (a query needs a name, a prompt with something to
+//! frame and at least one framing) are tested directly.
+//!
+//! The form for a new query folds away under its own line ([`ADD`]): a
+//! show adds a query now and then, and reads the subjects under the
+//! queries all the time, so the form does not take their room unasked. It
+//! is open as the window opens on a studio with no query, where it is all
+//! the panel has to offer; from then on it is as the operator left it.
+//!
+//! Invariant: no card is wider than the room it is given, whatever it
+//! has to say. The side panel would grow to hold a line that does not
+//! wrap, and stay that wide (see [`super::console`]), and a prompt as
+//! plain as "speaker upper body" makes such a line of its query. So what
+//! a query says wraps beside its remove button, what each camera found
+//! for it is a line of its own that wraps by itself, and a held
+//! preview's line wraps before its Release button.
 
-use ac_core::{ShotId, TrackState};
+use ac_core::ShotId;
 use ac_director::{ContentProfile, DirectorMode};
-use ac_engine::{EngineCommand, EngineSnapshot, OutputState, PromptReader};
-use eframe::egui::{self, Color32, RichText, Ui};
+use ac_engine::{EngineCommand, EngineSnapshot, PromptReader, QueryView};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
 
-use super::close_guard::{self, CloseGuard};
 use super::keys;
-use super::output_form::OutputForm;
 use super::query_form::{self, QueryForm};
 use super::text::{
-    Tone, destinations, drift_line, drift_notice, dropped_line, encoder_lines, match_lines,
-    output_status, percent, query_hover, query_line, shot_name, source_hover, source_line,
-    source_tone, stream_status, timing_line,
+    Tone, dropped_line, match_lines, query_hover, query_line, shot_name, source_hover, source_line,
+    source_tone, timing_line,
 };
 use super::theme;
 
@@ -38,13 +47,6 @@ fn status_dot(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 3.5, color);
 }
-
-/// Room a form's field labels take, which its fields leave them.
-pub const FIELD_LABEL: f32 = 72.0;
-
-/// Indent of a query's feedback line, under its name (past the remove
-/// button).
-const FEEDBACK_INDENT: f32 = 24.0;
 
 /// The director panel: mode, profile, the suggestion with Accept and Skip,
 /// and the operator's hold on preview with Release. Accept and Skip name
@@ -147,7 +149,8 @@ pub fn director(ui: &mut Ui, snap: &EngineSnapshot, seen: Option<&ShotId>) -> Ve
         .as_ref()
         .filter(|_| d.mode != DirectorMode::Off)
     {
-        ui.horizontal(|ui| {
+        // Wrapped: a shot's name is as long as its query's.
+        theme::flowing(ui, |ui| {
             ui.label(
                 RichText::new(format!("Preview held: {}", shot_name(snap, Some(held))))
                     .color(theme::AMBER),
@@ -222,7 +225,8 @@ pub fn no_detector(snap: &EngineSnapshot) -> bool {
 
 /// The queries panel: [`NO_DETECTOR`] while the studio runs none, the live
 /// queries with what the newest detector pass found for each, and the add
-/// form (its prompt read with `prompts`, the engine's reader).
+/// form (its prompt read with `prompts`, the engine's reader), which folds
+/// under [`ADD`] (see the module docs).
 pub fn queries(
     ui: &mut Ui,
     snap: &EngineSnapshot,
@@ -238,249 +242,95 @@ pub fn queries(
         ui.label(RichText::new(NO_QUERIES).weak());
     }
     for q in &snap.queries {
-        ui.horizontal(|ui| {
-            if ui
-                .small_button(REMOVE)
-                .on_hover_text(format!("Remove {}", q.name))
-                .clicked()
-            {
-                commands.push(EngineCommand::RemoveQuery {
-                    query: q.id.clone(),
-                });
-            }
-            ui.label(RichText::new(&q.name).strong().color(theme::TEXT_STRONG));
-            ui.label(RichText::new(query_line(q)).weak())
-                .on_hover_text(query_hover(q));
-        });
-        // Prompt feedback (spec M2): what the newest pass found.
-        let lines = match_lines(snap, q);
-        if !lines.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(FEEDBACK_INDENT);
-                for (text, tone, hover) in lines {
-                    let text = match tone {
-                        Tone::Plain => RichText::new(text),
-                        Tone::Warning => RichText::new(text).color(AMBER),
-                        Tone::Weak => RichText::new(text).weak(),
-                    };
-                    let label = ui.label(text.size(theme::SMALL));
-                    if !hover.is_empty() {
-                        label.on_hover_text(hover);
-                    }
-                }
+        if query(ui, snap, q) {
+            commands.push(EngineCommand::RemoveQuery {
+                query: q.id.clone(),
             });
         }
     }
     ui.add_space(4.0);
     ui.separator();
-    ui.label(RichText::new("Add a query").weak());
-    commands.extend(query_form::show(ui, form, prompts));
+    let fold = egui::CollapsingHeader::new(RichText::new(ADD).weak())
+        .id_salt("add-query")
+        .default_open(snap.queries.is_empty())
+        .show_unindented(ui, |ui| query_form::show(ui, form, prompts));
+    commands.extend(fold.body_returned.into_iter().flatten());
     commands
 }
+
+/// Draws query `q` of `snap`: its remove button, and beside it its name,
+/// its caption ([`query_line`]) and what the newest detector pass found
+/// for it ([`found`], spec M2). All that is said stands beside the button
+/// and wraps there, so a long prompt reads on under the name and never
+/// widens the card. Returns whether the button was pressed.
+fn query(ui: &mut Ui, snap: &EngineSnapshot, q: &QueryView) -> bool {
+    let mut remove = false;
+    let height = ui.spacing().interact_size.y;
+    ui.horizontal_top(|ui| {
+        // The button on the middle of the first line of what is said.
+        let slot = egui::vec2(ui.spacing().interact_size.x, height);
+        let on_the_line = Layout::left_to_right(Align::Center);
+        ui.allocate_ui_with_layout(slot, on_the_line, |ui| {
+            remove = ui
+                .small_button(REMOVE)
+                .on_hover_text(format!("Remove {}", q.name))
+                .clicked();
+        });
+        ui.vertical(|ui| {
+            // What is left beside the button is no whole number of points.
+            ui.set_max_width(theme::whole(ui.available_width()));
+            theme::flowing(ui, |ui| {
+                ui.label(RichText::new(&q.name).strong().color(theme::TEXT_STRONG));
+                ui.label(RichText::new(query_line(q)).weak())
+                    .on_hover_text(query_hover(q));
+            });
+            found(ui, match_lines(snap, q));
+        });
+    });
+    remove
+}
+
+/// The room between two cameras' lines of what was found for one query,
+/// in points: less than between two queries.
+const LINE_GAP: f32 = 2.0;
+
+/// What the newest detector pass found for a query ([`match_lines`]): a
+/// line for each camera, one under the other, each wrapping by itself, so
+/// that what one camera found is never read as another's. With one line
+/// on one row, the room it takes is a row of the card's, with the line on
+/// its middle; nothing for no line.
+fn found(ui: &mut Ui, lines: Vec<(String, Tone, String)>) {
+    if lines.is_empty() {
+        return;
+    }
+    let text = theme::line_height(ui, &egui::TextStyle::Small);
+    let around = ((ui.spacing().interact_size.y - text) / 2.0).max(0.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = LINE_GAP;
+        ui.add_space(around);
+        for (text, tone, hover) in lines {
+            let text = match tone {
+                Tone::Plain => RichText::new(text),
+                Tone::Warning => RichText::new(text).color(AMBER),
+                Tone::Weak => RichText::new(text).weak(),
+            };
+            let label = ui.label(text.size(theme::SMALL));
+            if !hover.is_empty() {
+                label.on_hover_text(hover);
+            }
+        }
+        // As much under the last line as over the first: the gap that
+        // follows a line is part of it.
+        ui.add_space((around - LINE_GAP).max(0.0));
+    });
+}
+
+/// The line that the form for a new query folds under.
+pub const ADD: &str = "Add a query";
 
 /// The remove button's text: a multiplication sign, which the default font
 /// has (it has no "✕").
 const REMOVE: &str = "×";
-
-/// The subjects panel: every subject with its tracking state, and Pin and
-/// Hide.
-pub fn subjects(ui: &mut Ui, snap: &EngineSnapshot) -> Vec<EngineCommand> {
-    let mut commands = Vec::new();
-    if snap.subjects.is_empty() {
-        ui.label(RichText::new("No subjects found yet.").weak());
-        return commands;
-    }
-    egui::Grid::new("subjects")
-        .num_columns(4)
-        .spacing([10.0, 4.0])
-        .striped(false)
-        .show(ui, |ui| {
-            for s in &snap.subjects {
-                let mut name = format!("{} #{}", s.query.0, s.id.0);
-                if snap.sources.len() > 1 {
-                    name = format!("{} · {name}", s.source.0);
-                }
-                ui.label(RichText::new(name).color(theme::TEXT_STRONG));
-                let state = match s.state {
-                    TrackState::Tracking => {
-                        RichText::new(format!("tracking {}", percent(f64::from(s.confidence))))
-                            .weak()
-                    }
-                    TrackState::Lost => RichText::new("lost").color(AMBER),
-                };
-                ui.horizontal(|ui| {
-                    ui.label(state);
-                    if s.protected {
-                        ui.label(
-                            RichText::new("on air")
-                                .size(theme::SMALL)
-                                .strong()
-                                .color(theme::RED_TEXT),
-                        );
-                    }
-                });
-                let pin = if s.pinned { "Unpin" } else { "Pin" };
-                if ui.small_button(pin).clicked() {
-                    commands.push(EngineCommand::Pin {
-                        source: s.source.clone(),
-                        subject: s.id,
-                        pinned: !s.pinned,
-                    });
-                }
-                let hide = if s.hidden { "Show" } else { "Hide" };
-                if ui.small_button(hide).clicked() {
-                    commands.push(EngineCommand::Hide {
-                        source: s.source.clone(),
-                        subject: s.id,
-                        hidden: !s.hidden,
-                    });
-                }
-                ui.end_row();
-            }
-        });
-    commands
-}
-
-/// Whether all that `ui` drew from `top` down to where it stands is in
-/// sight: none of it is scrolled out of the panel that clips `ui`.
-fn in_sight(ui: &Ui, top: f32) -> bool {
-    let clip = ui.clip_rect();
-    clip.top() <= top && ui.min_rect().bottom() <= clip.bottom()
-}
-
-/// The output panel: destinations, start/stop, encoder statistics and the
-/// program's sound (`super::sound`). Stop asks `guard` first while the
-/// output is live. Returns the commands asked for, and whether what the
-/// panel says of how the output ended (its state, the note of the finish
-/// and the files) was drawn in sight, all of it: a window that goes
-/// later reads that to know whether its operator can have read those
-/// words ([`super::farewell`]).
-pub fn output(
-    ui: &mut Ui,
-    snap: &EngineSnapshot,
-    form: &mut OutputForm,
-    guard: &mut CloseGuard,
-) -> (Vec<EngineCommand>, bool) {
-    let mut commands = Vec::new();
-    let out = &snap.output;
-    // An output that died and waits for its automatic restart is not idle:
-    // the session goes on, and Stop is how the operator ends it.
-    let waiting = close_guard::restart_pending(out);
-    let idle = !waiting
-        && matches!(
-            out.state,
-            OutputState::Idle | OutputState::Finished | OutputState::Failed(_)
-        );
-    // The fields fill the card past their labels.
-    let width = (ui.available_width() - FIELD_LABEL).max(120.0);
-    ui.add_enabled_ui(idle, |ui| {
-        egui::Grid::new("output-form")
-            .num_columns(2)
-            .spacing([10.0, 6.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new("Stream").weak());
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.rtmp_url)
-                        .password(true)
-                        .hint_text("rtmp://ingest/app/stream-key")
-                        .desired_width(width),
-                );
-                ui.end_row();
-                ui.label(RichText::new("Record").weak());
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.record_path)
-                        .hint_text("~/Movies/show.mp4")
-                        .desired_width(width),
-                );
-                ui.end_row();
-            });
-    });
-    // Wrapped: the state of an output that failed carries the reason, which
-    // can be several lines of ffmpeg's.
-    let top = ui.cursor().top();
-    ui.horizontal_wrapped(|ui| {
-        if idle {
-            let ready = form.command();
-            let button = if ready.is_ok() {
-                egui::Button::new(
-                    theme::semibold(ui, "Start", theme::BODY)
-                        .color(theme::text_on(theme::PROGRAM_RED)),
-                )
-                .fill(theme::PROGRAM_RED)
-            } else {
-                egui::Button::new("Start")
-            };
-            let start = ui.add_enabled(ready.is_ok(), button.min_size(egui::vec2(96.0, 30.0)));
-            match ready {
-                Ok(cmd) if start.clicked() => commands.push(cmd),
-                Ok(_) => {}
-                Err(why) => {
-                    start.on_disabled_hover_text(why);
-                }
-            }
-        } else if ui
-            .add_enabled(
-                out.state == OutputState::Running || waiting,
-                egui::Button::new(theme::semibold(ui, "Stop", theme::BODY))
-                    .min_size(egui::vec2(96.0, 30.0)),
-            )
-            .clicked()
-        {
-            commands.extend(guard.stop_requested(close_guard::output_live(snap)));
-        }
-        let color = match out.state {
-            OutputState::Running => theme::RED_TEXT,
-            OutputState::Failed(_) => AMBER,
-            _ => ui.visuals().text_color(),
-        };
-        ui.label(RichText::new(output_status(out)).strong().color(color));
-    });
-    // What the engine says of a finished session that needs a word: its
-    // recording is whole although ffmpeg ended badly, or had stopped.
-    if let Some(note) = &out.finish_note {
-        ui.label(note);
-    }
-    // The files of a show whose output stopped by itself, and how each
-    // ended.
-    super::recordings::show(ui, &out.recordings);
-    let said_in_sight = in_sight(ui, top);
-    if !idle || out.stats.is_some() {
-        ui.label(RichText::new(destinations(out)).weak());
-        ui.label(format!("{} frames pushed", out.frames_pushed));
-    }
-    if let Some(stats) = &out.stats {
-        for line in encoder_lines(stats) {
-            ui.label(RichText::new(line).monospace());
-        }
-    }
-    if let Some((line, tone)) = stream_status(out) {
-        let text = RichText::new(line).monospace();
-        ui.label(match tone {
-            Tone::Plain => text,
-            Tone::Warning => text.color(AMBER),
-            Tone::Weak => text.weak(),
-        });
-    }
-    if let Some(a) = &out.audio {
-        ui.label(format!(
-            "audio pacing: {} pushed · {} silence · {} dropped",
-            a.pushed, a.silence, a.dropped
-        ));
-    }
-    if let Some((line, tone)) = drift_line(snap) {
-        let text = RichText::new(line);
-        ui.label(match tone {
-            Tone::Plain => text,
-            Tone::Warning => text.color(AMBER),
-            Tone::Weak => text.weak(),
-        });
-    }
-    if let Some(notice) = drift_notice(snap) {
-        ui.label(RichText::new(notice).weak());
-    }
-    super::sound::show(ui, out);
-    (commands, said_in_sight)
-}
 
 /// The status bar: sources, tick timing, drops, [`keys::PAUSED`] while the
 /// shortcuts are `paused`, and the latest notice.
@@ -527,43 +377,4 @@ pub fn status_bar(ui: &mut Ui, snap: &EngineSnapshot, paused: bool, notice: Opti
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::fixtures::snapshot;
-
-    #[test]
-    fn the_panels_render_headless_without_commands() {
-        let ctx = egui::Context::default();
-        let mut snap = snapshot();
-        // A query with prompt feedback from two passes, one empty.
-        let mut second = snap.queries[0].clone();
-        second.id = ac_core::QueryId("other".into());
-        for count in [2, 0] {
-            second.matches.push(ac_engine::MatchView {
-                source: snap.sources[0].id.clone(),
-                seq: 7,
-                pts: std::time::Duration::from_secs(1),
-                count,
-                best: (count > 0).then_some(0.8),
-                kept: count,
-                floor: 0.35,
-                ignored: 0,
-            });
-        }
-        snap.queries.push(second);
-        snap.sources[0].discovery_enabled = true;
-        let mut q = QueryForm::default();
-        let mut o = OutputForm::default();
-        let mut guard = CloseGuard::default();
-        let mut commands = Vec::new();
-        let prompts = PromptReader::new(ac_core::Lexicon::builtin(), false);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            commands.clear();
-            commands.extend(director(ui, &snap, snap.director.suggestion.as_ref()));
-            commands.extend(queries(ui, &snap, &mut q, &prompts));
-            commands.extend(output(ui, &snap, &mut o, &mut guard).0);
-            status_bar(ui, &snap, true, Some(("cut: no preview", true)));
-        });
-        assert!(commands.is_empty(), "{commands:?}");
-    }
-}
+mod tests;

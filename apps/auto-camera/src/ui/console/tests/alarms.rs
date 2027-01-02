@@ -153,9 +153,10 @@ const LONG_REASON: &str = "Option thread_queue_size (set the maximum number of q
     Invalid argument";
 
 /// A window whose output failed because of `why`, settled, and where it
-/// draws the Start button, the output's state and the Record field, in
-/// points.
-fn failed_output(why: &str) -> [egui::Rect; 3] {
+/// draws the Start button, the output's state, the Record field and the
+/// button that ends the Subjects card's heading row at the cards' right
+/// edge, in points.
+fn failed_output(why: &str) -> [egui::Rect; 4] {
     let mut snap = snapshot();
     snap.output.state = OutputState::Failed(why.into());
     let mut h = window(snap);
@@ -163,28 +164,42 @@ fn failed_output(why: &str) -> [egui::Rect; 3] {
     h.step();
     let scale = h.ctx.pixels_per_point();
     let state = format!("failed: {why}");
-    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).collect();
     [
         h.get_by_role_and_label(Role::Button, "Start").rect() / scale,
         h.get_by_role_and_label(Role::Label, &state).rect() / scale,
-        // The Output card's two fields are the first two of the window.
-        fields[1].rect() / scale,
+        field(&h, "Record").rect() / scale,
+        h.get_by_label(crate::ui::areas::OPEN).rect() / scale,
     ]
 }
 
 #[test]
 fn a_long_reason_for_a_failed_output_wraps_inside_the_output_card() {
-    let [start, state, field] = failed_output("ffmpeg exited");
+    let [start, state, field, edge] = failed_output("ffmpeg exited");
     assert!(state.left() > start.right() && state.right() < field.right());
     let row = state.height();
-    let [long_start, long_state, long_field] = failed_output(LONG_REASON);
-    // The card is where it was: a reason that did not wrap would widen it
-    // over the multiview.
-    assert_eq!((long_start, long_field), (start, field));
+    let [long_start, long_state, long_field, long_edge] = failed_output(LONG_REASON);
+    // The card is as wide as it was: a reason that did not wrap would
+    // widen it over the multiview.
+    assert_eq!(
+        (
+            long_start.x_range(),
+            long_field.x_range(),
+            long_edge.x_range()
+        ),
+        (start.x_range(), field.x_range(), edge.x_range())
+    );
     // All of the reason is on the card, in several rows.
     assert!(
-        long_state.left() >= start.left() && long_state.right() <= field.right() + 0.01,
-        "{long_state:?} leaves the card, whose field ends at {field:?}"
+        long_state.left() >= start.left() && long_state.right() <= edge.right() + 0.01,
+        "{long_state:?} leaves the card, which ends at {edge:?}"
     );
     assert!(long_state.height() > 2.5 * row, "{long_state:?} is one row");
+    // The card is the side panel's foot, which ends over the status bar
+    // and its alarm: the rows that the reason takes lift the button and
+    // the field, by as much, and both are still in the window.
+    let lifted = start.top() - long_start.top();
+    assert!(lifted > 1.5 * row, "{long_start:?} for {start:?}");
+    assert!((field.top() - long_field.top() - lifted).abs() <= 0.01);
+    assert!(long_field.top() > 0.0, "{long_field:?}");
+    assert!((long_state.top() - long_start.top()).abs() <= 0.01);
 }
