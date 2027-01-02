@@ -26,7 +26,7 @@ window) or tick the cameras macOS lists, and Open studio writes
 `config/show.toml` from `config/file-source.example.toml` and starts.
 
 You never need to edit that file: everything an operator chooses is in the
-window's header, and what **Save show** saved (the prompts, the director's
+window, and what **Save show** saved (the prompts, the director's
 mode, the transition) is back the next time the app starts.
 
 - **Sources…** opens the same picker later, to switch to another file or
@@ -39,8 +39,10 @@ mode, the transition) is back the next time the app starts.
   this machine cannot run is greyed with the reason) and the output
   (picture size, frame rate, video bitrate, encoder, and the stream address
   and recording file, which are then remembered).
+- **Areas to ignore…**, above the list of subjects, marks what a camera
+  leaves out ([below](#areas-to-ignore)); it restarts nothing.
 
-Both write the studio file that is open (`config/show.toml`, or the one
+The first two write the studio file that is open (`config/show.toml`, or the one
 given with `--config`), changing only what they are about and keeping the
 rest of it, comments included. Applying restarts the studio, so both are
 off while the output is live; the prompts you added, the director's mode,
@@ -110,11 +112,44 @@ detector pass found for it ("3 matches · best 0.71", or "no matches" in
 amber, per source when there are several), so a prompt the detector does
 not understand shows up at once. Boxes in a part of the picture that the
 camera leaves out are named apart ("· 2 in an ignored area", see
-[Areas to ignore](configuration.md#areas-to-ignore)). A tile whose preset's zoom ceiling keeps it looser
+[Areas to ignore](#areas-to-ignore)). A tile whose preset's zoom ceiling keeps it looser
 than its size carries an amber LIMITED badge in the corner of its picture,
 and the monitors and the director's suggestion name it "Speaker 1 Close
 (limited)"; its hover text says when it looks the same as another of the
 subject's shots (two sizes both drawn at the ceiling).
+
+## Areas to ignore
+
+A camera often sees more than the show: the audience, a screen that
+repeats the speaker, a photo on the wall. **Areas to ignore…**, above the
+list of subjects, opens the camera's picture. Drag a rectangle over what
+is not the show (up to 8 per camera), and what a prompt finds inside makes
+no subject from then on. A box counts as inside when four fifths of it
+are, so a speaker who stands in front of a marked screen stays.
+
+The picture is the camera's wide shot. A camera of another shape than the
+program (4 by 3 under 16 by 9, say) has a wide shot that shows only the
+middle of what it sees; the form draws the rest as dark bands, and an
+area can be dragged there too, since subjects are found there.
+
+Nothing happens until Apply. Before it, the picture outlines the camera's
+subjects, and a line says how many the areas would give up. A subject on
+program or preview, or pinned, is not given up, so marking takes nothing
+off the air; the detector no longer finds it there, and it goes like any
+subject that is no longer found.
+
+The same form opens from a wide tile's right-click menu, on that camera,
+and from a subject tile's menu ("Ignore the area it is in…"), with a
+rectangle already drawn around that subject. Apply restarts nothing, so
+it also works while the output is live, and it writes the areas into the
+studio file beside their camera
+([`ignore`](configuration.md#areas-to-ignore)). Where the window does not
+change the studio file (the demo, a studio written as JSON, a show that
+brings its own cameras), the form says so first, and the areas then last
+until the app is closed or that camera is changed in Sources. If the file
+cannot be written, the status bar says so: the areas are in use all the
+same, and the next Apply saves them too (the form offers it even with
+nothing drawn).
 
 ## The status bar and its alarms
 
@@ -172,7 +207,8 @@ five seconds of results, or of fast looks.
 |---|---|
 | click a tile | stage it on preview |
 | double-click a tile | cut it straight to program ("Cut now") |
-| right-click a subject tile | pin, hide or re-acquire the subject |
+| right-click a subject tile | pin, hide or re-acquire the subject, or mark the area it is in to ignore |
+| right-click a wide tile | mark areas of that camera's picture to ignore |
 | `1`–`9` | stage tile 1–9 on preview (during a transition, for its end) |
 | `Space` | cut (during a transition, cut it short); refused if preview changed since you saw it |
 | `Enter` | auto transition (during one, queue a take of the shot staged meanwhile); refused likewise |

@@ -46,8 +46,12 @@
 //! built in the window carried over (and with a notice painted a frame
 //! ahead, since the window does not answer while the engines change
 //! over). How the output ended before such a restart is carried over as
-//! well, until the next Start ([`recall`]). So nothing an operator has to
-//! choose needs the studio file opened in an editor. A studio that does
+//! well, until the next Start ([`recall`]). The shell also opens the form
+//! that marks the areas of a camera's picture to ignore ([`areas`]), from
+//! a button and the tiles' menus of the console; that one restarts
+//! nothing, so it works while the output is live too. So nothing an
+//! operator has to choose needs the studio file opened in an editor. A
+//! studio that does
 //! not load or does not start opens the window all the same, on a card
 //! that says why and offers those two forms, a fresh studio, or another
 //! try, so a broken studio is repaired where a working one is changed.
@@ -81,6 +85,7 @@
 
 mod alarms;
 mod app;
+mod areas;
 mod caption;
 mod close_guard;
 mod console;

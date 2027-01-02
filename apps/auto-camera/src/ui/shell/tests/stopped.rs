@@ -16,7 +16,7 @@ const SCRIPT: &str = "while read -r line; do :; done\n";
 /// A window on a studio like [`hall`]'s whose detector runs in a process
 /// of its own, the script [`SCRIPT`]: the engine starts only while the
 /// script is there. Returns the window, the studio file and the script.
-fn hall_with_a_program(dir: &Path) -> (Harness<'static, Shell>, PathBuf, PathBuf) {
+pub(super) fn hall_with_a_program(dir: &Path) -> (Harness<'static, Shell>, PathBuf, PathBuf) {
     let script = dir.join("detector.sh");
     std::fs::write(&script, SCRIPT).unwrap();
     let path = studio_file(dir);

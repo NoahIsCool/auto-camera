@@ -67,14 +67,18 @@
 
 mod watchdog;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ac_core::{Rect, SourceId};
 use ac_engine::runtime::SHUTDOWN_TIMEOUT;
 use ac_engine::{
-    CommandReply, Engine, EngineCommand, EngineHandle, PendingReply, Show, StudioConfig,
+    CommandReply, Engine, EngineCommand, EngineHandle, EngineSnapshot, PendingReply, Show,
+    StudioConfig,
 };
 use eframe::egui;
 
+use super::areas::Ask;
 use super::close_guard::{self, Verdict};
 use super::console::{Console, Typed};
 use super::farewell::{self, Farewell, Witness};
@@ -293,6 +297,36 @@ impl OperatorApp {
     /// restarts.
     pub fn output_live(&self) -> bool {
         close_guard::output_live(&self.handle.snapshot())
+    }
+
+    /// What the operator asked the form that marks areas to ignore to
+    /// open on, if they asked for it since the last call.
+    pub fn take_areas(&mut self) -> Option<Ask> {
+        self.console.take_areas()
+    }
+
+    /// The engine's newest snapshot: what the form that marks areas to
+    /// ignore is drawn over.
+    pub fn snapshot(&self) -> Arc<EngineSnapshot> {
+        self.handle.snapshot()
+    }
+
+    /// Puts to use the areas the operator marked: for each source named
+    /// its new list whole ([`EngineCommand::SetIgnored`]). A list the
+    /// engine refuses is said in the status bar, as for any command.
+    pub fn mark(&mut self, areas: Vec<(SourceId, Vec<Rect>)>) {
+        for (source, areas) in areas {
+            self.post(EngineCommand::SetIgnored { source, areas });
+        }
+    }
+
+    /// The areas each source ignores, as the engine's newest snapshot
+    /// tells them: what the old studio started again after a change that
+    /// did not start is given back, since no show holds them.
+    pub fn ignored(&self) -> Vec<(SourceId, Vec<Rect>)> {
+        let snap = self.handle.snapshot();
+        let of = |s: &ac_engine::SourceView| (s.id.clone(), s.ignore.clone());
+        snap.sources.iter().map(of).collect()
     }
 
     /// Whether the operator has the program's sound muted, as the

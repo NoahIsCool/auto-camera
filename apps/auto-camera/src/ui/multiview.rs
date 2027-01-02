@@ -30,8 +30,11 @@
 //! the window shows the refusal as a notice, so the double click only
 //! stages the shot (its first click) for the end of the transition, which
 //! the lever finishes or abandons. The right-click menu of a subject shot pins, hides or re-acquires its
-//! subject. Clicks become [`EngineCommand`]s that the caller sends; this
-//! module never talks to the engine itself.
+//! subject, or opens the form that marks areas to ignore with one drawn
+//! around that subject; a wide shot's menu opens that form on its camera
+//! ([`super::areas`]). Clicks become [`EngineCommand`]s that the caller
+//! sends, and a wish for that form an [`Ask`] it passes on; this module
+//! never talks to the engine itself.
 //!
 //! A tile is painted, not built from widgets, so it tells the
 //! accessibility tree (AccessKit) what it is itself: a button named by
@@ -47,6 +50,7 @@ use eframe::egui::{
     Vec2, pos2, vec2,
 };
 
+use super::areas::{self, Ask};
 use super::keys::tile_label;
 #[cfg(doc)]
 use super::layout::MIN_TILE_WIDTH;
@@ -159,12 +163,14 @@ fn subject_of<'a>(snap: &'a EngineSnapshot, shot: &ShotView) -> Option<&'a Subje
 }
 
 /// Draws the multiview filling the space left in `ui`; returns the commands
-/// the operator's clicks asked for.
+/// the operator's clicks asked for, and notes in `asked` a menu's wish
+/// for the form that marks areas to ignore.
 pub fn show(
     ui: &mut Ui,
     snap: &EngineSnapshot,
     textures: &mut Textures,
     aspect: f32,
+    asked: &mut Option<Ask>,
 ) -> Vec<EngineCommand> {
     let mut commands = Vec::new();
     if snap.shots.is_empty() {
@@ -195,9 +201,10 @@ pub fn show(
                     response.clicked(),
                     response.double_clicked(),
                 ));
-                if shot.kind == CandidateKind::Subject {
-                    response.context_menu(|ui| subject_menu(ui, snap, shot, &mut commands));
-                }
+                response.context_menu(|ui| match shot.kind {
+                    CandidateKind::Subject => subject_menu(ui, snap, shot, &mut commands, asked),
+                    CandidateKind::Wide => wide_menu(ui, shot, asked),
+                });
                 response.on_hover_text(shot_hover(snap, shot));
             }
         });
@@ -310,12 +317,25 @@ fn draw_tile(
     );
 }
 
+/// The right-click menu of a wide shot: the form that marks areas to
+/// ignore, on the shot's camera.
+fn wide_menu(ui: &mut Ui, shot: &ShotView, asked: &mut Option<Ask>) {
+    if ui.button(areas::OPEN).clicked() {
+        *asked = Some(Ask {
+            source: shot.source.clone(),
+            around: None,
+        });
+        ui.close();
+    }
+}
+
 /// The right-click menu of a subject shot.
 fn subject_menu(
     ui: &mut Ui,
     snap: &EngineSnapshot,
     shot: &ShotView,
     commands: &mut Vec<EngineCommand>,
+    asked: &mut Option<Ask>,
 ) {
     let Some(subject) = subject_of(snap, shot) else {
         ui.label("subject gone");
@@ -352,6 +372,17 @@ fn subject_menu(
             source: subject.source.clone(),
             subject: subject.id,
             bbox: subject.bbox,
+        });
+        ui.close();
+    }
+    if ui
+        .button(areas::IGNORE_ITS_AREA)
+        .on_hover_text("Mark the part of the picture it is in as an area to ignore")
+        .clicked()
+    {
+        *asked = Some(Ask {
+            source: subject.source.clone(),
+            around: Some(subject.bbox),
         });
         ui.close();
     }
@@ -452,7 +483,7 @@ mod tests {
         let mut textures = Textures::default();
         let mut commands = Vec::new();
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            commands = show(ui, &snap, &mut textures, 16.0 / 9.0);
+            commands = show(ui, &snap, &mut textures, 16.0 / 9.0, &mut None);
         });
         assert!(commands.is_empty());
         assert_eq!(textures.len(), 1);
@@ -496,7 +527,7 @@ mod tests {
         };
         let mut textures = Textures::default();
         let out = ctx.run_ui(input, |ui| {
-            show(ui, &snap, &mut textures, 16.0 / 9.0);
+            show(ui, &snap, &mut textures, 16.0 / 9.0, &mut None);
         });
         let texts = painted_texts(&out);
         // Tiles scrolled out of view are clipped away entirely, and the

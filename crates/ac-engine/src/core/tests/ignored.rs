@@ -185,6 +185,9 @@ fn a_new_list_replaces_the_old_one_whole() {
     assert_eq!(rig.snapshot().subjects[0].id, second);
     let marked = IgnoredAreas::new(vec![boxes[1]]).unwrap();
     assert!(!marked.ignores(&own), "{own:?} in {:?}", boxes[1]);
+    // The snapshot gives that box too, so a window can say beforehand
+    // who a list would give up.
+    assert_eq!(rig.snapshot().subjects[0].anchor, boxes[1]);
     rig.apply(mark(&[boxes[1]])).unwrap();
     assert_eq!(listed(&rig), [third.0]);
     rig.run_secs(2.0);

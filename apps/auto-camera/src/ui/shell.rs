@@ -43,6 +43,12 @@
 //! which says that no studio runs now and gives both reasons
 //! ([`recover`]).
 //!
+//! A third form goes another way: the one that marks areas of a camera's
+//! picture to ignore ([`super::areas`], held here in [`marking`]). The
+//! engine takes those by command, so its Apply restarts nothing, and it
+//! opens and applies while the output is live. What it marked is kept by
+//! every restart above, for each camera that stayed.
+//!
 //! # Which file
 //!
 //! The picker and the Settings panel write the studio file that is open:
@@ -84,6 +90,7 @@
 //!   so a key typed at the form never cuts.
 //! * A studio whose output is live is never restarted from the window.
 //! * A failed Apply leaves the studio file byte for byte as it was.
+//! * At most one form is open, and none opens over another.
 //! * There is a trouble card only while no studio runs: whatever starts a
 //!   studio takes the card away.
 //! * The window always has a way on: the console, a form, or a card (the
@@ -93,6 +100,7 @@ mod busy;
 mod card;
 mod forms;
 mod leaving;
+mod marking;
 mod open;
 mod recover;
 mod restart;
@@ -106,6 +114,7 @@ use eframe::egui;
 
 use self::leaving::Parting;
 use super::app::OperatorApp;
+use super::areas::AreasForm;
 use super::close_guard;
 use super::header;
 use super::picker::{self, Picker};
@@ -191,6 +200,12 @@ pub struct Shell {
     picker: Option<Picker>,
     /// The Settings panel, while it is open.
     settings: Option<Panel>,
+    /// The form that marks areas to ignore, while it is open
+    /// ([`marking`]).
+    areas: Option<AreasForm>,
+    /// The areas that are in use and not in the studio file
+    /// ([`marking::Unkept`]).
+    unkept: Vec<marking::Unkept>,
     /// What stands in the way of a studio, while none could be opened: the
     /// card drawn when no form is open.
     trouble: Option<Trouble>,
@@ -228,6 +243,8 @@ impl std::fmt::Debug for Shell {
             .field("studio", &self.studio.is_some())
             .field("picker", &self.picker)
             .field("settings", &self.settings)
+            .field("areas", &self.areas)
+            .field("unkept", &self.unkept.len())
             .field("trouble", &self.trouble)
             .field("fresh", &self.fresh)
             .field("job", &self.job)
@@ -249,6 +266,8 @@ impl Shell {
             studio: None,
             picker: None,
             settings: None,
+            areas: None,
+            unkept: Vec::new(),
             trouble: None,
             fresh: false,
             job: Pending::default(),
@@ -295,6 +314,9 @@ impl Shell {
                 if let Some(text) = restart::opening_notice(notes, &warnings) {
                     studio.app.raise(text, false, now);
                 }
+                // Nothing at a launch; after Try again on the trouble
+                // card, the areas the window could not save.
+                marking::hand_on(&mut self.unkept, &mut studio);
                 self.studio = Some(studio);
                 self.trouble = None;
             }
@@ -394,14 +416,16 @@ impl Shell {
         {
             self.work(job, &ctx);
         }
-        let form = self.picker.is_some() || self.settings.is_some();
+        let form = self.picker.is_some() || self.settings.is_some() || self.areas.is_some();
         let (mut sources, mut settings, mut passed) = (false, false, false);
+        let mut asked = None;
         match &mut self.studio {
             Some(studio) => {
                 studio.app.block(form);
                 studio.app.frame(ui);
                 sources = studio.app.take_sources();
                 settings = studio.app.take_settings();
+                asked = studio.app.take_areas();
                 passed = studio.app.take_closing();
             }
             None if self.quit.requested() => {
@@ -410,6 +434,7 @@ impl Shell {
             None => {}
         }
         self.pressed(sources, settings, &ctx);
+        self.asked(asked);
         let card = if self.parting.is_some() {
             // On its way out the window shows this card and no other.
             self.say_farewell(ui);
@@ -442,6 +467,7 @@ impl Shell {
         match answer {
             Some(Answer::Cancel) => self.close_forms(),
             Some(Answer::Apply(change)) => self.job.ask(Job::Apply(change), frame),
+            Some(Answer::Mark(lists)) => self.mark(lists, &ctx),
             None => {}
         }
         // After the forms: a close asked for in this frame takes the place

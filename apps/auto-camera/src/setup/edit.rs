@@ -1,6 +1,7 @@
 //! Editing a studio file's text: the picker's [`Choice`] written as its
 //! `[[sources]]`, the Settings panel's [`Settings`] as its sound, detector
-//! and output, the rest of the document kept.
+//! and output, and the areas a camera ignores as its `ignore` key
+//! ([`areas_text`]), the rest of the document kept.
 //!
 //! # Theory
 //!
@@ -34,6 +35,7 @@
 //! * No error quotes the file: a line of it may hold the stream key
 //!   ([`parse`]).
 
+mod areas;
 mod detector;
 mod output;
 mod sound;
@@ -47,13 +49,16 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
 use super::{Camera, Choice, Current, Detector, MODES, Mode, Settings};
 
+pub use areas::areas_text;
+
 /// The comment a new studio file opens with, in place of the example's.
 const HEADER: &str = "\
 # Your studio: what Auto Camera opens when it starts without --config.
 #
 # You never need to edit this file: the window writes it. Sources… in the
-# window's header chooses the video file or cameras, and Settings… the
-# sound, the detector and the output. Both keep everything else here,
+# window's header chooses the video file or cameras, Settings… the sound,
+# the detector and the output, and Areas to ignore… above the subjects
+# marks what a camera leaves out. Each keeps everything else here,
 # comments included. It started as config/file-source.example.toml, whose
 # comments explain every setting.
 ";

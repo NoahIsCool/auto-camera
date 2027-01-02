@@ -1,6 +1,7 @@
 //! The studio file as the window edits it: the source picker's choice of
-//! video file or cameras, and the Settings panel's sound, detector and
-//! output, written into the operator's studio file.
+//! video file or cameras, the Settings panel's sound, detector and
+//! output, and the areas of a camera's picture marked to ignore, written
+//! into the operator's studio file.
 //!
 //! # Theory
 //!
@@ -28,6 +29,12 @@
 //! and [`lay_over`] puts it back over the file as just written. What the
 //! change itself rewrote wins over what was carried: new sources replace
 //! the carried ones, a new recording file the carried one.
+//!
+//! The areas a camera ignores are the one thing written without a
+//! restart ([`save_areas`]): the engine takes them by command as the
+//! operator marks them, and the file is written so that the next launch
+//! has them too. No show is laid over that write, since no engine starts
+//! from it.
 //!
 //! # Invariants
 //!
@@ -60,6 +67,7 @@ mod tests;
 
 use std::path::{Component, Path, PathBuf};
 
+use ac_core::{Rect, SourceId};
 use ac_engine::{Show, StudioConfig};
 
 use crate::show::disk::{SystemDisk, write_atomic};
@@ -241,6 +249,25 @@ pub fn save(path: &Path, change: &Change, carry: Option<Carry<'_>>) -> Result<Sa
     check(&text, path, carry).map_err(|e| format!("{} was not changed: {e}", path.display()))?;
     write_atomic(path, text.as_bytes(), &mut SystemDisk)?;
     Ok(Saved { before, note })
+}
+
+/// Writes the areas each source named in `areas` ignores into the studio
+/// file at `path` ([`edit::areas_text`]), which the window does when the
+/// operator marks them on a source's picture; the rest of the file is
+/// kept, and a file whose lists are these already is not written. The
+/// engine has the areas by command by then, so nothing restarts and no
+/// show is laid over the result: it is checked as the file alone, and
+/// written atomically as [`save`] writes. The error says why nothing was
+/// written.
+pub fn save_areas(path: &Path, areas: &[(SourceId, Vec<Rect>)]) -> Result<(), String> {
+    let before = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = edit::areas_text(&before, areas)?;
+    if text == before {
+        return Ok(());
+    }
+    check(&text, path, None).map_err(|e| format!("{} was not changed: {e}", path.display()))?;
+    write_atomic(path, text.as_bytes(), &mut SystemDisk)
 }
 
 /// Puts the studio file at `path` back as it was `before` a [`save`]: its

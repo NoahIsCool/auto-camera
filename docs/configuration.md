@@ -140,7 +140,10 @@ stops the start.
 A camera that looks at a stage also sees the audience, a screen that
 repeats the speaker, a photo on the backdrop. A source leaves such things
 out with `ignore`: up to 8 rectangles of its picture, each with `x` and
-`y` (its top left corner), `w` and `h` as fractions of the picture.
+`y` (its top left corner), `w` and `h` as fractions of the picture. The
+window writes this key when you drag the rectangles on the camera's
+picture ([Areas to ignore](window.md#areas-to-ignore)); by hand it looks
+like this:
 
 ```toml
 [[sources]]

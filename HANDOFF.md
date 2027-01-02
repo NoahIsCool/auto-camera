@@ -1,11 +1,11 @@
 # Handoff (temporary)
 
-Updated 2027-01-01. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
+Updated 2027-01-02. Read `CLAUDE.md` first. The camera, CoreAudio timestamp
 and drift-correction fixes of the 2026-11-01 handoff are merged, and their
 physical-board validation remains open. Delete this temporary file when its
 information has been absorbed into the normal project records.
 
-## Areas of a picture to ignore, 2027-01-01
+## Areas of a picture to ignore, 2027-01-01 and 02
 
 **The gap.** The specification's requirements for a first version name
 "spatial stage / exclusion zones per camera (ignore IMAG screens, backdrop
@@ -15,8 +15,8 @@ person in the third row and a face on the screen behind the speaker too, and
 each takes one of a source's twelve subject slots and makes shots that
 nobody wants.
 
-**What is built** (this part: the engine, the studio file, the reports; the
-window's editor is the next piece of work):
+**What is built in the engine, the studio file and the reports** (pull
+request 79):
 
 - `ac_core::IgnoredAreas` (`areas.rs`): up to 8 rectangles of a source's
   picture, in fractions of it. A box is ignored when **four fifths of its
@@ -55,17 +55,67 @@ names its sources as the config gave them, so a list set by command is no
 part of it. Had the export carried them, a show saved after marking an area
 would have held a source list of its own, and such a list wins over the
 studio file's at every launch, also over cameras chosen in the picker since.
-The window's editor is to send the command for the effect now and to write
-the key into the studio file, and to say so where that file is not the
+The window's editor sends the command for the effect now and writes the key
+into the studio file, and says so beforehand where that file is not the
 window's to change (the demo, a studio in JSON, a show that brings its own
-sources): there the areas last until the studio restarts.
+sources): there the areas last until the app is closed or the camera is
+changed in Sources.
+
+**The window's editor** (pull request 80; all of it in `apps/auto-camera`,
+so that nobody needs the studio file for this):
+
+- **Areas to ignore…** above the list of subjects, the same entry in a wide
+  tile's menu, and "Ignore the area it is in…" in a subject tile's menu
+  (which opens with a rectangle a tenth larger than the subject's box
+  already drawn) open a form over the console (`ui/areas.rs`). The operator
+  drags rectangles on the camera's picture. Every subject of the camera is
+  outlined, and a line counts those the areas as drawn would give up, by
+  the engine's own rule: the subject's box or the box the detector last
+  gave it, which is why a `SubjectView` now carries `anchor`. Nothing is
+  sent before Apply.
+- Apply sends `SetIgnored` for each camera whose list changed and writes its
+  `ignore` key into the studio file (`setup/edit/areas.rs`,
+  `setup::save_areas`); the rest of the file stays byte for byte, comments
+  above an emptied key included. It restarts nothing, so the form opens and
+  applies while the output is live.
+- **The rectangle drawn is the camera's picture; the thumbnail in it is the
+  wide shot's.** The engine renders shots for the window and nothing else,
+  and a wide shot is the middle of a camera whose shape is not the
+  program's (`wide_crop`: a 4 by 3 camera under a 16 by 9 program loses an
+  eighth at the top and at the bottom). So the form paints the thumbnail
+  where its crop lies and leaves the rest dark, with a line that says that
+  subjects are found there too. The first version stretched the thumbnail
+  over the whole rectangle: an area dragged over the lower fifth of what
+  was shown was sent, and saved, a tenth of the picture too low.
+- The form fits the smallest window (1100 by 600) with all it can hold: the
+  picture gives first (down to 150 points), then the list of areas scrolls.
+  It measures what the rest of it needs as it draws, since that depends on
+  what it has to say.
+
+**Areas the window could not save.** Where the form said they would not be
+saved, and when a write fails, the areas are in use and the file does not
+hold them. The shell remembers those (`shell/marking.rs`, `Unkept`: the
+camera's table of the config and its list) and uses them twice. An engine
+that starts later is sent them for each camera whose table is unchanged:
+after Sources or Settings, and by any way off the trouble card. And the next
+Apply that can write the file writes them with its own lists, which the form
+offers even with nothing drawn, so "saved" in the status bar means that the
+file holds every list in use. **Only these are sent to a new engine.** Every
+other list is the studio file's to give, so a list written into it by hand
+while the app runs is what the next restart uses; the first version sent
+every camera the list of the engine before it, which undid such an edit. The
+old studio started again after a change that did not start is sent all that
+its engine ignored, since the config it starts from was read before any of
+them was marked.
 
 **Not built, on purpose.** A pass whose box in an area matches a subject
 does not retire that subject: leaving a box out keeps a subject from being
 made or moved by it, and giving up is what marking does. Areas for one
 prompt only, and a rectangle to keep to ("the stage") in place of those to
 leave out: up to four rectangles round a stage say the same, and no footage
-has asked for more.
+has asked for more. A picture of the whole camera for the form: the engine
+would have to render one more picture a source for a form that is seldom
+open, and the dark bands say what is missing.
 
 **Tests.** 52 new ones, among them the share against counted points for 300
 random lists, the store's invariants with areas marked and cleared at random
@@ -79,9 +129,37 @@ in `scripts/server-ci/ac-ci.py`, and a direct test of `pickup::reach`, in
 whose second arm a fault planted by the server's run had passed every test
 (the step after it hides the wrong speed for steps of a second or less).
 
-Next: the editor in the window (draw rectangles on a source's picture, see
-which subjects they would give up, Apply), since nobody should need the
-studio file for this.
+**Tests of the editor.** 72 new ones in the app (676 for 604), most of them
+through the window's accessibility tree: drags on the picture, the counted
+subjects, both menus, the file after Apply, a camera of another shape than
+the program, the form in the smallest window with eight areas, a failed save
+and the Apply that makes up for it, a restart, a double failure and another
+try. A second read of the first version by a reviewer who had not written it
+found five faults, each fixed with a test that fails without the fix: the
+stretched thumbnail, a form taller than a low window (Apply and Cancel out
+of reach), "saved" said while an earlier list was not in the file, the count
+of subjects by the tracker's box alone, and the comment above a key going
+with an emptied list. 194 faults planted one at a time in the editor's code:
+all are caught, six of them only since tests were tightened for them (how
+the form shares its height between the picture and the rows, its first
+frame, the colour of a subject's outline, a list emptied before a change
+that fails, a count laid over the heading). One more showed a rule with no
+effect that anything could see (the old studio started again was spared the
+lists its config already gives), and the rule is gone. The real window was
+looked at under a virtual display at 1440 by 900 and at 1100 by 600, with a
+4 by 3 camera: the bands, a drag into the lower band, Apply, and the areas
+in the studio file.
+
+The button stands on the row of the Subjects heading and takes no height of
+its own (`theme::section_with`). As a row under the list of subjects it had
+pushed the Output card's Start below the fold of the side panel in a 1440
+by 900 window, which the real-window test that clicks Start found in the
+first run of the whole suite.
+
+Next, if a stage asks for it: areas for one prompt, a "keep to this"
+rectangle. Known and left: in the smallest window the Subjects heading and
+its button are below the fold of the side panel (the wide tile's menu is
+not).
 
 ## How hard a camera starts, 2027-01-01
 

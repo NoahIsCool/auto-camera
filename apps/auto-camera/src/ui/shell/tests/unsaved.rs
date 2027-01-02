@@ -6,11 +6,11 @@ use super::*;
 
 /// A point of the window beside any form: near its top left corner, on the
 /// dimmed console.
-const BESIDE: egui::Pos2 = egui::pos2(8.0, 8.0);
+pub(super) const BESIDE: egui::Pos2 = egui::pos2(8.0, 8.0);
 
 /// Clicks the window at `at` as a mouse does, the press and the release
 /// each on a frame of their own, and draws two frames more.
-fn click_at(h: &mut Harness<'_, Shell>, at: egui::Pos2) {
+pub(super) fn click_at(h: &mut Harness<'_, Shell>, at: egui::Pos2) {
     h.input_mut().events.push(egui::Event::PointerMoved(at));
     h.step();
     for pressed in [true, false] {
@@ -26,7 +26,7 @@ fn click_at(h: &mut Harness<'_, Shell>, at: egui::Pos2) {
 }
 
 /// Presses Escape and draws two frames more.
-fn escape(h: &mut Harness<'_, Shell>) {
+pub(super) fn escape(h: &mut Harness<'_, Shell>) {
     press(h, egui::Key::Escape, egui::Modifiers::NONE);
     h.run_steps(2);
 }

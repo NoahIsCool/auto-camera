@@ -4,10 +4,12 @@
 //! snapshots come from a real engine core ([`crate::ui::fixtures`]), so
 //! these run anywhere `cargo test` does. Here each test sets the snapshot
 //! the window draws and checks the commands it sends; [`switching`] sends
-//! them to a live core instead, to see what goes on air.
+//! them to a live core instead, to see what goes on air, and [`marking`]
+//! checks what the console asks of the form that marks areas to ignore.
 
 mod alarms;
 mod in_sight;
+mod marking;
 mod operator;
 mod settle;
 mod studio;
