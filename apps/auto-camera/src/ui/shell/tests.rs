@@ -10,13 +10,16 @@
 //! shutdown of a window that closes in [`closing`], the card such a
 //! window stays up on when its show's end needs a look in [`farewell`],
 //! a close request that reaches a window which is not drawn in
-//! [`unseen`], and a muted program across a restart in [`muted`].
+//! [`unseen`], a muted program across a restart in [`muted`], and areas
+//! to ignore marked in the window in [`marked`].
 
 mod busy;
 mod closing;
 mod farewell;
 mod live;
+mod marked;
 mod muted;
+mod owed;
 mod recalled;
 mod saved_show;
 mod stopped;

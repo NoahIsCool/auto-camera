@@ -275,6 +275,21 @@ pub fn text_on(fill: Color32) -> Color32 {
 /// A side-panel section: a small-capitals heading over its contents, and a
 /// hairline under them, like an inspector in a video editor.
 pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    section_with(ui, title, |_| {}, add)
+}
+
+/// A [`section`] whose heading row ends in something that belongs to the
+/// whole section, which `beside` draws from the row's right end
+/// leftwards. It is laid over the row and takes no room of its own, so
+/// the section is exactly as high as without it: what `beside` draws is
+/// to be about as high as the heading (a small button is) and no wider
+/// than the row has left.
+pub fn section_with<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    beside: impl FnOnce(&mut egui::Ui),
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let inner = egui::Frame::new()
         .inner_margin(Margin {
             left: 14,
@@ -284,7 +299,15 @@ pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(caps(ui, title));
+            let heading = ui.label(caps(ui, title)).rect;
+            // A little higher than the heading, on its middle: a small
+            // button's frame is two points higher than its text.
+            let room = egui::Rect::from_min_max(
+                egui::pos2(heading.right(), heading.top() - 2.0),
+                egui::pos2(ui.max_rect().right(), heading.bottom() + 2.0),
+            );
+            let from_right = egui::Layout::right_to_left(egui::Align::Center);
+            beside(&mut ui.new_child(egui::UiBuilder::new().max_rect(room).layout(from_right)));
             ui.add_space(4.0);
             add(ui)
         })

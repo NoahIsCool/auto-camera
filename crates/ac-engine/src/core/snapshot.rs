@@ -55,6 +55,7 @@ impl EngineCore {
                     query: r.subject.query.clone(),
                     aliases: r.aliases.iter().cloned().collect(),
                     bbox: r.subject.bbox,
+                    anchor: r.anchor(),
                     state: r.subject.state,
                     confidence: s.vision.confidence(r.subject.id),
                     pinned: r.subject.pinned,

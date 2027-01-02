@@ -52,6 +52,14 @@
 //! the stopped app has said it on stderr if the operator had not read it
 //! ([`crate::ui::farewell`]).
 //!
+//! The areas of a camera's picture to ignore are the third thing no show
+//! holds ([`super::marking`]). A studio that starts after a change reads
+//! them from its studio file, and is sent those the window could not
+//! save there for the cameras it still has ([`super::marking::hand_on`]).
+//! The old studio started again is sent all that its engine ignored:
+//! the config it starts from is the one it read at its own start, before
+//! any of them was marked.
+//!
 //! What the change itself rewrote wins over what was carried: a stream
 //! address or a recording file just stored in Settings shows in the Output
 //! panel instead of what had been typed there, since the operator has just
@@ -98,12 +106,17 @@
 //!   changed or not, for as long as it has program sound.
 //! * A studio whose output had ended shows that end after [`apply`],
 //!   changed or not, until its output is started.
+//! * A studio started again after a change that did not start ignores
+//!   the areas it ignored before; a changed studio ignores what its file
+//!   gives and, for the cameras that stayed, what the window had put to
+//!   use and could not save.
 
 use std::path::Path;
 
+use ac_core::{Rect, SourceId};
 use ac_engine::{Engine, EngineOptions, LoadedConfig, Show, StudioConfig};
 
-use super::{Parts, Shell, Studio, open, studio};
+use super::{Parts, Shell, Studio, marking, open, studio};
 use crate::setup::{self, Carry, Change, Saved};
 use crate::show::{self, ShowTarget};
 use crate::signals::QuitSignal;
@@ -188,6 +201,8 @@ pub(super) fn apply(
     let lost = shell.studio.is_some() && carried.is_none();
     let typed = shell.studio.as_ref().map(|s| s.app.typed());
     let muted = shell.studio.as_ref().is_some_and(|s| s.app.muted());
+    let ignored = shell.studio.as_ref().map(|s| s.app.ignored());
+    let ignored = ignored.unwrap_or_default();
     let carry = match (&shell.studio, &carried) {
         (Some(studio), Some(show)) => Some(Carry {
             show,
@@ -257,6 +272,9 @@ pub(super) fn apply(
             if muted && new.parts.config.output.audio_source.is_some() {
                 new.app.mute();
             }
+            // Areas the window could not save go on with the cameras
+            // that are still there; the rest the file has given.
+            marking::hand_on(&mut shell.unkept, &mut new);
             if let Some(recall) = recall {
                 new.app.recalling(recall);
             }
@@ -272,7 +290,13 @@ pub(super) fn apply(
         Err(e) => {
             let (change, restored) = put_back(path, &saved, e);
             let resumed = previous.zip(recall).map(|(old, recall)| {
-                resume(old, carried.as_ref(), typed, muted, recall, &shell.quit)
+                let had = Had {
+                    typed,
+                    muted,
+                    ignored,
+                    recall,
+                };
+                resume(old, carried.as_ref(), had, &shell.quit)
             });
             Err(match resumed {
                 None => Refused::Kept(format!("the studio did not start: {change}")),
@@ -377,17 +401,29 @@ fn put_back(path: &Path, saved: &Saved, why: String) -> (String, bool) {
     }
 }
 
+/// What the window held of a studio that no show holds, for the old
+/// studio started again ([`resume`]).
+struct Had {
+    /// What the operator had typed into the console's forms.
+    typed: Option<Typed>,
+    /// Whether the program's sound was muted.
+    muted: bool,
+    /// The areas each camera ignored, as the engine's last snapshot
+    /// said.
+    ignored: Vec<(SourceId, Vec<Rect>)>,
+    /// How its output had ended, as its app gave it.
+    recall: (Recalled, Witness),
+}
+
 /// Starts the studio of `old` again as the operator had it: its config
-/// with the show the engine `carried` laid over it, its console with
-/// what they had `typed`, its program sound `muted` if it was, and how
-/// its output had ended as its app gave it to `recall`. The error says
-/// why it did not start.
+/// with the show the engine `carried` laid over it, and what the window
+/// `had` of it: its console with what they had typed, its program sound
+/// muted if it was, its cameras ignoring the areas they ignored, and how
+/// its output had ended. The error says why it did not start.
 fn resume(
     mut old: Parts,
     carried: Option<&Show>,
-    typed: Option<Typed>,
-    muted: bool,
-    recall: (Recalled, Witness),
+    had: Had,
     quit: &QuitSignal,
 ) -> Result<Studio, String> {
     if let Some(show) = carried {
@@ -396,13 +432,15 @@ fn resume(
     let engine = Engine::start_with(old.config.clone(), EngineOptions::default())
         .map_err(|e| e.to_string())?;
     let mut studio = studio(engine, old, None, quit);
-    if let Some(typed) = typed {
+    if let Some(typed) = had.typed {
         studio.app.retype(typed, true, true);
     }
-    if muted {
+    if had.muted {
         studio.app.mute();
     }
-    studio.app.recalling(recall);
+    // Every list, also those its config gives: that changes nothing.
+    studio.app.mark(had.ignored);
+    studio.app.recalling(had.recall);
     Ok(studio)
 }
 

@@ -28,7 +28,8 @@ audio = true
 # duration_s = 180.0
 # Leave out parts of the picture (the audience, a screen that repeats the
 # speaker): rectangles as fractions of it, `x` and `y` their top left
-# corner. What the detector finds inside them makes no subject.
+# corner. What the detector finds inside them makes no subject. Areas to
+# ignore… in the window writes this key from rectangles you drag.
 # ignore = [{ x = 0.0, y = 0.8, w = 1.0, h = 0.2 }]
 
 # Program audio from the soundboard instead of the video's own track: an

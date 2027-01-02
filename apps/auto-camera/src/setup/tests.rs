@@ -264,6 +264,7 @@ fn save_writes_a_new_studio_and_then_edits_it_in_place() {
         header.contains("Sources…") && header.contains("Settings…"),
         "{header}"
     );
+    assert!(header.contains("Areas to ignore…"), "{header}");
     assert!(
         !header.contains("by hand"),
         "nobody is told to edit it: {header}"
@@ -545,4 +546,156 @@ fn what_the_operator_built_is_laid_over_the_file_as_it_restarts() {
     let next = lay_over(&file, Some(carry));
     assert_eq!(next.output.record_path, Some("/new/place.mp4".into()));
     assert_eq!(next.sources, file.sources);
+}
+
+/// The areas of the camera `id`, as [`save_areas`] takes them.
+fn areas_of(id: &str, rects: &[Rect]) -> (SourceId, Vec<Rect>) {
+    (SourceId(id.into()), rects.to_vec())
+}
+
+/// The lower fifth of a picture.
+const FLOOR: Rect = Rect {
+    x: 0.0,
+    y: 0.8,
+    w: 1.0,
+    h: 0.2,
+};
+
+/// A screen at the top right of a picture.
+const SCREEN: Rect = Rect {
+    x: 0.6,
+    y: 0.1,
+    w: 0.3,
+    h: 0.25,
+};
+
+/// The number the disk gives the file at `path`: another one once the
+/// file was written anew, which is done by putting a new file in its
+/// place.
+#[cfg(unix)]
+fn file_number(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).unwrap().ino()
+}
+
+#[test]
+fn areas_are_saved_beside_their_camera_and_nothing_else_changes() {
+    let dir = temp_path("areas-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("studio.toml");
+    std::fs::write(&path, TWO_CAMERAS).unwrap();
+    save_areas(&path, &[areas_of("cam-1", &[FLOOR, SCREEN])]).unwrap();
+    // It loads as a launch reads it: the areas on the camera named, in
+    // their order, and on no other.
+    let loaded = StudioConfig::load_with_warnings(&path).unwrap();
+    assert_eq!(loaded.config.sources[1].ignore, [FLOOR, SCREEN]);
+    assert!(loaded.config.sources[0].ignore.is_empty());
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    // Every line of the file is still there, in its order, comments
+    // included: the lines that came are the key's.
+    let written = std::fs::read_to_string(&path).unwrap();
+    let mut was = TWO_CAMERAS.lines().peekable();
+    let mut came = Vec::new();
+    for line in written.lines() {
+        if was.peek() == Some(&line) {
+            was.next();
+        } else {
+            came.push(line);
+        }
+    }
+    assert_eq!(was.next(), None, "a line went missing:\n{written}");
+    assert_eq!(
+        came,
+        [
+            "ignore = [",
+            "  { x = 0.0, y = 0.8, w = 1.0, h = 0.2 },",
+            "  { x = 0.6, y = 0.1, w = 0.3, h = 0.25 },",
+            "]"
+        ],
+        "{written}"
+    );
+
+    // The same lists saved again change nothing, so nothing is written:
+    // the file on disk is the very same one.
+    #[cfg(unix)]
+    {
+        let number = file_number(&path);
+        save_areas(&path, &[areas_of("cam-1", &[FLOOR, SCREEN])]).unwrap();
+        save_areas(&path, &[areas_of("stage", &[])]).unwrap();
+        save_areas(&path, &[]).unwrap();
+        assert_eq!(file_number(&path), number, "the file was written anew");
+        save_areas(&path, &[areas_of("stage", &[SCREEN])]).unwrap();
+        assert_ne!(file_number(&path), number, "a change is written");
+        save_areas(&path, &[areas_of("stage", &[])]).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+    // One camera's new list leaves the other's alone, and an emptied
+    // list takes the key out: the file is byte for byte what it was.
+    save_areas(&path, &[areas_of("stage", &[SCREEN])]).unwrap();
+    let loaded = StudioConfig::load_with_warnings(&path).unwrap();
+    assert_eq!(loaded.config.sources[0].ignore, [SCREEN]);
+    assert_eq!(loaded.config.sources[1].ignore, [FLOOR, SCREEN]);
+    let none = [areas_of("stage", &[]), areas_of("cam-1", &[])];
+    save_areas(&path, &none).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), TWO_CAMERAS);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn areas_that_cannot_be_saved_leave_the_file_as_it_was_and_say_why() {
+    let dir = temp_path("areas-refused");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("studio.toml");
+    // A studio with a stream key, which no reason may show.
+    let studio = format!("{TWO_CAMERAS}rtmp_url = \"rtmp://live.example.com/app/sk-4242\"\n");
+    std::fs::write(&path, &studio).unwrap();
+    let unchanged = |what: &str| {
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), studio, "{what}");
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(files, 1, "{what}: nothing is left beside the studio file");
+    };
+    // More areas than a camera takes, and an area that is none: the
+    // engine would not load the file, so it is not written.
+    let nine = vec![SCREEN; 9];
+    let flat = Rect::new(0.1, 0.1, 0.0, 0.2);
+    for (rects, word) in [
+        (nine.as_slice(), "at most 8"),
+        (&[FLOOR, flat][..], "area 2"),
+    ] {
+        let err = save_areas(&path, &[areas_of("stage", rects)]).unwrap_err();
+        assert!(err.contains("was not changed"), "{err}");
+        assert!(err.contains(word) && err.contains("stage"), "{err}");
+        assert!(
+            !err.contains("sk-4242") && !err.contains("live.example"),
+            "{err}"
+        );
+        unchanged(word);
+    }
+    // A camera the file does not have: nothing is written, the list of
+    // the camera it does have, given in the same call, included.
+    let lists = [areas_of("cam-1", &[FLOOR]), areas_of("balcony", &[FLOOR])];
+    let err = save_areas(&path, &lists).unwrap_err();
+    assert_eq!(err, "the studio file has no source \"balcony\"");
+    unchanged("balcony");
+    // A file that is not there is not made.
+    let absent = dir.join("absent.toml");
+    let err = save_areas(&absent, &[areas_of("stage", &[FLOOR])]).unwrap_err();
+    assert!(
+        err.starts_with("cannot read ") && err.contains("absent.toml"),
+        "{err}"
+    );
+    assert!(!absent.exists());
+    // A file that does not parse is left alone, and its text (the key)
+    // is not quoted.
+    let spoilt = "rtmp_url = \"rtmp://live.example.com/app/sk-4242\n[[sources]]\n";
+    std::fs::write(&path, spoilt).unwrap();
+    let err = save_areas(&path, &[areas_of("stage", &[FLOOR])]).unwrap_err();
+    assert!(err.contains("not valid TOML"), "{err}");
+    assert!(
+        !err.contains("sk-4242") && !err.contains("live.example"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), spoilt);
+    let _ = std::fs::remove_dir_all(&dir);
 }

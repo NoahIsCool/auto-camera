@@ -91,6 +91,13 @@ pub struct SubjectView {
     pub aliases: Vec<QueryId>,
     /// Current box.
     pub bbox: Rect,
+    /// The box it was last given by something other than its tracker: the
+    /// newest detection that matched it, or the operator's correction
+    /// since. Marking an area to ignore gives a subject up by this box as
+    /// well as by `bbox`
+    /// ([`EngineCommand::SetIgnored`](crate::EngineCommand::SetIgnored)),
+    /// so a window that says beforehand what marking would do needs both.
+    pub anchor: Rect,
     /// Tracking or lost.
     pub state: TrackState,
     /// Latest tracker confidence.

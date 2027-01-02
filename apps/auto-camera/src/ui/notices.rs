@@ -42,7 +42,9 @@ pub const NOTICE_FOR: Duration = Duration::from_secs(8);
 
 /// The notice for a command's reply, if it deserves one. Routine switching
 /// replies are silent, and so is a mute, which its button shows in the
-/// header for as long as it lasts; every error is shown.
+/// header for as long as it lasts, and a camera's new areas to ignore,
+/// of which the window says in its own words whether they were saved
+/// too ([`super::shell`]); every error is shown.
 pub fn notice_for(
     command: &str,
     reply: &Result<CommandReply, CommandError>,
@@ -59,7 +61,7 @@ pub fn notice_for(
         Ok(CommandReply::Show(_)) => None,
         Ok(CommandReply::Done) => match command {
             "set_preview" | "cut" | "cut_to" | "auto" | "set_tbar" | "accept_suggestion"
-            | "mute_program" => None,
+            | "mute_program" | "set_ignored" => None,
             other => Some((format!("{other}: done"), false)),
         },
     }
@@ -227,6 +229,22 @@ mod tests {
         // The mute's button says it, for as long as it lasts.
         let mute = ac_engine::EngineCommand::MuteProgram { muted: true };
         assert_eq!(notice_for(mute.name(), &Ok(CommandReply::Done)), None);
+        // Areas to ignore: the window says what became of them, and a
+        // "done" after it would take that sentence off the status bar.
+        let areas = ac_engine::EngineCommand::SetIgnored {
+            source: ac_core::SourceId("stage".into()),
+            areas: Vec::new(),
+        };
+        assert_eq!(notice_for(areas.name(), &Ok(CommandReply::Done)), None);
+        // A list the engine refuses is said like any refusal.
+        let refused = Err(CommandError::Invalid("ignore: area 1 is empty".into()));
+        assert_eq!(
+            notice_for(areas.name(), &refused),
+            Some((
+                "set_ignored: invalid command: ignore: area 1 is empty".into(),
+                true
+            ))
+        );
         assert_eq!(
             notice_for("pin", &Ok(CommandReply::Done)),
             Some(("pin: done".into(), false))

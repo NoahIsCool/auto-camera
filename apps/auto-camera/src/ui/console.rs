@@ -99,6 +99,7 @@ use ac_engine::{Alarms, EngineCommand, EngineSnapshot, PromptReader, StudioConfi
 use eframe::egui::{self, Ui};
 
 use super::alarms;
+use super::areas::{self, Ask};
 use super::close_guard::{self, CloseGuard, Question, Verdict};
 use super::header;
 use super::keys;
@@ -164,6 +165,10 @@ pub struct Console {
     sources: bool,
     /// The operator pressed Settings (taken by [`Self::take_settings`]).
     settings: bool,
+    /// The operator asked for the form that marks areas to ignore, from
+    /// the Subjects panel or a tile's menu (taken by
+    /// [`Self::take_areas`]).
+    asked: Option<Ask>,
     /// Why Sources and Settings are off for this studio, when its file
     /// cannot be changed from the window ([`Self::lock`]).
     locked: Option<String>,
@@ -216,6 +221,7 @@ impl Console {
             fps: config.output.fps,
             sources: false,
             settings: false,
+            asked: None,
             locked: None,
             blocked: false,
             closing: false,
@@ -231,6 +237,13 @@ impl Console {
     /// Whether the operator pressed Settings since the last call.
     pub fn take_settings(&mut self) -> bool {
         std::mem::take(&mut self.settings)
+    }
+
+    /// What the operator asked the form that marks areas to ignore to
+    /// open on, if they asked for it since the last call. The form is the
+    /// shell's to draw: it writes the studio file ([`super::shell`]).
+    pub fn take_areas(&mut self) -> Option<Ask> {
+        self.asked.take()
     }
 
     /// Whether the guard let a close request through since the last call:
@@ -429,9 +442,12 @@ impl Console {
                     commands.extend(theme::section(ui, "Prompts", |ui| {
                         panels::queries(ui, snap, &mut self.query_form, &self.prompts)
                     }));
-                    commands.extend(theme::section(ui, "Subjects", |ui| {
-                        panels::subjects(ui, snap)
-                    }));
+                    commands.extend(theme::section_with(
+                        ui,
+                        "Subjects",
+                        |ui| areas::open_button(ui, snap, &mut self.asked),
+                        |ui| panels::subjects(ui, snap),
+                    ));
                     let (asked, in_sight) = theme::section(ui, "Output", |ui| {
                         panels::output(ui, snap, &mut self.output_form, &mut self.guard)
                     });
@@ -456,7 +472,13 @@ impl Console {
             ));
             ui.add_space(14.0);
             ui.label(theme::caps(ui, "Shots"));
-            commands.extend(multiview::show(ui, snap, &mut self.textures, self.aspect));
+            commands.extend(multiview::show(
+                ui,
+                snap,
+                &mut self.textures,
+                self.aspect,
+                &mut self.asked,
+            ));
         });
         if let Some(question) = self.guard.question()
             && let Some(answer) = close_guard::show(&ctx, question)
