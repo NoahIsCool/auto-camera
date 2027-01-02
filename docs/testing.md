@@ -203,6 +203,23 @@ only some widths show. A headless window draws its very first frame in
 egui's own look (the app's comes with the console's first frame), so
 sizes are read from the second frame on.
 
+A press on a tile counts only for the shot that stood there through the
+quarter of a second before it (`ui/places.rs`), so the tests of that rule
+press with the pointer itself, at a place and at a time that they give
+(`console/tests/places.rs`). The rule takes a layout to be seen from the
+frame after the one that drew it, and a press to be as old as the frame
+before the one that brings it, so those tests draw the frames that bound
+a quarter of a second themselves (`stand`, `almost`). A headless window
+is drawn until nothing asks for another frame while it is built, about a
+second by its own clock, so its first tiles have stood when a test
+begins. The harness's own `click()` is a pointer's click too, at the
+middle of its node: a move, a press and a release, each on a frame of its
+own, a quarter of a second apart. `click_accesskit()` names its node and
+needs no place. A window that stood still is a frame that is given all of
+its input at once (`input_mut().events`): egui then looks for the widget
+of every press where the last event left the pointer, and reports one
+click, which is what those tests are about.
+
 ## Fuzzing
 
 `fuzz/` holds cargo-fuzz targets for everything that parses outside input:

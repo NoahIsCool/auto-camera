@@ -12,6 +12,7 @@ mod alarms;
 mod in_sight;
 mod marking;
 mod operator;
+mod places;
 mod settle;
 mod side_panel;
 mod studio;

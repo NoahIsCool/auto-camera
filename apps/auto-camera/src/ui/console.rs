@@ -41,8 +41,11 @@
 //! that is what the console sends: the suggestion the last frame drew, and
 //! the preview it drew or a shot the operator staged (with no transition
 //! running, so it went straight to preview) whose picture that frame could
-//! not show yet. A shot staged by a key earlier in the same frame counts
-//! too, so 2 and Space in one frame cut tile 2.
+//! not show yet. A shot staged earlier in the same frame counts too, so 2
+//! and Space in one frame cut tile 2, and so do a click on tile 2 and
+//! Space: what one frame brings is weighed in the order in which it came,
+//! and a key that follows a release of the button waits until the frame
+//! has judged that click.
 //!
 //! The engine applies a staging at the start of its next tick, a frame or
 //! two after the frame that sent it, so frames drawing older snapshots can
@@ -56,6 +59,14 @@
 //! and Auto never put on air a shot the operator did not see on preview,
 //! nor Accept a suggestion they did not see. The T-bar is not fenced: its
 //! first move starts a transition to whatever preview holds then.
+//!
+//! The tiles are fenced in the window itself, for what moves there is
+//! the window's own layout ([`super::places`]): a click, a double click
+//! or a number key counts only for the shot that stood at that place, or
+//! carried that number, through the moment before the press. One that
+//! does not count does nothing, the status bar says so, and for a moment
+//! after it a take takes nothing either, by key or by the CUT or AUTO
+//! button.
 //!
 //! # Keyboard focus
 //!
@@ -109,12 +120,16 @@ use super::multiview;
 use super::notices::Notices;
 use super::output_form::OutputForm;
 use super::panels;
+use super::places::{self, Over, Places};
 use super::query_form::QueryForm;
 use super::switching::{self, SwitchState};
 use super::textures::Textures;
 use super::theme;
 
+mod seen;
 mod side;
+
+use seen::{Staged, keyed, seen_after, switches, takes};
 
 /// The frame of the header and the status bar: the panel colour with a
 /// little more room than egui's default.
@@ -154,6 +169,9 @@ pub struct Console {
     staged: Option<Staged>,
     /// The suggestion the last frame drew, which Accept and Skip name.
     suggested: Option<ShotId>,
+    /// Where the multiview's tiles stood over the last moment: what a
+    /// click on one and a number key count for ([`super::places`]).
+    places: Places,
     /// Program aspect ratio.
     aspect: f32,
     /// The studio's name in the header.
@@ -219,6 +237,7 @@ impl Console {
             shown: first.switcher.preview.clone(),
             staged: None,
             suggested: first.director.suggestion.clone(),
+            places: Places::default(),
             aspect: config.output.width as f32 / config.output.height.max(1) as f32,
             title: header::studio_title(config),
             fps: config.output.fps,
@@ -408,17 +427,52 @@ impl Console {
         let mut seen = self.shown.clone();
         let suggested = self.suggested.clone();
         let mut commands = Vec::new();
-        for action in keys::actions(&events, paused) {
-            let Some(command) = keys::command(action, &ids, &seen) else {
+        // The keys that follow a release of the button in this frame.
+        let mut late = Vec::new();
+        // Before anything is drawn, and keys and buttons in the order in
+        // which they came: a press was aimed at what the frames before
+        // drew, and follows what was pressed before it.
+        let primary = egui::PointerButton::Primary;
+        let background = egui::LayerId::background();
+        let (looked, clicked) =
+            ctx.input(|i| (i.pointer.interact_pos(), i.pointer.button_clicked(primary)));
+        let reach = ctx.options(|o| o.input_options.max_click_dist);
+        self.places.begin(looked, reach, clicked);
+        for event in &events {
+            if let Some((at, pressed)) = places::primary(event) {
+                let over = match ctx.layer_id_at(at) {
+                    // egui gives a press under a hover text to nothing.
+                    Some(layer) if layer.order == egui::Order::Tooltip => Over::Hint,
+                    // A press on a menu, a question or a form is not
+                    // one on the tiles under it.
+                    Some(layer) if layer != background => Over::Afloat,
+                    _ => Over::Nothing,
+                };
+                self.places.button(now, at, over, pressed);
+                continue;
+            }
+            let Some(action) = keys::action(event, paused) else {
                 continue;
             };
-            if let EngineCommand::SetPreview { shot } = &command
-                && idle
-            {
-                seen = Some(shot.clone());
+            let counts = match action {
+                // A number means the shot that the operator read it on.
+                keys::Action::Preview(tile) => self.places.key(now, tile, ids.get(tile)),
+                // A take right after a press that did not count was
+                // meant for the shot that the press did not stage.
+                keys::Action::Cut | keys::Action::Auto => !self.places.missed_lately(),
+            };
+            if !counts {
+                continue;
             }
-            commands.push(command);
+            if self.places.let_go() {
+                // It follows a click that is judged only as the frame
+                // is drawn.
+                late.push(action);
+            } else {
+                keyed(action, &ids, idle, &mut seen, &mut commands);
+            }
         }
+        let said = self.places.take_missed();
         commands.extend(self.header(ui, snap));
         egui::Panel::bottom("status")
             .frame(bar_frame())
@@ -429,14 +483,19 @@ impl Console {
                 let notice = notice.as_ref().map(|(text, error)| (text.as_str(), *error));
                 panels::status_bar(ui, snap, paused, notice);
             });
-        commands.extend(self.side(ui, snap, suggested.as_ref()));
+        for command in self.side(ui, snap, suggested.as_ref()) {
+            // Accept is a take as CUT and AUTO are, see below.
+            if !takes(&command) || self.places.take_clicked(now) {
+                commands.push(command);
+            }
+        }
         let central = egui::Frame::central_panel(ui.style())
             .fill(theme::BACKGROUND)
             .inner_margin(16);
         egui::CentralPanel::default().frame(central).show(ui, |ui| {
             header::stopped_banner(ui, snap);
             let height = (ui.available_height() * 0.55).clamp(160.0, 720.0);
-            commands.extend(switching::show(
+            let switched = switching::show(
                 ui,
                 snap,
                 &seen,
@@ -444,7 +503,15 @@ impl Console {
                 &mut self.textures,
                 self.aspect,
                 height,
-            ));
+            );
+            for command in switched {
+                // As for the keys: CUT or AUTO right after a press that
+                // did not count was meant for the shot that it did not
+                // stage.
+                if !takes(&command) || self.places.take_clicked(now) {
+                    commands.push(command);
+                }
+            }
             ui.add_space(14.0);
             ui.label(theme::caps(ui, "Shots"));
             commands.extend(multiview::show(
@@ -453,8 +520,25 @@ impl Console {
                 &mut self.textures,
                 self.aspect,
                 &mut self.asked,
+                &mut self.places,
             ));
         });
+        let found = self.places.take_missed();
+        if !late.is_empty() {
+            // The click is judged and its commands are sent first: a
+            // take that follows it has seen what it staged, and takes
+            // nothing when it did not count.
+            seen = seen_after(&commands, idle, seen);
+            for action in late {
+                if !(found && matches!(action, keys::Action::Cut | keys::Action::Auto)) {
+                    keyed(action, &ids, idle, &mut seen, &mut commands);
+                }
+            }
+        }
+        if said || found {
+            // This frame's status bar is drawn: the next one says it.
+            self.notices.raise(places::MOVED.into(), true, now);
+        }
         if let Some(question) = self.guard.question()
             && let Some(answer) = close_guard::show(&ctx, question)
         {
@@ -491,39 +575,6 @@ impl Console {
         });
         commands
     }
-}
-
-/// A shot the operator staged, which stays the preview they saw while the
-/// snapshots drawn may be older than its staging (see the module docs).
-#[derive(Debug, Clone, PartialEq)]
-struct Staged {
-    /// The shot.
-    shot: ShotId,
-    /// The first snapshot tick that shows what the staging did, once the
-    /// engine has answered it ([`Console::answered`]).
-    from_tick: Option<u64>,
-}
-
-impl Staged {
-    /// True when `snap` shows what the staging did: the shot on preview,
-    /// or whatever preview holds in a snapshot from `from_tick` on.
-    fn shown_by(&self, snap: &EngineSnapshot) -> bool {
-        snap.switcher.preview.as_ref() == Some(&self.shot)
-            || self.from_tick.is_some_and(|tick| snap.tick >= tick)
-    }
-}
-
-/// True when `command` changes the buses: staging, a take or the T-bar.
-fn switches(command: &EngineCommand) -> bool {
-    matches!(
-        command,
-        EngineCommand::SetPreview { .. }
-            | EngineCommand::Cut { .. }
-            | EngineCommand::CutTo { .. }
-            | EngineCommand::Auto { .. }
-            | EngineCommand::SetTBar { .. }
-            | EngineCommand::AcceptSuggestion { .. }
-    )
 }
 
 #[cfg(test)]

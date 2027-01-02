@@ -104,6 +104,7 @@ mod output;
 mod output_form;
 mod panels;
 mod picker;
+mod places;
 mod query_form;
 mod recall;
 mod recordings;

@@ -18,6 +18,12 @@
 //! (the window shows the refusal as a notice), and never takes a shot the
 //! operator did not look at.
 //!
+//! A number means the tile that the operator read it on. The tiles move
+//! when a subject comes or goes, so the console asks
+//! [`Places`](super::places::Places) before it turns an action into a
+//! command: a number that passed to another shot a moment ago stages
+//! nothing, and Space or Enter right after it take nothing.
+//!
 //! Shortcuts must never fire by accident during a show, so they are ignored
 //! while a widget has keyboard focus (typing a prompt must not cut, Enter
 //! ending a number must not run a transition; the window says
@@ -27,7 +33,7 @@
 //! a focused widget, so it works while the others are paused
 //! ([`drops_focus`]).
 //!
-//! [`actions`] turns egui input events into [`Action`]s and [`command`]
+//! [`action`] turns an egui input event into an [`Action`] and [`command`]
 //! turns an action into an engine command; neither needs a window.
 
 use ac_core::ShotId;
@@ -78,24 +84,20 @@ fn reserved(m: Modifiers) -> bool {
     m.alt || m.ctrl || m.command || m.mac_cmd
 }
 
-/// The shortcut actions in one frame's `events`; none while `typing`.
-pub fn actions(events: &[Event], typing: bool) -> Vec<Action> {
-    if typing {
-        return Vec::new();
+/// The shortcut action that `event` asks for, if it is the press of a
+/// shortcut's key: not a repeat, not a release, and with no modifier that
+/// belongs to the system. None while `typing`.
+pub fn action(event: &Event, typing: bool) -> Option<Action> {
+    match event {
+        Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } if !typing && !reserved(*modifiers) => action_for(*key),
+        _ => None,
     }
-    events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } if !reserved(*modifiers) => action_for(*key),
-            _ => None,
-        })
-        .collect()
 }
 
 /// True when `events` press Escape, with or without modifiers: the window
@@ -155,6 +157,11 @@ mod tests {
     /// `n` shot ids in tile order.
     fn shots(n: usize) -> Vec<ShotId> {
         (0..n).map(|i| ShotId(format!("s{i}"))).collect()
+    }
+
+    /// The shortcut actions in `events`, in their order.
+    fn actions(events: &[Event], typing: bool) -> Vec<Action> {
+        events.iter().filter_map(|e| action(e, typing)).collect()
     }
 
     #[test]
